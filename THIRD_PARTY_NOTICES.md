@@ -1,0 +1,16 @@
+# Third-party notices
+
+Darkroom's Apache 2.0 license covers the project's own source. These dependencies have separate terms.
+
+| Component | Version or source | License |
+| --- | --- | --- |
+| QtBase | [5.15.19](https://download.qt.io/archive/qt/5.15/5.15.19/submodules/) | LGPL 3.0 for the shared Qt libraries in Darkroom ZIPs. QtBase includes its own third-party notices. |
+| LibRaw | [0.22.3](https://www.libraw.org/news/libraw-0-22-3-release) | CDDL 1.0 for the shared decoder in Darkroom ZIPs. See LibRaw's `COPYRIGHT` for incorporated code. |
+| SQLite | [3.54.1](https://www.sqlite.org/copyright.html) | Public domain |
+| Stephan Brumme's hash-library | [Pinned source](https://github.com/stbrumme/hash-library/tree/d389d18112bcf7e4786ec5e8723f3658a7f433d7) | zlib license |
+| GoogleTest | [v1.14.0](https://github.com/google/googletest/tree/v1.14.0) | BSD 3-Clause. Used for testing. |
+| Microsoft Visual C++ runtime | v142 release redistributable | [Microsoft redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files) |
+
+Qt copyright belongs to The Qt Company and its contributors. LibRaw copyright belongs to LibRaw LLC and its contributors. The ZIPs carry the corresponding QtBase and LibRaw archives, applicable license texts, this notice, and the generated LibRaw source files. The shared libraries can be replaced with compatible versions.
+
+Darkroom modifies two LibRaw 0.22.3 files at build time. In `losslessjpeg.cpp`, it undefines the header's `ZERO` macro before the local definition. In `file_write.cpp`, it bounds TIFF date formatting. The generated files retain the upstream notices and add Darkroom's modification notice. See [CMakeLists.txt](CMakeLists.txt) for the build recipe.

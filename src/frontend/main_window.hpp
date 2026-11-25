@@ -1,0 +1,145 @@
+#pragma once
+
+#include "application/library_session.hpp"
+
+#include <QImage>
+#include <QMainWindow>
+#include <QString>
+#include <QStringList>
+
+#include <memory>
+#include <optional>
+
+class QAction;
+class QCloseEvent;
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
+class QListView;
+class QMenu;
+class QModelIndex;
+class QPushButton;
+class QProgressBar;
+class QTimer;
+class QThread;
+class QTreeWidget;
+class QVBoxLayout;
+class QWidget;
+
+namespace darkroom::frontend {
+
+    class CatalogPhotoModel;
+    class ImportWorker;
+    class PhotoPreviewLoader;
+    class PhotoPreviewView;
+    class ThumbnailDelegate;
+    struct PhotoPreviewResult;
+
+    class MainWindow final : public QMainWindow {
+    public:
+        MainWindow();
+        ~MainWindow() override;
+
+        [[nodiscard]] QString catalogPath() const;
+        // A nonempty return value is a user-facing error. The active session is retained.
+        [[nodiscard]] QString createCatalog(const QString& path);
+        [[nodiscard]] QString openCatalog(const QString& path);
+        void closeCatalog();
+        void previewImport(const QStringList& paths);
+
+    protected:
+        void closeEvent(QCloseEvent* event) override;
+
+    private:
+        enum class CatalogOperation { Create, Open };
+        static constexpr std::uint32_t pageSize = 100;
+
+        struct PendingImport final {
+            ImportBatchPlan plan;
+            ImportStorageOptions storage;
+        };
+
+        [[nodiscard]] QString changeCatalog(const QString& path, CatalogOperation operation);
+        void chooseCatalog(CatalogOperation operation);
+        void chooseImportFiles();
+        void executeImport();
+        void finishImport();
+        void reviewImportRecovery();
+        void refreshRecoveryNotice();
+        void updateImportControls();
+        void showAllPhotos();
+        void showCatalogPage(std::vector<CatalogPhotoSummary> photos,
+            std::uint32_t limit = pageSize, const std::optional<PhotoId>& preferred = { });
+        void selectFirstPhoto(const std::optional<PhotoId>& preferred = { });
+        void configurePhotoCulling(QVBoxLayout& browser, QVBoxLayout& details);
+        void updateCullingControls();
+        void changePhotoCulling(const PhotoCullingChange& change);
+        void applyPhotoFilters();
+        void syncPhotoFilters();
+        void refreshCatalogState();
+        void loadMorePhotos();
+        void showPhotoDetails(const QModelIndex& selected);
+        void showPhotoPreview(PhotoPreviewResult result);
+        void updateEditControls();
+        void changeExposure(double stops);
+        void showEditedPreview();
+        void chooseJpegExport();
+        void updatePageControls();
+        [[nodiscard]] bool catalogBusy() const noexcept;
+        void updateRelinkControl();
+        void chooseAssetReplacement();
+
+        std::unique_ptr<LibrarySession> library_;
+        std::optional<PendingImport> pendingImport_;
+        ImportWorker* importWorker_ { nullptr };
+        QThread* relinkWorker_ { nullptr };
+        QThread* exportWorker_ { nullptr };
+        std::vector<Asset> displayedAssets_;
+        std::optional<ExposureAdjustment> selectedExposure_;
+        QImage basePreview_;
+        CatalogPhotoFilter photoFilter_;
+        QAction* newCatalogAction_;
+        QAction* openCatalogAction_;
+        QAction* closeCatalogAction_;
+        QAction* previewImportAction_;
+        QAction* reviewImportAction_;
+        QAction* reviewRecoveryAction_;
+        QLabel* heading_;
+        QLabel* pathLabel_;
+        QWidget* landingActions_;
+        QWidget* browser_;
+        CatalogPhotoModel* photoModel_;
+        QListView* photoList_;
+        ThumbnailDelegate* thumbnailDelegate_;
+        QPushButton* loadMore_;
+        QLabel* browserMessage_;
+        QLabel* detailsMessage_;
+        QLabel* rawMetadata_;
+        PhotoPreviewView* photoPreview_;
+        PhotoPreviewLoader* previewLoader_;
+        QDoubleSpinBox* exposureInput_;
+        QPushButton* exportJpegButton_;
+        QTreeWidget* assetList_;
+        QPushButton* relinkAssetButton_;
+        QPushButton* showAllPhotos_;
+        QPushButton* recoveryNotice_;
+        QPushButton* gridViewButton_;
+        QProgressBar* importProgress_;
+        QPushButton* cancelImport_;
+        QTimer* progressTimer_;
+        QWidget* photoFilters_;
+        QWidget* cullingControls_;
+        QComboBox* filterRating_;
+        QCheckBox* filterFavourites_;
+        QComboBox* filterPickState_;
+        QComboBox* photoRating_;
+        QCheckBox* photoFavourite_;
+        QComboBox* photoPickState_;
+        QMenu* cullingMenu_ { nullptr };
+        bool morePhotos_ { false };
+        bool showingImported_ { false };
+        bool reviewingRecovery_ { false };
+    };
+
+} // namespace darkroom::frontend

@@ -1,0 +1,1164 @@
+#include "main_window.hpp"
+#include "catalog_photo_model.hpp"
+#include "import_preview_dialog.hpp"
+#include "import_recovery_dialog.hpp"
+#include "import_worker.hpp"
+#include "photo_edit.hpp"
+#include "photo_preview.hpp"
+#include "thumbnail_delegate.hpp"
+#include "qt_path.hpp"
+
+#include <QAction>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFont>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QKeySequence>
+#include <QLabel>
+#include <QListView>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPersistentModelIndex>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <QThread>
+#include <QSplitter>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <exception>
+#include <system_error>
+#include <utility>
+
+namespace darkroom::frontend {
+
+    namespace {
+        struct RelinkOutcome final {
+            std::optional<Asset> asset;
+            QString error;
+        };
+    } // namespace
+
+    MainWindow::MainWindow()
+        : newCatalogAction_ { new QAction { tr("&New Catalog..."), this } },
+          openCatalogAction_ { new QAction { tr("&Open Catalog..."), this } },
+          closeCatalogAction_ { new QAction { tr("&Close Catalog"), this } },
+          previewImportAction_ { new QAction { tr("&Preview Import..."), this } },
+          reviewImportAction_ { new QAction { tr("&Review Import Plan..."), this } },
+          reviewRecoveryAction_ { new QAction { tr("Import Reco&very..."), this } },
+          heading_ { new QLabel { this } }, pathLabel_ { new QLabel { this } },
+          landingActions_ { new QWidget { this } }, browser_ { new QWidget { this } },
+          photoModel_ { new CatalogPhotoModel { this } }, photoList_ { new QListView { browser_ } },
+          thumbnailDelegate_ { new ThumbnailDelegate { *photoList_, *photoModel_ } },
+          loadMore_ { new QPushButton { tr("Load more photos"), browser_ } },
+          browserMessage_ { new QLabel { browser_ } }, detailsMessage_ { new QLabel { browser_ } },
+          rawMetadata_ { new QLabel { browser_ } },
+          photoPreview_ { new PhotoPreviewView { browser_ } },
+          previewLoader_ { new PhotoPreviewLoader {
+              [this](PhotoPreviewResult result) { showPhotoPreview(std::move(result)); }, this } },
+          exposureInput_ { new QDoubleSpinBox { browser_ } },
+          exportJpegButton_ { new QPushButton { tr("Export JPEG..."), browser_ } },
+          assetList_ { new QTreeWidget { browser_ } },
+          relinkAssetButton_ { new QPushButton { tr("Relink Missing Asset..."), browser_ } },
+          showAllPhotos_ { new QPushButton { tr("Show all photos"), browser_ } },
+          recoveryNotice_ { new QPushButton { browser_ } },
+          gridViewButton_ { new QPushButton { tr("Grid View"), browser_ } },
+          importProgress_ { new QProgressBar { browser_ } },
+          cancelImport_ { new QPushButton { tr("Cancel Import"), browser_ } },
+          progressTimer_ { new QTimer { this } }, photoFilters_ { new QWidget { browser_ } },
+          cullingControls_ { new QWidget { browser_ } },
+          filterRating_ { new QComboBox { photoFilters_ } },
+          filterFavourites_ { new QCheckBox { tr("Favourites only"), photoFilters_ } },
+          filterPickState_ { new QComboBox { photoFilters_ } },
+          photoRating_ { new QComboBox { cullingControls_ } },
+          photoFavourite_ { new QCheckBox { tr("Favourite"), cullingControls_ } },
+          photoPickState_ { new QComboBox { cullingControls_ } }
+    {
+        auto* file = menuBar()->addMenu(tr("&File"));
+        auto* create = newCatalogAction_;
+        file->addAction(create);
+        create->setShortcut(QKeySequence::New);
+        connect(
+            create, &QAction::triggered, this, [this] { chooseCatalog(CatalogOperation::Create); });
+        auto* open = openCatalogAction_;
+        file->addAction(open);
+        open->setShortcut(QKeySequence::Open);
+        connect(open, &QAction::triggered, this, [this] { chooseCatalog(CatalogOperation::Open); });
+        closeCatalogAction_->setObjectName(QStringLiteral("closeCatalogAction"));
+        closeCatalogAction_->setShortcut(QKeySequence::Close);
+        file->addAction(closeCatalogAction_);
+        connect(closeCatalogAction_, &QAction::triggered, this, &MainWindow::closeCatalog);
+        file->addSeparator();
+        previewImportAction_->setObjectName(QStringLiteral("previewImportAction"));
+        reviewImportAction_->setObjectName(QStringLiteral("reviewImportAction"));
+        file->addAction(previewImportAction_);
+        file->addAction(reviewImportAction_);
+        reviewRecoveryAction_->setObjectName(QStringLiteral("reviewImportRecoveryAction"));
+        file->addAction(reviewRecoveryAction_);
+        connect(previewImportAction_, &QAction::triggered, this, &MainWindow::chooseImportFiles);
+        connect(reviewImportAction_, &QAction::triggered, this, &MainWindow::executeImport);
+        connect(
+            reviewRecoveryAction_, &QAction::triggered, this, &MainWindow::reviewImportRecovery);
+        file->addSeparator();
+        auto* quit = file->addAction(tr("&Quit"));
+        quit->setShortcut(QKeySequence::Quit);
+        connect(quit, &QAction::triggered, this, &QWidget::close);
+
+        auto* central = new QWidget { this };
+        setCentralWidget(central);
+        auto* content = new QVBoxLayout { central };
+        content->setContentsMargins(28, 28, 28, 28);
+        content->setSpacing(12);
+        auto titleFont = heading_->font();
+        titleFont.setBold(true);
+        if (titleFont.pointSizeF() > 0) {
+            titleFont.setPointSizeF(titleFont.pointSizeF() + 5);
+        }
+        heading_->setFont(titleFont);
+        heading_->setTextFormat(Qt::PlainText);
+        heading_->setWordWrap(true);
+        pathLabel_->setTextFormat(Qt::PlainText);
+        pathLabel_->setTextInteractionFlags(
+            Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        pathLabel_->setWordWrap(true);
+        pathLabel_->setAccessibleName(tr("Catalog path"));
+        content->addWidget(heading_);
+        content->addWidget(pathLabel_);
+        content->addWidget(landingActions_, 1);
+        content->addWidget(browser_, 1);
+
+        auto* choices = new QHBoxLayout { landingActions_ };
+        choices->setContentsMargins(0, 0, 0, 0);
+        choices->setAlignment(Qt::AlignTop);
+        auto* newButton = new QPushButton { tr("New Catalog...") };
+        auto* openButton = new QPushButton { tr("Open Catalog...") };
+        choices->addWidget(newButton);
+        choices->addWidget(openButton);
+        choices->addStretch();
+        connect(newButton, &QPushButton::clicked, create, &QAction::trigger);
+        connect(openButton, &QPushButton::clicked, open, &QAction::trigger);
+
+        auto* browserLayout = new QVBoxLayout { browser_ };
+        browserLayout->setContentsMargins(0, 0, 0, 0);
+        auto* previewButton = new QPushButton { tr("Preview Import..."), browser_ };
+        auto* browserActions = new QHBoxLayout;
+        browserActions->addWidget(previewButton);
+        gridViewButton_->setObjectName(QStringLiteral("thumbnailGridToggle"));
+        gridViewButton_->setCheckable(true);
+        browserActions->addWidget(gridViewButton_);
+        browserActions->addWidget(showAllPhotos_);
+        recoveryNotice_->setObjectName(QStringLiteral("importRecoveryNotice"));
+        browserActions->addWidget(recoveryNotice_);
+        browserActions->addStretch();
+        browserLayout->addLayout(browserActions);
+        connect(previewButton, &QPushButton::clicked, previewImportAction_, &QAction::trigger);
+        connect(previewImportAction_, &QAction::changed, previewButton, [this, previewButton] {
+            previewButton->setEnabled(previewImportAction_->isEnabled());
+        });
+        showAllPhotos_->setObjectName(QStringLiteral("showAllPhotos"));
+        connect(showAllPhotos_, &QPushButton::clicked, this, &MainWindow::showAllPhotos);
+        connect(recoveryNotice_, &QPushButton::clicked, reviewRecoveryAction_, &QAction::trigger);
+        auto* progress = new QHBoxLayout;
+        importProgress_->setObjectName(QStringLiteral("importProgress"));
+        cancelImport_->setObjectName(QStringLiteral("cancelImport"));
+        progress->addWidget(importProgress_, 1);
+        progress->addWidget(cancelImport_);
+        browserLayout->addLayout(progress);
+        connect(cancelImport_, &QPushButton::clicked, this, [this] {
+            if (!importWorker_) {
+                return;
+            }
+            importWorker_->requestInterruption();
+            cancelImport_->setEnabled(false);
+            importProgress_->setFormat(tr("Stopping after the current group (%v of %m)"));
+        });
+        progressTimer_->setInterval(100);
+        connect(progressTimer_, &QTimer::timeout, this,
+            [this] { importProgress_->setValue(static_cast<int>(importWorker_->completed())); });
+        browserMessage_->setObjectName(QStringLiteral("browserMessage"));
+        browserMessage_->setTextFormat(Qt::PlainText);
+        browserMessage_->setWordWrap(true);
+        browserLayout->addWidget(browserMessage_);
+        auto* panes = new QSplitter { browser_ };
+        browserLayout->addWidget(panes, 1);
+        auto* listPane = new QWidget { panes };
+        auto* listLayout = new QVBoxLayout { listPane };
+        listLayout->setContentsMargins(0, 0, 0, 0);
+        photoList_->setModel(photoModel_);
+        photoList_->setItemDelegate(thumbnailDelegate_);
+        photoList_->setObjectName(QStringLiteral("photoList"));
+        photoList_->setAccessibleName(tr("Catalog photos"));
+        photoList_->setUniformItemSizes(true);
+        listLayout->addWidget(photoList_, 1);
+        loadMore_->setObjectName(QStringLiteral("loadMorePhotos"));
+        listLayout->addWidget(loadMore_);
+
+        auto* assetPane = new QWidget { panes };
+        auto* assetLayout = new QVBoxLayout { assetPane };
+        assetLayout->setContentsMargins(0, 0, 0, 0);
+        detailsMessage_->setObjectName(QStringLiteral("detailsMessage"));
+        detailsMessage_->setTextFormat(Qt::PlainText);
+        detailsMessage_->setWordWrap(true);
+        photoPreview_->setObjectName(QStringLiteral("photoPreview"));
+        photoPreview_->setAccessibleName(tr("Selected photo preview"));
+        assetLayout->addWidget(photoPreview_, 2);
+        rawMetadata_->setObjectName(QStringLiteral("rawMetadata"));
+        rawMetadata_->setAccessibleName(tr("Selected photo RAW metadata"));
+        rawMetadata_->setTextFormat(Qt::PlainText);
+        rawMetadata_->setWordWrap(true);
+        rawMetadata_->hide();
+        assetLayout->addWidget(rawMetadata_);
+        auto* editing = new QHBoxLayout;
+        auto* exposureLabel = new QLabel { tr("&Exposure"), assetPane };
+        exposureLabel->setBuddy(exposureInput_);
+        exposureInput_->setObjectName(QStringLiteral("photoExposure"));
+        exposureInput_->setAccessibleName(tr("Exposure adjustment"));
+        exposureInput_->setDecimals(1);
+        exposureInput_->setSingleStep(0.1);
+        exposureInput_->setRange(
+            -ExposureAdjustment::maxTenths / 10.0, ExposureAdjustment::maxTenths / 10.0);
+        exposureInput_->setSuffix(tr(" EV"));
+        exposureInput_->setKeyboardTracking(false);
+        exportJpegButton_->setObjectName(QStringLiteral("exportJpeg"));
+        editing->addWidget(exposureLabel);
+        editing->addWidget(exposureInput_);
+        editing->addStretch(1);
+        editing->addWidget(exportJpegButton_);
+        assetLayout->addLayout(editing);
+        connect(exposureInput_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            &MainWindow::changeExposure);
+        connect(exportJpegButton_, &QPushButton::clicked, this, &MainWindow::chooseJpegExport);
+        assetLayout->addWidget(detailsMessage_);
+        assetList_->setObjectName(QStringLiteral("photoAssets"));
+        assetList_->setAccessibleName(tr("Selected photo assets"));
+        assetList_->setRootIsDecorated(false);
+        assetList_->setHeaderLabels({ tr("Role"), tr("Status"), tr("Path") });
+        assetList_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        assetList_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        assetLayout->addWidget(assetList_, 1);
+        relinkAssetButton_->setObjectName(QStringLiteral("relinkAsset"));
+        assetLayout->addWidget(relinkAssetButton_, 0, Qt::AlignLeft);
+        connect(
+            assetList_, &QTreeWidget::currentItemChanged, this, &MainWindow::updateRelinkControl);
+        connect(
+            relinkAssetButton_, &QPushButton::clicked, this, &MainWindow::chooseAssetReplacement);
+        panes->setStretchFactor(1, 2);
+        connect(gridViewButton_, &QPushButton::toggled, this, [this, panes](bool grid) {
+            thumbnailDelegate_->setGridEnabled(grid);
+            const int available = panes->width();
+            const int left = grid ? available * 3 / 5 : available / 3;
+            panes->setSizes({ left, available - left });
+            gridViewButton_->setText(grid ? tr("List View") : tr("Grid View"));
+            if (photoList_->currentIndex().isValid()) {
+                photoList_->scrollTo(photoList_->currentIndex());
+            }
+        });
+        connect(loadMore_, &QPushButton::clicked, this, &MainWindow::loadMorePhotos);
+        connect(photoList_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            &MainWindow::showPhotoDetails);
+        configurePhotoCulling(*browserLayout, *assetLayout);
+
+        resize(800, 480);
+        refreshCatalogState();
+    }
+
+    MainWindow::~MainWindow()
+    {
+        previewLoader_->clear();
+        if (importWorker_) {
+            importWorker_->requestInterruption();
+            importWorker_->wait();
+        }
+        if (relinkWorker_) {
+            relinkWorker_->wait();
+        }
+        if (exportWorker_) {
+            exportWorker_->wait();
+        }
+    }
+
+    void MainWindow::closeEvent(QCloseEvent* event)
+    {
+        if (reviewingRecovery_ || relinkWorker_ || exportWorker_) {
+            event->ignore();
+            return;
+        }
+        if (importWorker_) {
+            cancelImport_->click();
+            event->ignore();
+            return;
+        }
+        QMainWindow::closeEvent(event);
+    }
+
+    QString MainWindow::catalogPath() const
+    {
+        return library_ ? displayPath(library_->catalogPath()) : QString { };
+    }
+
+    QString MainWindow::createCatalog(const QString& path)
+    {
+        return changeCatalog(path, CatalogOperation::Create);
+    }
+
+    QString MainWindow::openCatalog(const QString& path)
+    {
+        return changeCatalog(path, CatalogOperation::Open);
+    }
+
+    void MainWindow::closeCatalog()
+    {
+        if (catalogBusy()) {
+            return;
+        }
+        library_.reset();
+        pendingImport_.reset();
+        photoFilter_ = { };
+        syncPhotoFilters();
+        photoModel_->replace({ });
+        morePhotos_ = false;
+        showingImported_ = false;
+        showPhotoDetails({ });
+        refreshCatalogState();
+    }
+
+    QString MainWindow::changeCatalog(const QString& path, CatalogOperation operation)
+    {
+        if (reviewingRecovery_) {
+            return tr("Close Import Recovery before changing catalogs.");
+        }
+        if (importWorker_) {
+            return tr("Wait for the current import to finish before changing catalogs.");
+        }
+        if (relinkWorker_) {
+            return tr("Wait for asset verification to finish before changing catalogs.");
+        }
+        if (exportWorker_) {
+            return tr("Wait for the JPEG export to finish before changing catalogs.");
+        }
+        const auto explainFailure = [&](const QString& detail) {
+            if (operation == CatalogOperation::Create) {
+                return tr("%1\n\nChoose a folder you can write to. If the path is long, "
+                          "try a shorter filename or folder path.")
+                    .arg(detail);
+            }
+            return tr("%1\n\nCheck that the catalog is accessible. If its path is long, "
+                      "try a shorter folder path.")
+                .arg(detail);
+        };
+        std::unique_ptr<LibrarySession> replacement;
+        std::vector<CatalogPhotoSummary> photos;
+        try {
+            const auto file = nativePath(path);
+            replacement = operation == CatalogOperation::Create ? LibrarySession::create(file)
+                                                                : LibrarySession::open(file);
+            photos = replacement->listPhotos(pageSize + 1);
+        }
+        catch (const std::filesystem::filesystem_error& error) {
+            if (error.code() == std::errc::filename_too_long) {
+                return tr("The catalog path or a required staging path exceeds the filesystem "
+                          "limit. Choose a shorter filename or a folder with a shorter path.");
+            }
+            if (operation == CatalogOperation::Create && error.code() == std::errc::file_exists) {
+                return tr("An entry already exists at this location. Choose a different filename "
+                          "or open the existing catalog.");
+            }
+            return explainFailure(QString::fromLocal8Bit(error.what()));
+        }
+        catch (const std::exception& error) {
+            return explainFailure(QString::fromUtf8(error.what()));
+        }
+
+        library_ = std::move(replacement);
+        pendingImport_.reset();
+        photoFilter_ = { };
+        syncPhotoFilters();
+        showCatalogPage(std::move(photos));
+        refreshCatalogState();
+        return { };
+    }
+
+    void MainWindow::chooseCatalog(CatalogOperation operation)
+    {
+        const auto initialDirectory
+            = library_ ? QFileInfo(catalogPath()).absolutePath() : QString { };
+        const auto filter = tr("Darkroom catalogs (*.db);;All files (*)");
+        const bool creating = operation == CatalogOperation::Create;
+        QString path;
+        if (creating) {
+            QFileDialog dialog { this, tr("New Catalog"), initialDirectory, filter };
+            dialog.setAcceptMode(QFileDialog::AcceptSave);
+            dialog.setFileMode(QFileDialog::AnyFile);
+            dialog.setDefaultSuffix(QStringLiteral("db"));
+            dialog.setOption(QFileDialog::DontConfirmOverwrite);
+            if (dialog.exec() == QDialog::Accepted) {
+                path = dialog.selectedFiles().value(0);
+            }
+        }
+        else {
+            path = QFileDialog::getOpenFileName(this, tr("Open Catalog"), initialDirectory, filter);
+        }
+        if (path.isEmpty()) {
+            return;
+        }
+
+        const auto error = creating ? createCatalog(path) : openCatalog(path);
+        if (!error.isEmpty()) {
+            QMessageBox message { QMessageBox::Warning,
+                creating ? tr("Could not create catalog") : tr("Could not open catalog"), error,
+                QMessageBox::Ok, this };
+            message.setTextFormat(Qt::PlainText);
+            message.exec();
+        }
+    }
+
+    void MainWindow::chooseImportFiles()
+    {
+        if (library_) {
+            previewImport(QFileDialog::getOpenFileNames(this, tr("Select Files for Import Preview"),
+                QFileInfo(catalogPath()).absolutePath(), tr("All files (*)")));
+        }
+    }
+
+    void MainWindow::previewImport(const QStringList& paths)
+    {
+        if (!library_ || catalogBusy() || paths.isEmpty()) {
+            return;
+        }
+
+        try {
+            std::vector<std::filesystem::path> candidates;
+            candidates.reserve(static_cast<std::size_t>(paths.size()));
+            for (const auto& path : paths) {
+                candidates.push_back(nativePath(path));
+            }
+            auto* session = library_.get();
+            auto plan = session->previewImport(candidates);
+            if (reviewImportPlan(plan, ImportReview::Keep, this) && !plan.imports.empty()
+                && library_.get() == session) {
+                pendingImport_ = PendingImport { std::move(plan), { } };
+                updateImportControls();
+            }
+        }
+        catch (const std::exception& error) {
+            QMessageBox message { QMessageBox::Warning, tr("Could not preview import"),
+                QString::fromUtf8(error.what()), QMessageBox::Ok, this };
+            message.setTextFormat(Qt::PlainText);
+            message.exec();
+        }
+    }
+
+    void MainWindow::executeImport()
+    {
+        if (!library_ || !pendingImport_ || catalogBusy()) {
+            return;
+        }
+        const auto* session = library_.get();
+        auto plan = pendingImport_->plan;
+        auto storage = reviewImportPlan(plan, ImportReview::Execute, this, pendingImport_->storage);
+        if (!storage || library_.get() != session || !pendingImport_ || catalogBusy()) {
+            return;
+        }
+        // Keep the reviewed catalog connection even if the selected path is a link that changes.
+        importWorker_ = new ImportWorker { *session, std::move(plan), *storage, this };
+        // Retry failed or unprocessed groups with the last confirmed destination.
+        pendingImport_->storage = std::move(*storage);
+        connect(importWorker_, &QThread::finished, this, &MainWindow::finishImport);
+        importProgress_->setRange(0, static_cast<int>(importWorker_->total()));
+        importProgress_->setValue(0);
+        importProgress_->setFormat(tr("Importing groups (%v of %m)"));
+        cancelImport_->setEnabled(true);
+        updateImportControls();
+        progressTimer_->start();
+        importWorker_->start();
+    }
+
+    void MainWindow::finishImport()
+    {
+        progressTimer_->stop();
+        auto* worker = importWorker_;
+        worker->wait();
+        importWorker_ = nullptr;
+        const auto result = worker->takeResult();
+        const auto error = worker->error();
+        worker->deleteLater();
+
+        if (error.isEmpty()) {
+            auto& imports = pendingImport_->plan.imports;
+            imports.clear();
+            for (const auto& failure : result.failures) {
+                imports.push_back(failure.plannedImport);
+            }
+            imports.insert(imports.end(), result.unprocessed.begin(), result.unprocessed.end());
+            if (imports.empty()) {
+                pendingImport_.reset();
+            }
+            if (!result.imported.empty()) {
+                showingImported_ = true;
+                photoModel_->showImported(result.imported);
+                selectFirstPhoto();
+            }
+        }
+        updateImportControls();
+        updatePageControls();
+        refreshRecoveryNotice();
+
+        if (error.isEmpty()) {
+            showImportResults(result, this);
+        }
+        else {
+            QMessageBox message { QMessageBox::Warning, tr("Could not complete the import"), error,
+                QMessageBox::Ok, this };
+            message.setTextFormat(Qt::PlainText);
+            message.exec();
+        }
+    }
+
+    void MainWindow::refreshRecoveryNotice()
+    {
+        if (!library_) {
+            recoveryNotice_->hide();
+            return;
+        }
+        try {
+            recoveryNotice_->setText(tr("Review pending import records..."));
+            recoveryNotice_->setVisible(library_->hasPendingImportRecovery());
+        }
+        catch (const std::exception&) {
+            recoveryNotice_->setText(tr("Check import recovery..."));
+            recoveryNotice_->show();
+        }
+    }
+
+    void MainWindow::reviewImportRecovery()
+    {
+        if (!library_ || catalogBusy()) {
+            return;
+        }
+        {
+            // The dialog may acknowledge a record, so keep its catalog idle and attached.
+            const QScopedValueRollback<bool> reviewing { reviewingRecovery_, true };
+            updateImportControls();
+            try {
+                showImportRecovery(*library_, this);
+            }
+            catch (const std::exception& error) {
+                QMessageBox warning { QMessageBox::Warning, tr("Could not read import recovery"),
+                    QString::fromUtf8(error.what()), QMessageBox::Ok, this };
+                warning.setTextFormat(Qt::PlainText);
+                warning.exec();
+            }
+        }
+        refreshRecoveryNotice();
+        updateImportControls();
+    }
+
+    void MainWindow::configurePhotoCulling(QVBoxLayout& browser, QVBoxLayout& details)
+    {
+        filterRating_->setObjectName(QStringLiteral("filterRating"));
+        filterRating_->setAccessibleName(tr("Filter by rating"));
+        filterFavourites_->setObjectName(QStringLiteral("filterFavourites"));
+        filterPickState_->setObjectName(QStringLiteral("filterPickState"));
+        filterPickState_->setAccessibleName(tr("Filter by pick state"));
+        photoRating_->setObjectName(QStringLiteral("photoRating"));
+        photoRating_->setAccessibleName(tr("Photo rating"));
+        photoFavourite_->setObjectName(QStringLiteral("photoFavourite"));
+        photoPickState_->setObjectName(QStringLiteral("photoPickState"));
+        photoPickState_->setAccessibleName(tr("Photo pick state"));
+
+        filterRating_->addItem(tr("Any rating"));
+        filterPickState_->addItem(tr("Any flag"));
+        const QStringList ratings { tr("Unrated"), tr("1 star"), tr("2 stars"), tr("3 stars"),
+            tr("4 stars"), tr("5 stars") };
+        const QStringList flags { tr("Unflagged"), tr("Picked"), tr("Rejected") };
+        filterRating_->addItems(ratings);
+        photoRating_->addItems(ratings);
+        filterPickState_->addItems(flags);
+        photoPickState_->addItems(flags);
+
+        auto* filters = new QHBoxLayout { photoFilters_ };
+        filters->setContentsMargins(0, 0, 0, 0);
+        filters->addWidget(new QLabel { tr("Filter"), photoFilters_ });
+        filters->addWidget(filterRating_);
+        filters->addWidget(filterPickState_);
+        filters->addWidget(filterFavourites_);
+        filters->addStretch();
+        browser.insertWidget(1, photoFilters_);
+
+        auto* culling = new QHBoxLayout { cullingControls_ };
+        culling->setContentsMargins(0, 0, 0, 0);
+        culling->addWidget(photoRating_);
+        culling->addWidget(photoPickState_);
+        culling->addWidget(photoFavourite_);
+        culling->addStretch();
+        details.insertWidget(2, cullingControls_);
+
+        const auto changed = QOverload<int>::of(&QComboBox::currentIndexChanged);
+        connect(filterRating_, changed, this, &MainWindow::applyPhotoFilters);
+        connect(filterPickState_, changed, this, &MainWindow::applyPhotoFilters);
+        connect(filterFavourites_, &QCheckBox::toggled, this, &MainWindow::applyPhotoFilters);
+        connect(photoRating_, changed, this,
+            [this](int rating) { changePhotoCulling({ rating, { }, { } }); });
+        connect(photoPickState_, changed, this,
+            [this](int state) { changePhotoCulling({ { }, { }, static_cast<PickState>(state) }); });
+        connect(photoFavourite_, &QCheckBox::toggled, this,
+            [this](bool favourite) { changePhotoCulling({ { }, favourite, { } }); });
+
+        cullingMenu_ = menuBar()->addMenu(tr("&Photo"));
+        const auto addCommand = [&](const QString& text, int key, auto command) {
+            auto* action = cullingMenu_->addAction(text);
+            action->setShortcut(QKeySequence { key });
+            action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+            action->setAutoRepeat(false);
+            photoList_->addAction(action);
+            connect(action, &QAction::triggered, this, command);
+        };
+        for (int rating = 0; rating < ratings.size(); ++rating) {
+            addCommand(ratings[rating], Qt::Key_0 + rating,
+                [this, rating] { changePhotoCulling({ rating, { }, { } }); });
+        }
+        cullingMenu_->addSeparator();
+        addCommand(tr("Toggle Favourite"), Qt::Key_F, [this] { photoFavourite_->click(); });
+        addCommand(
+            tr("Pick"), Qt::Key_P, [this] { changePhotoCulling({ { }, { }, PickState::Picked }); });
+        addCommand(tr("Reject"), Qt::Key_X,
+            [this] { changePhotoCulling({ { }, { }, PickState::Rejected }); });
+        addCommand(tr("Clear Flag"), Qt::Key_U,
+            [this] { changePhotoCulling({ { }, { }, PickState::None }); });
+    }
+
+    void MainWindow::updateCullingControls()
+    {
+        const auto* selected = photoModel_->photoAt(photoList_->currentIndex());
+        const bool enabled = selected && library_ && !catalogBusy();
+        cullingControls_->setVisible(selected != nullptr);
+        cullingControls_->setEnabled(enabled);
+        cullingMenu_->setEnabled(enabled);
+        if (selected) {
+            const QSignalBlocker rating { photoRating_ };
+            const QSignalBlocker favourite { photoFavourite_ };
+            const QSignalBlocker pick { photoPickState_ };
+            photoRating_->setCurrentIndex(selected->photo.rating());
+            photoFavourite_->setChecked(selected->photo.favourite());
+            photoPickState_->setCurrentIndex(static_cast<int>(selected->photo.pickState()));
+        }
+    }
+
+    void MainWindow::changePhotoCulling(const PhotoCullingChange& change)
+    {
+        const auto index = photoList_->currentIndex();
+        const auto* selected = photoModel_->photoAt(index);
+        if (!library_ || !selected || catalogBusy()) {
+            return;
+        }
+        try {
+            const auto updated = library_->updatePhotoCulling(selected->photo.id(), change);
+            if (showingImported_ || photoFilter_.matches(updated)) {
+                photoModel_->updateCulling(index, updated);
+            }
+            else {
+                const auto row = index.row();
+                photoModel_->removePhoto(index);
+                if (photoModel_->rowCount() == 0 && morePhotos_) {
+                    loadMorePhotos();
+                }
+                const auto next = photoModel_->index(std::min(row, photoModel_->rowCount() - 1), 0);
+                if (next == photoList_->currentIndex()) {
+                    showPhotoDetails(next);
+                }
+                else {
+                    photoList_->setCurrentIndex(next);
+                }
+                updatePageControls();
+            }
+        }
+        catch (const std::exception& error) {
+            statusBar()->showMessage(
+                tr("Could not save photo changes. %1").arg(QString::fromUtf8(error.what())), 7000);
+        }
+        updateCullingControls();
+    }
+
+    void MainWindow::syncPhotoFilters()
+    {
+        const QSignalBlocker rating { filterRating_ };
+        const QSignalBlocker favourites { filterFavourites_ };
+        const QSignalBlocker pick { filterPickState_ };
+        filterRating_->setCurrentIndex(photoFilter_.rating ? *photoFilter_.rating + 1 : 0);
+        filterFavourites_->setChecked(photoFilter_.favouritesOnly);
+        filterPickState_->setCurrentIndex(
+            photoFilter_.pickState ? static_cast<int>(*photoFilter_.pickState) + 1 : 0);
+    }
+
+    void MainWindow::applyPhotoFilters()
+    {
+        if (!library_ || catalogBusy() || showingImported_) {
+            syncPhotoFilters();
+            return;
+        }
+        CatalogPhotoFilter filter;
+        if (filterRating_->currentIndex() > 0) {
+            filter.rating = filterRating_->currentIndex() - 1;
+        }
+        filter.favouritesOnly = filterFavourites_->isChecked();
+        if (filterPickState_->currentIndex() > 0) {
+            filter.pickState = static_cast<PickState>(filterPickState_->currentIndex() - 1);
+        }
+        try {
+            const auto* selected = photoModel_->photoAt(photoList_->currentIndex());
+            std::optional<PhotoId> preferred;
+            auto limit = pageSize;
+            if (selected && filter.matches(selected->photo)) {
+                preferred = selected->photo.id();
+                // Keep the matching prefix so a surviving selection stays visible without a gap.
+                limit = std::max(limit, library_->countPhotosThrough(*preferred, filter));
+            }
+            auto photos = library_->listPhotos(limit + 1, std::nullopt, filter);
+            photoFilter_ = filter;
+            showCatalogPage(std::move(photos), limit, preferred);
+            updatePageControls();
+        }
+        catch (const std::exception& error) {
+            syncPhotoFilters();
+            statusBar()->showMessage(
+                tr("Could not filter photos. %1").arg(QString::fromUtf8(error.what())), 7000);
+        }
+    }
+
+    void MainWindow::showAllPhotos()
+    {
+        if (!library_ || catalogBusy() || !showingImported_) {
+            return;
+        }
+        try {
+            showCatalogPage(library_->listPhotos(pageSize + 1, std::nullopt, photoFilter_));
+            updatePageControls();
+        }
+        catch (const std::exception& error) {
+            browserMessage_->setText(
+                tr("Could not load catalog photos. %1").arg(QString::fromUtf8(error.what())));
+            browserMessage_->show();
+        }
+    }
+
+    void MainWindow::showCatalogPage(std::vector<CatalogPhotoSummary> photos, std::uint32_t limit,
+        const std::optional<PhotoId>& preferred)
+    {
+        showingImported_ = false;
+        morePhotos_ = photos.size() > limit;
+        if (morePhotos_) {
+            photos.pop_back();
+        }
+        photoModel_->replace(photos);
+        selectFirstPhoto(preferred);
+    }
+
+    void MainWindow::selectFirstPhoto(const std::optional<PhotoId>& preferred)
+    {
+        showPhotoDetails({ });
+        if (preferred) {
+            for (int row = 0; row < photoModel_->rowCount(); ++row) {
+                const auto index = photoModel_->index(row, 0);
+                if (photoModel_->photoAt(index)->photo.id() == *preferred) {
+                    photoList_->setCurrentIndex(index);
+                    photoList_->scrollTo(index);
+                    return;
+                }
+            }
+        }
+        photoList_->setCurrentIndex(photoModel_->index(0, 0));
+    }
+
+    void MainWindow::updateImportControls()
+    {
+        const bool importing = importWorker_ != nullptr;
+        const bool busy = catalogBusy();
+        newCatalogAction_->setEnabled(!busy);
+        openCatalogAction_->setEnabled(!busy);
+        closeCatalogAction_->setEnabled(library_ && !busy);
+        previewImportAction_->setEnabled(library_ && !busy);
+        reviewImportAction_->setEnabled(pendingImport_.has_value() && !busy);
+        reviewRecoveryAction_->setEnabled(library_ && !busy);
+        recoveryNotice_->setEnabled(library_ && !busy);
+        gridViewButton_->setEnabled(library_ && !busy);
+        photoFilters_->setEnabled(library_ && !busy);
+        photoList_->setEnabled(!busy);
+        assetList_->setEnabled(!busy);
+        showAllPhotos_->setEnabled(!busy);
+        loadMore_->setEnabled(morePhotos_ && !showingImported_ && !busy);
+        importProgress_->setVisible(importing);
+        cancelImport_->setVisible(importing);
+        updateRelinkControl();
+        updateCullingControls();
+        updateEditControls();
+    }
+
+    void MainWindow::refreshCatalogState()
+    {
+        const auto path = catalogPath();
+        const auto name = QFileInfo(path).fileName();
+        updateImportControls();
+        landingActions_->setVisible(!library_);
+        browser_->setVisible(static_cast<bool>(library_));
+        refreshRecoveryNotice();
+        heading_->setText(library_ ? name : tr("Open a catalog"));
+        pathLabel_->setText(path);
+        pathLabel_->setVisible(static_cast<bool>(library_));
+        setWindowTitle(library_ ? tr("%1 - Digital Darkroom").arg(name) : tr("Digital Darkroom"));
+        updatePageControls();
+    }
+
+    void MainWindow::updatePageControls()
+    {
+        const bool empty = photoModel_->rowCount() == 0;
+        browserMessage_->setText(showingImported_ ? tr("Showing photos from this import.")
+                : empty && photoFilter_.active()  ? tr("No photos match the filters.")
+                : empty                           ? tr("This catalog has no photos.")
+                                                  : QString { });
+        browserMessage_->setVisible(empty || showingImported_);
+        showAllPhotos_->setVisible(showingImported_);
+        showAllPhotos_->setText(
+            photoFilter_.active() ? tr("Back to Filtered Catalog") : tr("Show all photos"));
+        photoFilters_->setVisible(!showingImported_);
+        loadMore_->setEnabled(morePhotos_ && !showingImported_ && !catalogBusy());
+    }
+
+    void MainWindow::loadMorePhotos()
+    {
+        if (!library_ || !morePhotos_ || showingImported_ || catalogBusy()) {
+            return;
+        }
+        try {
+            const auto* last
+                = photoModel_->photoAt(photoModel_->index(photoModel_->rowCount() - 1, 0));
+            auto photos = library_->listPhotos(pageSize + 1,
+                last ? std::optional { last->photo.id() } : std::nullopt, photoFilter_);
+            const bool hasMore = photos.size() > pageSize;
+            if (hasMore) {
+                photos.pop_back();
+            }
+            photoModel_->append(photos);
+            morePhotos_ = hasMore;
+            updatePageControls();
+        }
+        catch (const std::exception& error) {
+            browserMessage_->setText(
+                tr("Could not load more photos. %1").arg(QString::fromUtf8(error.what())));
+            browserMessage_->show();
+        }
+    }
+
+    void MainWindow::showPhotoDetails(const QModelIndex& selected)
+    {
+        if (importWorker_ || relinkWorker_ || exportWorker_) {
+            return;
+        }
+        previewLoader_->clear();
+        selectedExposure_.reset();
+        basePreview_ = { };
+        photoPreview_->showPreview({ }, tr("Select a photo to preview."));
+        rawMetadata_->clear();
+        rawMetadata_->hide();
+        displayedAssets_.clear();
+        assetList_->clear();
+        updateRelinkControl();
+        updateCullingControls();
+        updateEditControls();
+        const auto* summary = photoModel_->photoAt(selected);
+        if (!library_ || !summary) {
+            detailsMessage_->setText(tr("Select a photo to view its assets."));
+            detailsMessage_->show();
+            return;
+        }
+
+        try {
+            displayedAssets_ = library_->assetsForPhoto(summary->photo.id());
+            selectedExposure_ = library_->photoExposure(summary->photo.id());
+            updateEditControls();
+            bool hasPrimary = false;
+            for (const auto& asset : displayedAssets_) {
+                const auto primary = asset.role() == AssetRole::Primary;
+                hasPrimary = hasPrimary || primary;
+                const auto path = displayPath(asset.path());
+                auto* row = new QTreeWidgetItem { assetList_,
+                    { primary ? tr("Primary") : tr("Companion"), tr("Checking..."), path } };
+                row->setToolTip(2, path);
+            }
+            detailsMessage_->setText(tr("No primary asset is recorded for this photo."));
+            detailsMessage_->setVisible(!hasPrimary);
+            if (displayedAssets_.empty()) {
+                photoPreview_->showPreview({ }, tr("No JPEG preview is available for this photo."));
+            }
+            else {
+                photoPreview_->showPreview({ }, tr("Loading preview..."));
+                previewLoader_->request(displayedAssets_);
+            }
+        }
+        catch (const std::exception& error) {
+            selectedExposure_.reset();
+            updateEditControls();
+            displayedAssets_.clear();
+            assetList_->clear();
+            detailsMessage_->setText(
+                tr("Could not load assets. %1").arg(QString::fromUtf8(error.what())));
+            detailsMessage_->show();
+            photoPreview_->showPreview({ }, tr("Could not load preview."));
+        }
+    }
+
+    void MainWindow::showPhotoPreview(PhotoPreviewResult result)
+    {
+        if (result.rawMetadata) {
+            const auto& raw = *result.rawMetadata;
+            const auto make = QString::fromUtf8(raw.make.c_str()).simplified();
+            const auto model = QString::fromUtf8(raw.model.c_str()).simplified();
+            const auto camera = model.compare(make, Qt::CaseInsensitive) == 0
+                    || model.startsWith(make + QLatin1Char(' '), Qt::CaseInsensitive)
+                ? model
+                : (make + QLatin1Char(' ') + model).trimmed();
+            const auto dimensions = tr("%1 x %2 pixels").arg(raw.width).arg(raw.height);
+            rawMetadata_->setText(
+                camera.isEmpty() ? dimensions : tr("%1 (%2)").arg(camera, dimensions));
+            rawMetadata_->show();
+        }
+        for (std::size_t index = 0; index < displayedAssets_.size(); ++index) {
+            const auto& asset = displayedAssets_[index];
+            const auto state
+                = index < result.files.size() ? result.files[index] : PreviewFileState::Unavailable;
+            QString status;
+            if (state == PreviewFileState::Missing
+                || asset.availability() == AssetAvailability::Missing) {
+                status = tr("Missing or inaccessible");
+            }
+            else if (state == PreviewFileState::Unavailable) {
+                status = tr("Unavailable");
+            }
+            else if (asset.availability() == AssetAvailability::ModifiedExternally) {
+                status = tr("Modified externally");
+            }
+            else if (asset.availability() == AssetAvailability::Unknown) {
+                status = tr("Unknown");
+            }
+            else {
+                status = tr("Available");
+            }
+            auto* row = assetList_->topLevelItem(static_cast<int>(index));
+            row->setText(1, status);
+            row->setData(0, Qt::UserRole, state == PreviewFileState::Missing);
+        }
+        updateRelinkControl();
+        basePreview_ = std::move(result.image);
+        updateEditControls();
+        if (!basePreview_.isNull()) {
+            showEditedPreview();
+            return;
+        }
+        if (result.rawStatus) {
+            switch (*result.rawStatus) {
+            case imaging::RawStatus::Unavailable:
+                photoPreview_->showPreview({ }, tr("The RAW file is missing or unavailable."));
+                return;
+            case imaging::RawStatus::Unsupported:
+                photoPreview_->showPreview(
+                    { }, tr("This RAW format is not supported for previews."));
+                return;
+            case imaging::RawStatus::TooLarge:
+                photoPreview_->showPreview({ }, tr("This RAW file is too large to preview."));
+                return;
+            case imaging::RawStatus::Unreadable:
+                photoPreview_->showPreview({ }, tr("Could not read the RAW preview."));
+                return;
+            case imaging::RawStatus::Ready:
+            case imaging::RawStatus::Cancelled:
+                break;
+            }
+        }
+        switch (result.status) {
+        case PreviewStatus::NoJpeg:
+            photoPreview_->showPreview({ }, tr("No JPEG preview is available for this photo."));
+            break;
+        case PreviewStatus::Unavailable:
+            photoPreview_->showPreview({ }, tr("The JPEG preview file is missing or unavailable."));
+            break;
+        case PreviewStatus::TooLarge:
+            photoPreview_->showPreview({ }, tr("This JPEG is too large to preview."));
+            break;
+        case PreviewStatus::Unreadable:
+            photoPreview_->showPreview({ }, tr("Could not read the JPEG preview."));
+            break;
+        }
+    }
+
+    bool MainWindow::catalogBusy() const noexcept
+    {
+        return importWorker_ || relinkWorker_ || exportWorker_ || reviewingRecovery_;
+    }
+
+    void MainWindow::updateEditControls()
+    {
+        const QSignalBlocker block { exposureInput_ };
+        const double stops = selectedExposure_ ? selectedExposure_->tenths() / 10.0 : 0.0;
+        if (exposureInput_->value() != stops) {
+            exposureInput_->setValue(stops);
+        }
+        const bool editable = selectedExposure_.has_value() && !catalogBusy();
+        exposureInput_->setEnabled(editable);
+        exportJpegButton_->setEnabled(
+            editable && !previewLoader_->loading() && !basePreview_.isNull());
+    }
+
+    void MainWindow::changeExposure(double stops)
+    {
+        const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
+        if (!photo || !library_ || !selectedExposure_ || catalogBusy()) {
+            return;
+        }
+        try {
+            const ExposureAdjustment exposure { qRound(stops * 10.0) };
+            library_->setPhotoExposure(photo->photo.id(), exposure);
+            selectedExposure_ = exposure;
+            if (!basePreview_.isNull()) {
+                showEditedPreview();
+            }
+        }
+        catch (const std::exception& error) {
+            updateEditControls();
+            statusBar()->showMessage(
+                tr("Could not save exposure. %1").arg(QString::fromUtf8(error.what())), 8000);
+        }
+    }
+
+    void MainWindow::showEditedPreview()
+    {
+        photoPreview_->showPreview(
+            applyExposure(basePreview_, selectedExposure_.value_or(ExposureAdjustment { })),
+            tr("Could not render the preview."));
+    }
+
+    void MainWindow::chooseJpegExport()
+    {
+        if (!exportJpegButton_->isEnabled() || !selectedExposure_) {
+            return;
+        }
+        const auto* session = library_.get();
+        const QPersistentModelIndex selected { photoList_->currentIndex() };
+        QFileDialog dialog { this, tr("Export JPEG"), QFileInfo(catalogPath()).absolutePath(),
+            tr("JPEG images (*.jpg *.jpeg)") };
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setFileMode(QFileDialog::AnyFile);
+        dialog.setDefaultSuffix(QStringLiteral("jpg"));
+        dialog.setOption(QFileDialog::DontConfirmOverwrite);
+        if (dialog.exec() != QDialog::Accepted || library_.get() != session
+            || selected != photoList_->currentIndex() || !exportJpegButton_->isEnabled()
+            || !selectedExposure_) {
+            return;
+        }
+        const auto chosen = dialog.selectedFiles().value(0);
+        if (chosen.isEmpty()) {
+            return;
+        }
+        const auto error = std::make_shared<QString>();
+        auto* worker = QThread::create(
+            [assets = displayedAssets_, exposure = *selectedExposure_, chosen, error] {
+                try {
+                    exportPhotoJpeg(assets, exposure, nativePath(chosen));
+                }
+                catch (const std::filesystem::filesystem_error& failure) {
+                    *error = failure.code() == std::errc::file_exists
+                        ? tr("An entry already exists at that location. Choose a new filename.")
+                        : QString::fromLocal8Bit(failure.what());
+                }
+                catch (const std::exception& failure) {
+                    *error = QString::fromUtf8(failure.what());
+                }
+            });
+        worker->setParent(this);
+        exportWorker_ = worker;
+        connect(worker, &QThread::finished, this, [this, worker, selected, chosen, error] {
+            worker->wait();
+            exportWorker_ = nullptr;
+            worker->deleteLater();
+            if (selected != photoList_->currentIndex()) {
+                showPhotoDetails(photoList_->currentIndex());
+            }
+            updateImportControls();
+            statusBar()->showMessage(error->isEmpty() ? tr("JPEG exported to %1").arg(chosen)
+                                                      : tr("Could not export JPEG. %1").arg(*error),
+                8000);
+        });
+        updateImportControls();
+        statusBar()->showMessage(tr("Exporting JPEG..."));
+        worker->start();
+    }
+
+    void MainWindow::updateRelinkControl()
+    {
+        const auto* row = assetList_->currentItem();
+        relinkAssetButton_->setEnabled(
+            library_ && !catalogBusy() && row && row->data(0, Qt::UserRole).toBool());
+    }
+
+    void MainWindow::chooseAssetReplacement()
+    {
+        if (!relinkAssetButton_->isEnabled()) {
+            return;
+        }
+        const auto row = assetList_->indexOfTopLevelItem(assetList_->currentItem());
+        const auto asset = displayedAssets_.at(static_cast<std::size_t>(row));
+        const QPersistentModelIndex reviewedPhoto { photoList_->currentIndex() };
+        const auto* session = library_.get();
+        const auto chosen = QFileDialog::getOpenFileName(this,
+            tr("Locate Replacement for %1").arg(displayPath(asset.path().filename())),
+            QFileInfo(catalogPath()).absolutePath(), tr("All files (*)"));
+        if (chosen.isEmpty() || library_.get() != session || catalogBusy()) {
+            return;
+        }
+
+        const auto outcome = std::make_shared<RelinkOutcome>();
+        auto* worker = QThread::create([session, asset, path = nativePath(chosen), outcome] {
+            try {
+                outcome->asset = session->relinkMissingAsset(asset, path);
+            }
+            catch (const std::exception& error) {
+                outcome->error = QString::fromUtf8(error.what());
+            }
+        });
+        worker->setParent(this);
+        relinkWorker_ = worker;
+        connect(worker, &QThread::finished, this, [this, worker, outcome, reviewedPhoto, asset] {
+            worker->wait();
+            relinkWorker_ = nullptr;
+            worker->deleteLater();
+            statusBar()->clearMessage();
+            const auto selected = photoList_->currentIndex();
+            if (outcome->asset) {
+                photoModel_->updateAssetPath(reviewedPhoto, asset, *outcome->asset);
+                statusBar()->showMessage(tr("Asset relinked."), 5000);
+            }
+            showPhotoDetails(selected);
+            updateImportControls();
+            if (!outcome->error.isEmpty()) {
+                QMessageBox warning { QMessageBox::Warning, tr("Could not relink asset"),
+                    outcome->error, QMessageBox::Ok, this };
+                warning.setTextFormat(Qt::PlainText);
+                warning.exec();
+            }
+        });
+        updateImportControls();
+        statusBar()->showMessage(tr("Verifying replacement file..."));
+        worker->start();
+    }
+
+} // namespace darkroom::frontend

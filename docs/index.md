@@ -1,0 +1,19 @@
+# Contributor guide
+
+| Topic | Guide |
+| --- | --- |
+| Build and platform requirements | [Compatibility](compatibility.md) |
+| Windows build and packaging menu | [Developer tools](dev-tools.md) |
+| Code organization and threading | [Architecture](architecture.md) |
+| Photo identity and file metadata | [Domain model](domain-model.md) |
+| SQLite schema, migrations, and updates | [Catalog and persistence](catalog-and-persistence.md) |
+| File grouping, placement, and recovery | [Ingestion](ingestion.md) |
+| JPEG and RAW behavior | [Imaging](imaging.md) |
+| Qualified camera sample coverage | [RAW support](raw-support.md) |
+| Native and offscreen testing | [Testing](testing.md) |
+
+## Commits
+
+Use a concise, imperative subject. A prefix such as `fix:` or `feat:` may identify the change. Add a blank line before a body, and wrap prose at about 72 columns. Explain why the change is needed and record the verification that matters. Keep formatting-only changes separate when practical.
+
+Use the repository's `.clang-format` for C++ changes. The current baseline was formatted with clang-format 22.

@@ -1,0 +1,146 @@
+#include "library_session.hpp"
+#include "move_source_cleanup.hpp"
+
+#include <utility>
+
+namespace darkroom {
+
+    namespace {
+        void requireMissingPath(const std::filesystem::path& path)
+        {
+            std::error_code error;
+            const auto status = std::filesystem::status(path, error);
+            if (status.type() == std::filesystem::file_type::not_found) {
+                return;
+            }
+            if (error) {
+                throw std::filesystem::filesystem_error(
+                    "Could not check the original asset path", path, error);
+            }
+            throw std::runtime_error("The recorded asset path is still occupied.");
+        }
+    } // namespace
+
+    LibrarySession::LibrarySession(
+        std::filesystem::path path, std::unique_ptr<CatalogRepository> repository)
+        : path_ { std::move(path) }, repository_ { std::move(repository) }, inspector_ { hasher_ },
+          importer_ { inspector_, *repository_ }, batch_ { planner_, importer_ }
+    {
+    }
+
+    const std::filesystem::path& LibrarySession::catalogPath() const noexcept { return path_; }
+
+    std::vector<CatalogPhotoSummary> LibrarySession::listPhotos(std::uint32_t limit,
+        const std::optional<PhotoId>& afterId, const CatalogPhotoFilter& filter) const
+    {
+        return repository_->listPhotoSummaries(limit, afterId, filter);
+    }
+
+    std::uint32_t LibrarySession::countPhotosThrough(
+        const PhotoId& id, const CatalogPhotoFilter& filter) const
+    {
+        return repository_->countPhotosThrough(id, filter);
+    }
+
+    Photo LibrarySession::updatePhotoCulling(
+        const PhotoId& id, const PhotoCullingChange& change) const
+    {
+        const auto updated = repository_->updatePhotoCulling(id, change);
+        if (!updated) {
+            throw std::runtime_error("The selected photo is no longer in the catalog.");
+        }
+        return *updated;
+    }
+
+    ExposureAdjustment LibrarySession::photoExposure(const PhotoId& id) const
+    {
+        const auto exposure = repository_->findPhotoExposure(id);
+        if (!exposure) {
+            throw std::runtime_error("The selected photo is no longer in the catalog.");
+        }
+        return *exposure;
+    }
+
+    void LibrarySession::setPhotoExposure(const PhotoId& id, ExposureAdjustment exposure) const
+    {
+        if (!repository_->setPhotoExposure(id, exposure)) {
+            throw std::runtime_error("The selected photo is no longer in the catalog.");
+        }
+    }
+
+    std::vector<Asset> LibrarySession::assetsForPhoto(const PhotoId& id) const
+    {
+        return repository_->findAssetsForPhoto(id);
+    }
+
+    Asset LibrarySession::relinkMissingAsset(
+        const Asset& expected, const std::filesystem::path& replacement) const
+    {
+        if (replacement.empty()) {
+            throw std::invalid_argument("Choose a replacement file to relink this asset.");
+        }
+        requireMissingPath(expected.path());
+        auto path = std::filesystem::absolute(replacement).lexically_normal();
+        const auto identity = readMoveSourceState(path);
+        if (!identity) {
+            throw std::runtime_error("Choose an accessible regular file as the replacement.");
+        }
+        const auto& original = expected.fingerprint();
+        if (identity->size != original.sizeBytes) {
+            throw std::runtime_error("The replacement does not match the original file's size.");
+        }
+        const auto verified = inspector_.inspect(path);
+        if (!(readMoveSourceState(path) == identity) || original.sizeBytes != verified.sizeBytes
+            || original.contentHash != verified.contentHash) {
+            throw std::runtime_error(
+                "The replacement changed or does not match the original file's SHA-256 hash.");
+        }
+        requireMissingPath(expected.path());
+
+        auto updated = expected;
+        updated.setPath(std::move(path));
+        updated.setFingerprint(verified);
+        updated.setAvailability(AssetAvailability::Available);
+        if (!repository_->relinkAsset(expected, updated)) {
+            throw std::runtime_error(
+                "The catalog entry changed during verification. Select the asset again.");
+        }
+        return updated;
+    }
+
+    ImportBatchPlan LibrarySession::previewImport(
+        const std::vector<std::filesystem::path>& paths) const
+    {
+        // Keep a reviewed plan stable if the process working directory changes before execution.
+        std::vector<std::filesystem::path> absolutePaths;
+        absolutePaths.reserve(paths.size());
+        for (const auto& path : paths) {
+            if (!path.empty()) {
+                absolutePaths.push_back(std::filesystem::absolute(path).lexically_normal());
+            }
+        }
+        return planner_.plan(absolutePaths);
+    }
+
+    BatchImportResult LibrarySession::importPlan(const ImportBatchPlan& plan,
+        const ImportStorageOptions& options, const BatchImportControl& control) const
+    {
+        return batch_.importPlan(plan, options, control);
+    }
+
+    bool LibrarySession::hasPendingImportRecovery() const
+    {
+        return repository_->hasPendingManagedImports();
+    }
+
+    std::vector<ManagedImportRecoveryStatus> LibrarySession::inspectImportRecovery() const
+    {
+        return importer_.inspectManagedImportRecovery();
+    }
+
+    void LibrarySession::acknowledgeImportRecovery(const PhotoId& id) const
+    {
+        importer_.acknowledgeManagedImportRecovery(id);
+    }
+
+} // namespace darkroom

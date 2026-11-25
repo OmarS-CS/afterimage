@@ -1,0 +1,46 @@
+# Windows developer tools
+
+Open `DevTools.bat` on Windows 11. The launcher uses the system Windows PowerShell for this process without changing the machine's execution policy.
+
+The first run offers to configure Git, the MSVC toolchain, CMake, Ninja, parallel job count, and both Windows Qt SDKs. Setup verifies existing installations and asks before using them. For missing dependencies, it offers installation through WinGet for Git, CMake with CTest, and Ninja. It can also install the signed Visual Studio 2022 Build Tools with MSVC v142 and the Windows 10 19041 SDK, then download and build each Qt SDK. Windows may ask for administrator approval during installation. Decline an automatic option to see how to select or install that dependency yourself.
+
+The root `.darkroom-dev.cfg` stores machine-local settings and is ignored by Git. Choose **Configuration → Windows tools and SDKs** to rerun setup.
+
+Press a menu letter once to open that action. The console clears as you enter or leave a submenu. When an action ends, press any key to clear its output and return to the menu. In a target list, press a number to toggle it, then press **G** to run the selected targets or **A** to run all. **E** backs out or exits. Enter completes text fields such as paths and host names, and numbered recovery selections.
+
+## Workflow
+
+1. Check Git status or fetch. A source-only download needs a local Git repository before it can use Git actions or sync changes to Linux. Pull requires a clean working tree and an upstream branch. The tool records a pre-pull recovery ref and allows only a fast-forward. It loads the running scripts into memory so the pull can replace them. Reopen the menu after pulling. Push targets only the current branch's configured upstream and asks for confirmation.
+2. Configure or build. Choose a single configuration, a comma-separated list, or `all`. Build and test stops at the first failure and identifies the configuration.
+3. Create Release ZIPs. Confirm that each selected shared SDK corresponds to the official QtBase source archive. The tool downloads that archive when needed. Windows packages also require the v142 Release redistributable files in the selected toolchain. The tool runs the selected tests before publishing the app ZIPs to `out/packages`. The ZIPs contain the app, runtime libraries, and corresponding Qt and LibRaw source and notices. Extract and run `darkroom.exe` on Windows or `./darkroom` on Linux.
+4. Clear a build or cache when needed. The tool moves an existing build tree or cache into recovery. It keeps the previous runnable binaries before an incremental build. A failed reconfiguration restores the previous tree when possible.
+
+## Optional SSH targets
+
+Install the Windows OpenSSH client. Configure Linux or Windows 7 from the Configuration menu. Set a host alias or `user@host`, and select an existing private key or let the tool generate a new Ed25519 key in your `.ssh` directory. Usernames can contain spaces, as in `"First Last@vm-address"`. For a custom port, use an alias in the OpenSSH client config.
+
+At startup, the tool tests key-only SSH for each enabled target and reports connection or configuration failures before opening the main menu. In **Configuration**, use **P** for Linux or **T** for Windows 7 to disable or re-enable a saved target. Disabled targets are skipped during SSH checks and omitted from build, test, SDK, and packaging selections. Their host, identity, and SDK settings are kept.
+
+The wizard tries key-only login first. If it needs to make a first connection, OpenSSH can prompt in the same terminal for host confirmation and the VM account password. Compare any new fingerprint with the key on the VM console before accepting it. With your approval, the wizard can append the selected public key to `~/.ssh/authorized_keys` on Linux or to the configured per-user or administrators key file on Windows 7. It checks key-only login again after enrollment. For a custom Windows key location, use the server configuration to identify the file and authorize the key manually. If password login is disabled, authorize the key from the VM console first. See [Windows OpenSSH authorized keys](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement).
+
+For Windows 7 enrollment, the OpenSSH password prompt expects the password of the named account on the VM. If the server returns `Permission denied`, check that the same username or alias works in a normal SSH login. You can also open the VM console, append the complete local `.pub` line to the server's configured key file, then rerun setup with the same private key.
+
+The private key stays on your Windows machine. If you ask the wizard to load it and the local Windows SSH agent is stopped, the wizard offers to start the service with administrator approval. If the service is disabled, the offer includes changing its startup type to Manual. The wizard can still try an unencrypted key file directly. A passphrase-protected key needs a running agent. The configuration dialog saves the settings after verifying key-only login. Builds, tests, and file transfers continue to use strict host checking and key-only login.
+
+The Linux target needs Bash, GCC, CMake, CTest, Ninja, Git, libuuid development files, and the QtBase SDK. Packaging also uses `zip`, `readelf`, and `ldd` to check the bundled runtime against the build host. The tool syncs build inputs into a dedicated workspace under `~/.cache/darkroom-dev`. After a successful build it copies the application, test executables, and shared LibRaw library back to `out/dev-tools/vm-binaries`. It verifies the copied files before replacing an earlier copy and retains that copy in recovery.
+
+The Windows 7 SP1 x64 target needs an SSH server and the Visual C++ and Universal CRT runtimes. Its test action first runs the Windows 11 x64 Release suite, then stages the same test binaries and matching libraries for a runtime check. It keeps temporary files in an isolated directory on the VM.
+
+## Building QtBase
+
+Open **Configuration → QtBase dependencies → Build QtBase SDKs**. The tools download and verify the pinned source once, then reuse the archive for other SDKs and app ZIPs. You can also select a local copy of the same archive.
+
+Windows builds both Debug and Release for each selected architecture. The installer uses Jom from PATH when available or the toolchain's NMake. It needs one temporary drive letter for short Qt build paths. For Linux, a blank SDK path opens first-time setup after SSH is verified. Setup offers a verified SDK if one is found at the usual location, an automatic build, or an existing prefix you enter. You can defer Qt and keep the SSH settings. The Linux target builds a shared Release SDK used by both Darkroom configurations. See [Qt build requirements](compatibility.md#qt-sdk) for packages needed on the VM.
+
+The tool keeps existing SDKs and changes the saved prefix after verifying the new installation. Build time and disk usage depend on the selected targets.
+
+## Recovery
+
+Local generated files are in `out/dev-tools`. Look in `out/dev-tools/recovery` for saved settings, caches, trees, and binaries. **Restore a Windows build** moves a full build directory saved by clearing or reconfiguring a Windows target back into `out/dev-tools/build` for that target. It first saves any current build directory in recovery. Use it to recover compiled files and their CMake configuration. To restore a Linux tree, put the reported recovery copy back at its original build path while no developer-tools task is running. Keep settings backups, keys, and build products outside source commits.
+
+For automation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/DevTools.ps1 -Action Check` from the repository root after setup. It exits with code 2 for incomplete Windows settings or an enabled SSH target that fails verification. `-Action Build`, `Test`, and `BuildTest` accept `-Configuration Windows-x64-Release` or `all`.

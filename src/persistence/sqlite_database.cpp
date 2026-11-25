@@ -1,0 +1,363 @@
+#include "sqlite_database.hpp"
+
+#include <sqlite3.h>
+
+#include <limits>
+#include <memory>
+#include <utility>
+
+namespace darkroom {
+
+    namespace {
+
+        [[noreturn]] void throwSqliteError(sqlite3* database, int code, std::string_view context)
+        {
+            std::string message { context };
+            message += ": ";
+
+            if (database != nullptr) {
+                message += sqlite3_errmsg(database);
+            }
+            else {
+                message += sqlite3_errstr(code);
+            }
+
+            throw SqliteError { code, std::move(message) };
+        }
+
+        sqlite3* statementDatabase(sqlite3_stmt* statement) noexcept
+        {
+            return sqlite3_db_handle(statement);
+        }
+
+    } // namespace
+
+    SqliteError::SqliteError(int code, std::string message)
+        : std::runtime_error { std::move(message) }, code_ { code }
+    {
+    }
+
+    int SqliteError::code() const noexcept { return code_; }
+
+    SqliteDatabase::SqliteDatabase(const std::filesystem::path& path, SqliteOpenMode mode)
+    {
+        // Under C++17, u8string() gives us std::string.
+        // sqlite3_open_v2() expects UTF-8 filenames.
+        const std::string filename = path.u8string();
+
+        sqlite3* database = nullptr;
+
+        const int result = sqlite3_open_v2(filename.c_str(), &database,
+            SQLITE_OPEN_READWRITE | (mode == SqliteOpenMode::OpenOrCreate ? SQLITE_OPEN_CREATE : 0),
+            nullptr);
+
+        // SQLite can return a handle on failure. Own it before constructing any error message.
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> connection { database,
+            sqlite3_close_v2 };
+        if (result != SQLITE_OK) {
+            throwSqliteError(database, result, "Failed to open SQLite database");
+        }
+
+        // Return detailed SQLite result codes.
+        sqlite3_extended_result_codes(database, 1);
+
+        // Foreign keys are intentionally enabled for every
+        // Darkroom database connection.
+        //
+        // SQLite does not guarantee that FK enforcement is
+        // enabled by default.
+        const int foreignKeyResult
+            = sqlite3_db_config(database, SQLITE_DBCONFIG_ENABLE_FKEY, 1, nullptr);
+
+        if (foreignKeyResult != SQLITE_OK) {
+
+            throwSqliteError(database, foreignKeyResult, "Failed to enable SQLite foreign keys");
+        }
+        database_ = connection.release();
+    }
+
+    SqliteDatabase::~SqliteDatabase() { close(); }
+
+    SqliteDatabase::SqliteDatabase(SqliteDatabase&& other) noexcept
+        : database_ { std::exchange(other.database_, nullptr) }
+    {
+    }
+
+    SqliteDatabase& SqliteDatabase::operator=(SqliteDatabase&& other) noexcept
+    {
+        if (this != &other) {
+
+            close();
+
+            database_ = std::exchange(other.database_, nullptr);
+        }
+
+        return *this;
+    }
+
+    SqliteDatabase SqliteDatabase::inMemory()
+    {
+        return SqliteDatabase { std::filesystem::path { ":memory:" } };
+    }
+
+    void SqliteDatabase::execute(std::string_view sql)
+    {
+        std::string sqlString { sql };
+
+        char* errorMessage = nullptr;
+
+        const int result
+            = sqlite3_exec(database_, sqlString.c_str(), nullptr, nullptr, &errorMessage);
+        const std::unique_ptr<char, decltype(&sqlite3_free)> error { errorMessage, sqlite3_free };
+
+        if (result != SQLITE_OK) {
+
+            std::string message = "SQLite execution failed";
+
+            if (error) {
+                message += ": ";
+                message += error.get();
+            }
+
+            throw SqliteError { result, std::move(message) };
+        }
+    }
+
+    SqliteStatement SqliteDatabase::prepare(std::string_view sql)
+    {
+        if (sql.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::length_error("SQL statement is too large.");
+        }
+
+        sqlite3_stmt* statement = nullptr;
+
+        const int result = sqlite3_prepare_v2(database_, sql.empty() ? "" : sql.data(),
+            static_cast<int>(sql.size()), &statement, nullptr);
+
+        if (result != SQLITE_OK) {
+            throwSqliteError(database_, result, "Failed to prepare SQLite statement");
+        }
+
+        // SQLite accepts whitespace and comments but produces no executable statement.
+        if (statement == nullptr) {
+            throw std::invalid_argument("An executable SQL statement is required.");
+        }
+
+        return SqliteStatement { statement };
+    }
+
+    void SqliteDatabase::close() noexcept
+    {
+        if (database_ == nullptr) {
+            return;
+        }
+
+        // close_v2 safely defers destruction if a statement
+        // unexpectedly still exists.
+        sqlite3_close_v2(database_);
+
+        database_ = nullptr;
+    }
+
+    SqliteStatement::SqliteStatement(sqlite3_stmt* statement) noexcept
+        : statement_ { statement } { }
+
+    SqliteStatement::~SqliteStatement() { finalize(); }
+
+    SqliteStatement::SqliteStatement(SqliteStatement&& other) noexcept
+        : statement_ { std::exchange(other.statement_, nullptr) }
+    {
+    }
+
+    SqliteStatement& SqliteStatement::operator=(SqliteStatement&& other) noexcept
+    {
+        if (this != &other) {
+
+            finalize();
+
+            statement_ = std::exchange(other.statement_, nullptr);
+        }
+
+        return *this;
+    }
+
+    void SqliteStatement::bindInt(int index, int value)
+    {
+        const int result = sqlite3_bind_int(statement_, index, value);
+
+        if (result != SQLITE_OK) {
+            throwSqliteError(
+                statementDatabase(statement_), result, "Failed to bind SQLite integer");
+        }
+    }
+
+    void SqliteStatement::bindInt64(int index, std::int64_t value)
+    {
+        const int result = sqlite3_bind_int64(statement_, index, value);
+
+        if (result != SQLITE_OK) {
+            throwSqliteError(statementDatabase(statement_), result, "Failed to bind SQLite int64");
+        }
+    }
+
+    void SqliteStatement::bindText(int index, std::string_view value)
+    {
+        if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::length_error("SQLite text value is too large.");
+        }
+
+        const int result = sqlite3_bind_text(statement_, index, value.empty() ? "" : value.data(),
+            static_cast<int>(value.size()), SQLITE_TRANSIENT);
+
+        if (result != SQLITE_OK) {
+            throwSqliteError(statementDatabase(statement_), result, "Failed to bind SQLite text");
+        }
+    }
+
+    void SqliteStatement::bindBlob(int index, const std::uint8_t* data, std::size_t size)
+    {
+        if (data == nullptr && size != 0) {
+            throw std::invalid_argument("A non-empty SQLite blob requires data.");
+        }
+
+        if (size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::length_error("SQLite blob is too large.");
+        }
+
+        // A null pointer passed to sqlite3_bind_blob would bind SQL NULL.
+        const int result = size == 0
+            ? sqlite3_bind_zeroblob(statement_, index, 0)
+            : sqlite3_bind_blob(statement_, index, data, static_cast<int>(size), SQLITE_TRANSIENT);
+
+        if (result != SQLITE_OK) {
+            throwSqliteError(statementDatabase(statement_), result, "Failed to bind SQLite blob");
+        }
+    }
+
+    bool SqliteStatement::step()
+    {
+        const int result = sqlite3_step(statement_);
+
+        if (result == SQLITE_ROW) {
+            return true;
+        }
+
+        if (result == SQLITE_DONE) {
+            return false;
+        }
+
+        throwSqliteError(
+            statementDatabase(statement_), result, "Failed to execute SQLite statement");
+    }
+
+    void SqliteStatement::reset()
+    {
+        const int result = sqlite3_reset(statement_);
+
+        if (result != SQLITE_OK) {
+            throwSqliteError(
+                statementDatabase(statement_), result, "Failed to reset SQLite statement");
+        }
+
+        const int clearResult = sqlite3_clear_bindings(statement_);
+
+        if (clearResult != SQLITE_OK) {
+            throwSqliteError(
+                statementDatabase(statement_), clearResult, "Failed to clear SQLite bindings");
+        }
+    }
+
+    int SqliteStatement::columnInt(int index) const noexcept
+    {
+        return sqlite3_column_int(statement_, index);
+    }
+
+    std::int64_t SqliteStatement::columnInt64(int index) const noexcept
+    {
+        return sqlite3_column_int64(statement_, index);
+    }
+
+    std::string SqliteStatement::columnText(int index) const
+    {
+        const auto* text = sqlite3_column_text(statement_, index);
+
+        const int size = sqlite3_column_bytes(statement_, index);
+
+        if (text == nullptr) {
+            return { };
+        }
+
+        return std::string { reinterpret_cast<const char*>(text), static_cast<std::size_t>(size) };
+    }
+
+    std::vector<std::uint8_t> SqliteStatement::columnBlob(int index) const
+    {
+        const auto* data = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
+
+        const int size = sqlite3_column_bytes(statement_, index);
+
+        if (data == nullptr || size <= 0) {
+            return { };
+        }
+
+        return std::vector<std::uint8_t> { data, data + size };
+    }
+
+    bool SqliteStatement::columnIsNull(int index) const noexcept
+    {
+        return sqlite3_column_type(statement_, index) == SQLITE_NULL;
+    }
+
+    void SqliteStatement::finalize() noexcept
+    {
+        if (statement_ == nullptr) {
+            return;
+        }
+
+        sqlite3_finalize(statement_);
+
+        statement_ = nullptr;
+    }
+
+    SqliteTransaction::SqliteTransaction(SqliteDatabase& database) : database_ { &database }
+    {
+        database_->execute("BEGIN IMMEDIATE;");
+    }
+
+    SqliteTransaction::~SqliteTransaction() noexcept
+    {
+        if (!active_) {
+            return;
+        }
+
+        try {
+            database_->execute("ROLLBACK;");
+        }
+        catch (...) {
+            // Destructors must not throw.
+        }
+    }
+
+    void SqliteTransaction::commit()
+    {
+        if (!active_) {
+            throw std::logic_error("SQLite transaction is not active.");
+        }
+
+        database_->execute("COMMIT;");
+
+        active_ = false;
+    }
+
+    void SqliteTransaction::rollback()
+    {
+        if (!active_) {
+            throw std::logic_error("SQLite transaction is not active.");
+        }
+
+        database_->execute("ROLLBACK;");
+
+        active_ = false;
+    }
+
+} // namespace darkroom

@@ -1,0 +1,276 @@
+#include "catalog_schema.hpp"
+
+#include <algorithm>
+#include <array>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace darkroom {
+
+    namespace {
+
+        bool hasUserSchemaObjects(SqliteDatabase& database)
+        {
+            auto statement = database.prepare("SELECT 1 "
+                                              "FROM sqlite_schema "
+                                              "WHERE name NOT GLOB 'sqlite_*' "
+                                              "  AND type IN ("
+                                              "      'table', "
+                                              "      'index', "
+                                              "      'view', "
+                                              "      'trigger'"
+                                              "  ) "
+                                              "LIMIT 1;");
+
+            return statement.step();
+        }
+
+        void migrateVersion0To1(SqliteDatabase& database)
+        {
+            database.execute(
+                R"sql(
+
+        CREATE TABLE photos (
+            id TEXT PRIMARY KEY NOT NULL
+                CHECK(length(id) = 36),
+
+            rating INTEGER NOT NULL DEFAULT 0
+                CHECK(rating BETWEEN 0 AND 5),
+
+            favourite INTEGER NOT NULL DEFAULT 0
+                CHECK(favourite IN (0, 1)),
+
+            pick_state INTEGER NOT NULL DEFAULT 0
+                CHECK(pick_state IN (0, 1, 2))
+        ) STRICT;
+
+
+        CREATE TABLE assets (
+            id TEXT PRIMARY KEY NOT NULL
+                CHECK(length(id) = 36),
+
+            photo_id TEXT NOT NULL
+                CHECK(length(photo_id) = 36)
+                REFERENCES photos(id)
+                ON DELETE CASCADE,
+
+            path TEXT NOT NULL
+                CHECK(length(path) > 0),
+
+            role INTEGER NOT NULL
+                CHECK(role IN (0, 1)),
+
+            availability INTEGER NOT NULL
+                CHECK(availability IN (0, 1, 2, 3)),
+
+            size_bytes INTEGER NOT NULL
+                CHECK(size_bytes >= 0),
+
+            modified_time_utc_ns INTEGER NOT NULL,
+
+            hash_algorithm INTEGER NOT NULL
+                CHECK(hash_algorithm = 1),
+
+            content_hash BLOB NOT NULL
+                CHECK(length(content_hash) = 32)
+        ) STRICT;
+
+
+        CREATE INDEX assets_photo_id_index
+            ON assets(photo_id);
+
+        )sql");
+
+            database.execute("PRAGMA user_version = 1;");
+        }
+
+        void migrateVersion1To2(SqliteDatabase& database)
+        {
+            database.execute("CREATE INDEX assets_content_hash_index "
+                             "ON assets("
+                             "hash_algorithm, "
+                             "content_hash"
+                             ");");
+
+            database.execute("PRAGMA user_version = 2;");
+        }
+
+        void migrateVersion2To3(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE managed_imports (
+                    photo_id TEXT PRIMARY KEY NOT NULL CHECK(length(photo_id) = 36),
+                    staging_file TEXT NOT NULL CHECK(length(staging_file) > 0),
+                    move_sources INTEGER NOT NULL CHECK(move_sources IN (0, 1)),
+                    catalog_committed INTEGER NOT NULL DEFAULT 0 CHECK(catalog_committed IN (0, 1))
+                ) STRICT;
+
+                CREATE TABLE managed_import_files (
+                    photo_id TEXT NOT NULL REFERENCES managed_imports(photo_id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                    source TEXT NOT NULL CHECK(length(source) > 0),
+                    destination TEXT NOT NULL CHECK(length(destination) > 0),
+                    source_recovery TEXT NOT NULL,
+                    destination_recovery TEXT NOT NULL,
+                    PRIMARY KEY (photo_id, ordinal)
+                ) STRICT;
+
+                PRAGMA user_version = 3;
+            )sql");
+        }
+
+        void migrateVersion4To5(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE photo_edits (
+                    photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50)
+                ) STRICT;
+
+                PRAGMA user_version = 5;
+            )sql");
+        }
+
+        struct SchemaObject final {
+            std::string name;
+            std::string sql;
+        };
+
+        std::vector<SchemaObject> readSchema(SqliteDatabase& database)
+        {
+            auto query = database.prepare("SELECT name, sql FROM main.sqlite_schema "
+                                          "WHERE name NOT GLOB 'sqlite_*' ORDER BY name;");
+            std::vector<SchemaObject> schema;
+            while (query.step()) {
+                auto sql = query.columnText(1);
+                // Catalog definitions contain no quoted literals. Ignore only source whitespace.
+                sql.erase(std::remove_if(sql.begin(), sql.end(),
+                              [](char character) {
+                                  return std::string_view { " \t\r\n\f\v" }.find(character)
+                                      != std::string_view::npos;
+                              }),
+                    sql.end());
+                schema.push_back({ query.columnText(0), std::move(sql) });
+            }
+            return schema;
+        }
+
+        void validateSchema(SqliteDatabase& database, int version)
+        {
+            // Use the historical migrations as the contract for keys, checks, and indexes.
+            // Version 4 changes the SQLite header only and shares the version 3 schema.
+            static const auto known = [] {
+                auto reference = SqliteDatabase::inMemory();
+                std::array<std::vector<SchemaObject>, 4> schemas;
+                migrateVersion0To1(reference);
+                schemas[0] = readSchema(reference);
+                migrateVersion1To2(reference);
+                schemas[1] = readSchema(reference);
+                migrateVersion2To3(reference);
+                schemas[2] = readSchema(reference);
+                migrateVersion4To5(reference);
+                schemas[3] = readSchema(reference);
+                return schemas;
+            }();
+            const auto& expected
+                = known[static_cast<std::size_t>(version < 4 ? version - 1 : version - 2)];
+            const auto actual = readSchema(database);
+            if (actual.size() != expected.size()) {
+                throw std::runtime_error("The catalog schema has missing or unexpected tables, "
+                                         "indexes, or other objects.");
+            }
+            for (std::size_t index = 0; index < expected.size(); ++index) {
+                if (actual[index].name != expected[index].name
+                    || actual[index].sql != expected[index].sql) {
+                    throw std::runtime_error(
+                        "The catalog schema does not match the expected definition of "
+                        + expected[index].name + ".");
+                }
+            }
+        }
+
+        int readHeaderValue(SqliteDatabase& database, std::string_view pragma)
+        {
+            auto statement = database.prepare(pragma);
+            if (!statement.step()) {
+                throw std::runtime_error("SQLite did not return the catalog header value.");
+            }
+            return statement.columnInt(0);
+        }
+
+        int checkedCatalogVersion(SqliteDatabase& database, bool allowEmpty)
+        {
+            // Read both header fields in one statement so an upgrade cannot split the snapshot.
+            auto header = database.prepare("SELECT application_id, user_version "
+                                           "FROM pragma_application_id(), pragma_user_version();");
+            if (!header.step()) {
+                throw std::runtime_error("SQLite did not return the catalog header.");
+            }
+            const auto id = header.columnInt(0);
+            if (id != 0 && id != CATALOG_APPLICATION_ID) {
+                throw std::runtime_error(
+                    "This database is identified as belonging to another application.");
+            }
+            const auto version = header.columnInt(1);
+            if (version < 0 || (version == 0 && !allowEmpty)) {
+                throw std::runtime_error(
+                    "The selected file has no supported Darkroom catalog schema.");
+            }
+            if (version > CATALOG_SCHEMA_VERSION) {
+                throw std::runtime_error("Catalog was created by a newer version of Darkroom.");
+            }
+            if (version >= 4 && id != CATALOG_APPLICATION_ID) {
+                throw std::runtime_error(
+                    "The catalog is missing its Darkroom application identifier.");
+            }
+            return version;
+        }
+
+        void prepareCatalog(SqliteDatabase& database, bool allowEmpty)
+        {
+            if (checkedCatalogVersion(database, allowEmpty) == CATALOG_SCHEMA_VERSION) {
+                validateSchema(database, CATALOG_SCHEMA_VERSION);
+                return;
+            }
+
+            // Recheck the header under the write lock before validating or upgrading a legacy file.
+            SqliteTransaction transaction { database };
+            const int version = checkedCatalogVersion(database, allowEmpty);
+            if (version == 0) {
+                if (hasUserSchemaObjects(database)) {
+                    throw std::runtime_error("Database is not an empty Darkroom catalog.");
+                }
+                migrateVersion0To1(database);
+            }
+            else {
+                validateSchema(database, version);
+            }
+            if (version < 2) {
+                migrateVersion1To2(database);
+            }
+            if (version < 3) {
+                migrateVersion2To3(database);
+            }
+            if (version < 4) {
+                database.execute("PRAGMA application_id = " + std::to_string(CATALOG_APPLICATION_ID)
+                    + "; PRAGMA user_version = 4;");
+            }
+            if (version < 5) {
+                migrateVersion4To5(database);
+            }
+            transaction.commit();
+        }
+    } // namespace
+
+    int catalogSchemaVersion(SqliteDatabase& database)
+    {
+        return readHeaderValue(database, "PRAGMA user_version;");
+    }
+
+    void initializeCatalogSchema(SqliteDatabase& database) { prepareCatalog(database, true); }
+
+    void openExistingCatalogSchema(SqliteDatabase& database) { prepareCatalog(database, false); }
+
+} // namespace darkroom

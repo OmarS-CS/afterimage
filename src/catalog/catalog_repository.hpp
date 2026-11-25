@@ -1,0 +1,139 @@
+#pragma once
+
+#include "core/asset.hpp"
+#include "core/exposure_adjustment.hpp"
+#include "core/photo.hpp"
+
+#include <optional>
+#include <cstdint>
+#include <filesystem>
+#include <stdexcept>
+#include <vector>
+
+namespace darkroom {
+
+    struct CatalogDuplicate final {
+        PhotoId photoId;
+        AssetId assetId;
+    };
+
+    struct CatalogPhotoSummary final {
+        Photo photo;
+        std::optional<Asset> primaryAsset;
+        std::vector<std::filesystem::path> companionPaths;
+    };
+
+    struct CatalogPhotoFilter final {
+        std::optional<int> rating;
+        bool favouritesOnly { false };
+        std::optional<PickState> pickState;
+
+        [[nodiscard]] bool matches(const Photo& photo) const noexcept
+        {
+            return (!rating || photo.rating() == *rating) && (!favouritesOnly || photo.favourite())
+                && (!pickState || photo.pickState() == *pickState);
+        }
+
+        [[nodiscard]] bool active() const noexcept
+        {
+            return rating.has_value() || favouritesOnly || pickState.has_value();
+        }
+    };
+
+    struct PhotoCullingChange final {
+        std::optional<int> rating;
+        std::optional<bool> favourite;
+        std::optional<PickState> pickState;
+    };
+
+    struct ManagedImportRecoveryFile final {
+        std::filesystem::path source;
+        std::filesystem::path destination;
+        std::filesystem::path sourceRecovery;
+        std::filesystem::path destinationRecovery;
+    };
+
+    struct ManagedImportRecoveryRecord final {
+        PhotoId photoId;
+        std::filesystem::path stagingFile;
+        bool moveSources;
+        bool catalogCommitted;
+        std::vector<ManagedImportRecoveryFile> files;
+    };
+
+    class CatalogRepository {
+    public:
+        virtual ~CatalogRepository() = default;
+
+        virtual void addPhotoWithAssets(const Photo& photo, const std::vector<Asset>& assets) = 0;
+
+        // Atomically check the existing catalog and insert the group.
+        // Returning a match means no photo or assets from this group were inserted.
+        [[nodiscard]] virtual std::optional<CatalogDuplicate> addImportedPhotoWithAssets(
+            const Photo& photo, const std::vector<Asset>& assets) = 0;
+
+        [[nodiscard]] virtual std::optional<Photo> findPhoto(const PhotoId& id) = 0;
+
+        [[nodiscard]] virtual std::optional<ExposureAdjustment> findPhotoExposure(const PhotoId&)
+        {
+            throw std::logic_error("This catalog does not support photo edits.");
+        }
+
+        [[nodiscard]] virtual bool setPhotoExposure(const PhotoId&, ExposureAdjustment)
+        {
+            throw std::logic_error("This catalog does not support photo edits.");
+        }
+
+        [[nodiscard]] virtual std::optional<Photo> updatePhotoCulling(
+            const PhotoId&, const PhotoCullingChange&)
+        {
+            throw std::logic_error("This catalog does not support photo culling.");
+        }
+
+        // Return up to limit photos ordered by ID, starting strictly after afterId.
+        [[nodiscard]] virtual std::vector<CatalogPhotoSummary> listPhotoSummaries(
+            std::uint32_t limit, const std::optional<PhotoId>& afterId,
+            const CatalogPhotoFilter& filter = { }) = 0;
+
+        [[nodiscard]] virtual std::uint32_t countPhotosThrough(
+            const PhotoId&, const CatalogPhotoFilter&)
+        {
+            throw std::logic_error("This catalog does not support counting filtered photos.");
+        }
+
+        [[nodiscard]] virtual std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) = 0;
+
+        // Update location and observed metadata only if the reviewed asset is still current.
+        [[nodiscard]] virtual bool relinkAsset(const Asset&, const Asset&)
+        {
+            throw std::logic_error("This catalog does not support relinking assets.");
+        }
+
+        [[nodiscard]] virtual std::vector<Asset> findAssetsByContentHash(const FileHash& hash) = 0;
+
+        // A preflight match can avoid filesystem work. Import still checks again at commit.
+        [[nodiscard]] virtual std::optional<CatalogDuplicate> findDuplicateByContentHash(
+            const FileHash& hash)
+        {
+            const auto matches = findAssetsByContentHash(hash);
+            if (matches.empty()) {
+                return std::nullopt;
+            }
+            return CatalogDuplicate { matches.front().photoId(), matches.front().id() };
+        }
+
+        // Transient catalog adapters may use the default no-op journal.
+        virtual void beginManagedImport(const ManagedImportRecoveryRecord&) { }
+        virtual void finishManagedImport(const PhotoId&) { }
+        virtual void acknowledgeManagedImportRecovery(const PhotoId&) { }
+        [[nodiscard]] virtual std::vector<ManagedImportRecoveryRecord> pendingManagedImports()
+        {
+            return { };
+        }
+        [[nodiscard]] virtual bool hasPendingManagedImports()
+        {
+            return !pendingManagedImports().empty();
+        }
+    };
+
+} // namespace darkroom

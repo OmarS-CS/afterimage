@@ -1,0 +1,54 @@
+#pragma once
+
+#include "catalog/catalog_repository.hpp"
+#include "sqlite_database.hpp"
+
+namespace darkroom {
+
+    class SqliteCatalogRepository final : public CatalogRepository {
+
+    public:
+        explicit SqliteCatalogRepository(SqliteDatabase database);
+        explicit SqliteCatalogRepository(const std::filesystem::path& existingCatalog);
+
+        void addPhotoWithAssets(const Photo& photo, const std::vector<Asset>& assets) override;
+
+        [[nodiscard]] std::optional<CatalogDuplicate> addImportedPhotoWithAssets(
+            const Photo& photo, const std::vector<Asset>& assets) override;
+
+        [[nodiscard]] std::optional<Photo> findPhoto(const PhotoId& id) override;
+        [[nodiscard]] std::optional<ExposureAdjustment> findPhotoExposure(
+            const PhotoId& id) override;
+        [[nodiscard]] bool setPhotoExposure(
+            const PhotoId& id, ExposureAdjustment exposure) override;
+        [[nodiscard]] std::optional<Photo> updatePhotoCulling(
+            const PhotoId& id, const PhotoCullingChange& change) override;
+
+        [[nodiscard]] std::vector<CatalogPhotoSummary> listPhotoSummaries(std::uint32_t limit,
+            const std::optional<PhotoId>& afterId, const CatalogPhotoFilter& filter = { }) override;
+        [[nodiscard]] std::uint32_t countPhotosThrough(
+            const PhotoId& id, const CatalogPhotoFilter& filter) override;
+
+        [[nodiscard]] std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) override;
+        [[nodiscard]] bool relinkAsset(const Asset& expected, const Asset& replacement) override;
+
+        [[nodiscard]] std::vector<Asset> findAssetsByContentHash(const FileHash& hash) override;
+        [[nodiscard]] std::optional<CatalogDuplicate> findDuplicateByContentHash(
+            const FileHash& hash) override;
+
+        void beginManagedImport(const ManagedImportRecoveryRecord& record) override;
+        void finishManagedImport(const PhotoId& photoId) override;
+        void acknowledgeManagedImportRecovery(const PhotoId& photoId) override;
+        [[nodiscard]] std::vector<ManagedImportRecoveryRecord> pendingManagedImports() override;
+        [[nodiscard]] bool hasPendingManagedImports() override;
+
+    private:
+        SqliteCatalogRepository(SqliteDatabase database, bool requireExisting);
+
+        std::optional<CatalogDuplicate> writePhotoWithAssets(
+            const Photo& photo, const std::vector<Asset>& assets, bool rejectExistingContent);
+
+        SqliteDatabase database_;
+    };
+
+} // namespace darkroom

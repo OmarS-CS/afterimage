@@ -1,0 +1,336 @@
+#include <gtest/gtest.h>
+
+#include "core/uuid.hpp"
+#include "persistence/sqlite_catalog_repository.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+using namespace darkroom;
+
+namespace {
+
+    FileFingerprint makeFingerprint(
+        std::uint8_t firstByte = 0xAA, std::uint64_t size = 1024, std::int64_t modified = 123456789)
+    {
+        FileHash::Digest digest { };
+
+        digest[0] = firstByte;
+
+        return FileFingerprint { size, modified, FileHash { HashAlgorithm::Sha256, digest } };
+    }
+
+    Asset makePrimaryAsset(const PhotoId& photoId)
+    {
+        return Asset { AssetId::generate(), photoId, "photos/example.raw", AssetRole::Primary,
+            makeFingerprint() };
+    }
+
+} // namespace
+
+TEST(SqliteCatalogRepositoryTests, PhotoRoundTrips)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    photo.setRating(4);
+    photo.setFavourite(true);
+
+    photo.setPickState(PickState::Picked);
+
+    const Asset asset = makePrimaryAsset(photo.id());
+
+    repository.addPhotoWithAssets(photo, { asset });
+
+    const auto loaded = repository.findPhoto(photo.id());
+
+    ASSERT_TRUE(loaded.has_value());
+
+    EXPECT_EQ(loaded->id(), photo.id());
+
+    EXPECT_EQ(loaded->rating(), 4);
+
+    EXPECT_TRUE(loaded->favourite());
+
+    EXPECT_EQ(loaded->pickState(), PickState::Picked);
+}
+
+TEST(SqliteCatalogRepositoryTests, CullingUpdatesOnlyTheRequestedFields)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+    const Photo photo { PhotoId::generate() };
+    const auto asset = makePrimaryAsset(photo.id());
+    repository.addPhotoWithAssets(photo, { asset });
+
+    ASSERT_TRUE(repository.updatePhotoCulling(photo.id(), { 4, true, PickState::Picked }));
+    const auto changed = repository.updatePhotoCulling(photo.id(), { { }, false, { } });
+    ASSERT_TRUE(changed);
+    EXPECT_EQ(changed->rating(), 4);
+    EXPECT_FALSE(changed->favourite());
+    EXPECT_EQ(changed->pickState(), PickState::Picked);
+    EXPECT_THROW(
+        (void)repository.updatePhotoCulling(photo.id(), { 6, { }, { } }), std::invalid_argument);
+    ASSERT_TRUE(repository.updatePhotoCulling(photo.id(), { 0, { }, PickState::None }));
+    ASSERT_TRUE(repository.findPhoto(photo.id()));
+    EXPECT_EQ(repository.findPhoto(photo.id())->rating(), 0);
+    EXPECT_EQ(repository.findPhoto(photo.id())->pickState(), PickState::None);
+    EXPECT_EQ(repository.findAssetsForPhoto(photo.id()).at(0).id(), asset.id());
+    EXPECT_FALSE(repository.updatePhotoCulling(PhotoId::generate(), { 1, { }, { } }));
+}
+
+TEST(SqliteCatalogRepositoryTests, FiltersBeforeApplyingPageLimits)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+    std::vector<PhotoId> ids;
+    for (int i = 1; i <= 6; ++i) {
+        const auto id
+            = PhotoId::parse("00000000-0000-0000-0000-00000000010" + std::to_string(i)).value();
+        ids.push_back(id);
+        Photo photo { id };
+        photo.setRating(i == 6 ? 2 : 4);
+        photo.setFavourite(i != 2);
+        photo.setPickState(i == 3 ? PickState::Rejected : PickState::Picked);
+        repository.addPhotoWithAssets(photo, { makePrimaryAsset(id) });
+    }
+    const CatalogPhotoFilter filter { 4, true, PickState::Picked };
+    const auto first = repository.listPhotoSummaries(2, std::nullopt, filter);
+    ASSERT_EQ(first.size(), 2u);
+    EXPECT_EQ(first[0].photo.id(), ids[0]);
+    EXPECT_EQ(first[1].photo.id(), ids[3]);
+    const auto next = repository.listPhotoSummaries(2, first.back().photo.id(), filter);
+    ASSERT_EQ(next.size(), 1u);
+    EXPECT_EQ(next[0].photo.id(), ids[4]);
+    EXPECT_TRUE(repository.listPhotoSummaries(2, next.back().photo.id(), filter).empty());
+    EXPECT_EQ(repository.countPhotosThrough(ids[3], filter), 2u);
+    EXPECT_EQ(repository.countPhotosThrough(ids[3], { }), 4u);
+}
+
+TEST(SqliteCatalogRepositoryTests, AssetsRoundTrip)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    Asset primary { AssetId::generate(), photo.id(), "photos/example.raw", AssetRole::Primary,
+        makeFingerprint(0x11, 40'000'000, 987654321) };
+
+    primary.setAvailability(AssetAvailability::ModifiedExternally);
+
+    Asset companion { AssetId::generate(), photo.id(), "photos/example.jpg", AssetRole::Companion,
+        makeFingerprint(0x22, 8'000'000, 123456789) };
+
+    repository.addPhotoWithAssets(photo, { primary, companion });
+
+    const auto assets = repository.findAssetsForPhoto(photo.id());
+
+    ASSERT_EQ(assets.size(), 2u);
+
+    const Asset& loadedPrimary = assets[0];
+
+    EXPECT_EQ(loadedPrimary.id(), primary.id());
+
+    EXPECT_EQ(loadedPrimary.photoId(), photo.id());
+
+    EXPECT_EQ(loadedPrimary.path(), primary.path());
+
+    EXPECT_EQ(loadedPrimary.role(), AssetRole::Primary);
+
+    EXPECT_EQ(loadedPrimary.availability(), AssetAvailability::ModifiedExternally);
+
+    EXPECT_EQ(loadedPrimary.fingerprint(), primary.fingerprint());
+}
+
+TEST(SqliteCatalogRepositoryTests, MissingPhotoReturnsNullopt)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    EXPECT_FALSE(repository.findPhoto(PhotoId::generate()).has_value());
+}
+
+TEST(SqliteCatalogRepositoryTests, PhotoWithoutAssetsReturnsEmptyList)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    const auto assets = repository.findAssetsForPhoto(PhotoId::generate());
+
+    EXPECT_TRUE(assets.empty());
+}
+
+TEST(SqliteCatalogRepositoryTests, RejectsPhotoWithoutAssets)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    EXPECT_THROW(repository.addPhotoWithAssets(photo, { }), std::invalid_argument);
+}
+
+TEST(SqliteCatalogRepositoryTests, RejectsAssetBelongingToDifferentPhoto)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    const Asset asset = makePrimaryAsset(PhotoId::generate());
+
+    EXPECT_THROW(repository.addPhotoWithAssets(photo, { asset }), std::invalid_argument);
+}
+
+TEST(SqliteCatalogRepositoryTests, RejectsMultiplePrimaryAssets)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    const Asset first = makePrimaryAsset(photo.id());
+
+    const Asset second = makePrimaryAsset(photo.id());
+
+    EXPECT_THROW(repository.addPhotoWithAssets(photo, { first, second }), std::invalid_argument);
+}
+
+TEST(SqliteCatalogRepositoryTests, FailedAssetInsertRollsBackWholePhoto)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    const AssetId duplicatedId = AssetId::generate();
+
+    repository.beginManagedImport({ photo.id(), "library/staging/copy", true, false,
+        { { "photo.raw", "library/photo.raw", { }, { } },
+            { "photo.jpg", "library/photo.jpg", { }, { } } } });
+
+    Asset primary { duplicatedId, photo.id(), "photo.raw", AssetRole::Primary,
+        makeFingerprint(0x11) };
+
+    Asset companion { duplicatedId, photo.id(), "photo.jpg", AssetRole::Companion,
+        makeFingerprint(0x22) };
+
+    EXPECT_THROW(repository.addPhotoWithAssets(photo, { primary, companion }), SqliteError);
+
+    EXPECT_FALSE(repository.findPhoto(photo.id()).has_value());
+
+    EXPECT_TRUE(repository.findAssetsForPhoto(photo.id()).empty());
+
+    const auto pending = repository.pendingManagedImports();
+    ASSERT_EQ(pending.size(), 1u);
+    EXPECT_EQ(pending.front().photoId, photo.id());
+    EXPECT_FALSE(pending.front().catalogCommitted);
+    ASSERT_EQ(pending.front().files.size(), 2u);
+    EXPECT_EQ(pending.front().files[0].source, std::filesystem::path { "photo.raw" });
+    EXPECT_EQ(pending.front().files[1].source, std::filesystem::path { "photo.jpg" });
+}
+
+TEST(SqliteCatalogRepositoryTests, ImportDuplicateCheckPreservesExistingRepeatedHashes)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+    const auto fingerprint = makeFingerprint(0x2a);
+    const Photo first { PhotoId::generate() };
+    const Photo second { PhotoId::generate() };
+    const Photo proposed { PhotoId::generate() };
+    const Asset firstAsset { AssetId::generate(), first.id(), "first.jpg", AssetRole::Primary,
+        fingerprint };
+    const Asset secondAsset { AssetId::generate(), second.id(), "second.jpg", AssetRole::Primary,
+        fingerprint };
+    const Asset proposedAsset { AssetId::generate(), proposed.id(), "proposed.jpg",
+        AssetRole::Primary, fingerprint };
+    repository.addPhotoWithAssets(first, { firstAsset });
+    repository.addPhotoWithAssets(second, { secondAsset });
+
+    const auto match = repository.addImportedPhotoWithAssets(proposed, { proposedAsset });
+
+    const auto legacy = repository.findAssetsByContentHash(fingerprint.contentHash);
+    ASSERT_EQ(legacy.size(), 2u);
+    const auto preflight = repository.findDuplicateByContentHash(fingerprint.contentHash);
+    ASSERT_TRUE(preflight.has_value());
+    EXPECT_EQ(preflight->photoId, legacy.front().photoId());
+    EXPECT_EQ(preflight->assetId, legacy.front().id());
+    ASSERT_TRUE(match.has_value());
+    EXPECT_EQ(match->photoId, legacy.front().photoId());
+    EXPECT_EQ(match->assetId, legacy.front().id());
+    EXPECT_FALSE(repository.findPhoto(proposed.id()).has_value());
+    EXPECT_TRUE(repository.findAssetsForPhoto(proposed.id()).empty());
+}
+
+TEST(SqliteCatalogRepositoryTests, CatalogSurvivesDatabaseReopen)
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path()
+        / ("darkroom-catalog-" + Uuid::generate().toString() + ".db");
+
+    const PhotoId photoId = PhotoId::generate();
+
+    {
+        SqliteCatalogRepository repository { SqliteDatabase { path } };
+
+        Photo photo { photoId };
+
+        photo.setRating(5);
+        photo.setFavourite(true);
+
+        const Asset asset = makePrimaryAsset(photo.id());
+
+        repository.addPhotoWithAssets(photo, { asset });
+    }
+
+    {
+        SqliteCatalogRepository repository { SqliteDatabase { path } };
+
+        const auto loaded = repository.findPhoto(photoId);
+
+        ASSERT_TRUE(loaded.has_value());
+
+        EXPECT_EQ(loaded->rating(), 5);
+
+        EXPECT_TRUE(loaded->favourite());
+
+        EXPECT_EQ(repository.findAssetsForPhoto(photoId).size(), 1u);
+    }
+
+    std::error_code error;
+
+    std::filesystem::remove(path, error);
+
+    std::filesystem::remove(path.string() + "-journal", error);
+
+    std::filesystem::remove(path.string() + "-wal", error);
+
+    std::filesystem::remove(path.string() + "-shm", error);
+}
+
+TEST(SqliteCatalogRepositoryTests, FindsAssetByContentHash)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    Photo photo { PhotoId::generate() };
+
+    const Asset asset = makePrimaryAsset(photo.id());
+
+    repository.addPhotoWithAssets(photo, { asset });
+
+    const auto matches = repository.findAssetsByContentHash(asset.fingerprint().contentHash);
+
+    ASSERT_EQ(matches.size(), 1u);
+
+    EXPECT_EQ(matches.front().id(), asset.id());
+
+    EXPECT_EQ(matches.front().photoId(), photo.id());
+
+    EXPECT_EQ(matches.front().fingerprint(), asset.fingerprint());
+}
+
+TEST(SqliteCatalogRepositoryTests, UnknownContentHashReturnsNoAssets)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+
+    FileHash::Digest digest { };
+
+    digest[0] = 0xFF;
+
+    const FileHash hash { HashAlgorithm::Sha256, digest };
+
+    EXPECT_TRUE(repository.findAssetsByContentHash(hash).empty());
+}

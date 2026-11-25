@@ -1,0 +1,41 @@
+#pragma once
+
+#include "catalog/catalog_repository.hpp"
+
+#include <QAbstractListModel>
+
+namespace darkroom {
+    struct BatchImportedPhoto;
+}
+
+namespace darkroom::frontend {
+
+    class CatalogPhotoModel final : public QAbstractListModel {
+    public:
+        using QAbstractListModel::QAbstractListModel;
+
+        int rowCount(const QModelIndex& parent = { }) const override;
+        QVariant data(const QModelIndex& index, int role) const override;
+        struct Row final {
+            Photo photo;
+            std::optional<std::filesystem::path> primaryPath;
+            std::vector<std::filesystem::path> companionPaths;
+        };
+
+        [[nodiscard]] const Row* photoAt(const QModelIndex& index) const;
+
+        void replace(const std::vector<CatalogPhotoSummary>& photos);
+        void showImported(const std::vector<BatchImportedPhoto>& imported);
+        void append(const std::vector<CatalogPhotoSummary>& photos);
+        void updateAssetPath(
+            const QModelIndex& selected, const Asset& previous, const Asset& asset);
+        void updateCulling(const QModelIndex& selected, const Photo& photo);
+        void removePhoto(const QModelIndex& selected);
+
+    private:
+        void replaceRows(std::vector<Row> rows);
+        static std::vector<Row> rowsFrom(const std::vector<CatalogPhotoSummary>& photos);
+        std::vector<Row> photos_;
+    };
+
+} // namespace darkroom::frontend

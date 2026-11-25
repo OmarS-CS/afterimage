@@ -1,0 +1,1392 @@
+#include "frontend/main_window.hpp"
+#include "frontend/photo_preview.hpp"
+#include "frontend/thumbnail_delegate.hpp"
+#include "frontend/qt_path.hpp"
+#include "persistence/sqlite_catalog_repository.hpp"
+
+#include <QAction>
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDataStream>
+#include <QDoubleSpinBox>
+#include <QDialog>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListView>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QTreeWidget>
+
+#include <array>
+#include <exception>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace {
+
+    void check(bool condition, const char* message)
+    {
+        if (!condition) {
+            throw std::runtime_error(message);
+        }
+    }
+
+    void checkSuccess(const QString& error, const char* operation)
+    {
+        if (!error.isEmpty()) {
+            throw std::runtime_error(
+                std::string { operation } + ": " + error.toUtf8().toStdString());
+        }
+    }
+
+    void writeFixture(const QString& path, const QByteArray& contents = "sample")
+    {
+        QFile file { path };
+        check(file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size(),
+            "Cannot write an asset fixture.");
+    }
+
+    QByteArray readFixture(const QString& path)
+    {
+        QFile file { path };
+        check(file.open(QIODevice::ReadOnly), "Cannot read an asset fixture.");
+        return file.readAll();
+    }
+
+    template <typename Ready> void waitFor(Ready ready, const char* message)
+    {
+        QEventLoop loop;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+            if (ready()) {
+                loop.quit();
+            }
+        });
+        if (!ready()) {
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            poll.start(5);
+            loop.exec();
+        }
+        check(ready(), message);
+    }
+
+    void checkBrowser(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+        const QString& emptyCatalog)
+    {
+        using namespace darkroom;
+        using darkroom::frontend::nativePath;
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* load = window.findChild<QPushButton*>(QStringLiteral("loadMorePhotos"));
+        auto* assets = window.findChild<QTreeWidget*>(QStringLiteral("photoAssets"));
+        auto* details = window.findChild<QLabel*>(QStringLiteral("detailsMessage"));
+        auto* message = window.findChild<QLabel*>(QStringLiteral("browserMessage"));
+        check(
+            list && load && assets && details && message, "Catalog browser controls are missing.");
+
+        const auto catalog = root.filePath(QStringLiteral("browse.db"));
+        LibrarySession::create(nativePath(catalog)).reset();
+        const auto primary = root.filePath(QString::fromUtf8(u8"caf\u00e9.jpg"));
+        const auto companion = root.filePath(QStringLiteral("sidecar.xmp"));
+        const auto missing = root.filePath(QStringLiteral("missing.jpg"));
+        writeFixture(primary);
+        writeFixture(companion);
+        const FileFingerprint fingerprint { 6, 0, FileHash { HashAlgorithm::Sha256, { } } };
+        {
+            SqliteCatalogRepository repository { nativePath(catalog) };
+            for (int number = 1; number <= 102; ++number) {
+                const auto id = PhotoId::parse(QStringLiteral("00000000-0000-0000-0000-%1")
+                                                   .arg(number, 12, 10, QLatin1Char('0'))
+                                                   .toStdString())
+                                    .value();
+                std::vector<Asset> fixture { Asset { AssetId::generate(), id,
+                    nativePath(number == 1 ? primary : missing), AssetRole::Primary,
+                    fingerprint } };
+                if (number == 1) {
+                    fixture.emplace_back(AssetId::generate(), id, nativePath(companion),
+                        AssetRole::Companion, fingerprint);
+                }
+                repository.addPhotoWithAssets(Photo { id }, fixture);
+            }
+        }
+        {
+            // Older or externally modified catalogs can contain photos without assets.
+            SqliteDatabase database { nativePath(catalog), SqliteOpenMode::OpenExisting };
+            database.execute(
+                "DELETE FROM assets WHERE photo_id = '00000000-0000-0000-0000-000000000101'");
+        }
+
+        checkSuccess(window.openCatalog(catalog), "Opening the populated catalog");
+        auto* model = list->model();
+        check(
+            model->rowCount() == 100 && load->isEnabled(), "The initial photo page is incorrect.");
+        check(list->currentIndex().row() == 0, "The first photo should be selected on open.");
+        check(model->index(0, 0).data().toString() == QString::fromUtf8(u8"caf\u00e9.jpg"),
+            "The photo list lost the Unicode filename.");
+        check(assets->topLevelItemCount() == 2
+                && nativePath(assets->topLevelItem(0)->text(2)) == nativePath(primary)
+                && nativePath(assets->topLevelItem(1)->text(2)) == nativePath(companion),
+            "The selected photo should show its primary and companion paths.");
+        load->click();
+        check(model->rowCount() == 102 && !load->isEnabled(),
+            "The final page did not exhaust the catalog.");
+        check(list->currentIndex().row() == 0 && assets->topLevelItemCount() == 2
+                && nativePath(assets->topLevelItem(0)->text(2)) == nativePath(primary),
+            "Appending photos changed the selection or its details.");
+
+        list->setCurrentIndex(model->index(100, 0));
+        check(model->index(100, 0).data().toString().contains(QStringLiteral("000000000101"))
+                && assets->topLevelItemCount() == 0 && details->isVisible()
+                && details->text().contains(QStringLiteral("No primary")),
+            "The next page lost the photo without a recorded primary.");
+        list->setCurrentIndex(model->index(101, 0));
+        waitFor(
+            [&] {
+                return assets->topLevelItemCount() == 1
+                    && nativePath(assets->topLevelItem(0)->text(2)) == nativePath(missing)
+                    && assets->topLevelItem(0)->text(1).contains(QStringLiteral("Missing"));
+            },
+            "The browser did not show the missing primary file.");
+        check(QDir { }.mkdir(missing), "Cannot create a directory at the missing asset path.");
+        list->setCurrentIndex(model->index(100, 0));
+        list->setCurrentIndex(model->index(101, 0));
+        waitFor(
+            [&] {
+                return assets->topLevelItemCount() == 1
+                    && assets->topLevelItem(0)->text(1) == QStringLiteral("Unavailable");
+            },
+            "The browser marked a directory as an available photo.");
+        check(!window.openCatalog(root.filePath(QStringLiteral("invalid.db"))).isEmpty()
+                && model->rowCount() == 102 && list->currentIndex().row() == 101
+                && assets->topLevelItemCount() == 1,
+            "A failed switch disturbed the populated browser.");
+
+        checkSuccess(window.openCatalog(emptyCatalog), "Switching to the empty catalog");
+        check(model->rowCount() == 0 && !list->currentIndex().isValid()
+                && assets->topLevelItemCount() == 0 && message->isVisible() && !load->isEnabled(),
+            "The empty catalog retained data from the previous catalog.");
+        window.closeCatalog();
+        check(!list->isVisible() && !list->currentIndex().isValid(),
+            "Closing the catalog left the browser visible or selected.");
+    }
+
+    template <typename Open, typename Inspect>
+    void checkPreviewDialog(Open open, Inspect inspect, bool confirm = false,
+        const QString& action = QStringLiteral("keepImportPlan"))
+    {
+        bool checked = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            auto* tree = dialog
+                ? dialog->findChild<QTreeWidget*>(QStringLiteral("importPreviewFiles"))
+                : nullptr;
+            auto* button = dialog ? dialog->findChild<QPushButton*>(action) : nullptr;
+            checked = dialog && dialog->objectName() == QStringLiteral("importPreviewDialog")
+                && tree && inspect(*tree, button);
+            if (checked && confirm && button && button->isEnabled()) {
+                button->click();
+            }
+            else if (dialog) {
+                dialog->reject();
+            }
+        });
+        timer.start(0);
+        open();
+        check(checked, "Import preview did not show the expected plan or controls.");
+    }
+
+    std::pair<QString, QString> awaitImportResults()
+    {
+        QEventLoop completion;
+        QTimer poll;
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        std::pair<QString, QString> report;
+        QObject::connect(&poll, &QTimer::timeout, &completion, [&] {
+            auto* result = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (result) {
+                if (result->objectName() == QStringLiteral("importResults")) {
+                    report = { result->text(), result->detailedText() };
+                }
+                result->accept();
+                completion.quit();
+            }
+        });
+        QObject::connect(&watchdog, &QTimer::timeout, &completion, &QEventLoop::quit);
+        poll.start(10);
+        watchdog.start(10000);
+        completion.exec();
+        check(!report.first.isEmpty(), "The import did not show a results dialog.");
+        return report;
+    }
+
+    void checkImportExecution(
+        darkroom::frontend::MainWindow& window, const QTemporaryDir& root, const QString& catalog)
+    {
+        using darkroom::LibrarySession;
+        using darkroom::frontend::nativePath;
+        auto selectedCatalog = catalog;
+#ifdef __linux__
+        const auto replacement = root.filePath(QStringLiteral("redirected.db"));
+        checkSuccess(
+            window.createCatalog(replacement), "Creating the catalog link's second target");
+        selectedCatalog = root.filePath(QStringLiteral("selected.db"));
+        check(QFile::link(catalog, selectedCatalog),
+            "Cannot link to the catalog selected for review.");
+#endif
+        checkSuccess(window.openCatalog(selectedCatalog), "Opening catalog for import execution");
+        const auto first = root.filePath(QStringLiteral("execute-a.jpg"));
+        const auto duplicate = root.filePath(QStringLiteral("execute-b.jpg"));
+        const auto missing = root.filePath(QStringLiteral("execute-c.jpg"));
+        for (const auto& path : { first, duplicate, missing }) {
+            writeFixture(path);
+        }
+        const auto validPlan = [](const QTreeWidget&, const QPushButton* confirm) {
+            return confirm && confirm->isEnabled();
+        };
+        checkPreviewDialog(
+            [&] { window.previewImport({ missing, duplicate, first }); }, validPlan, true);
+        check(QFile::remove(missing), "Cannot remove the failure fixture after preview.");
+        auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
+        auto* cancel = window.findChild<QPushButton*>(QStringLiteral("cancelImport"));
+        auto* recovery = window.findChild<QAction*>(QStringLiteral("reviewImportRecoveryAction"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* all = window.findChild<QPushButton*>(QStringLiteral("showAllPhotos"));
+        check(review && cancel && recovery && list && all, "Missing import execution controls.");
+        checkPreviewDialog([&] { review->trigger(); },
+            [&](const QTreeWidget& plan, const QPushButton* confirm) {
+#ifdef __linux__
+                // Retarget the displayed catalog path while the confirmation is open.
+                if (!QFile::remove(selectedCatalog) || !QFile::link(replacement, selectedCatalog)) {
+                    return false;
+                }
+#endif
+                return validPlan(plan, confirm);
+            },
+            true, QStringLiteral("executeImportPlan"));
+        check(cancel->isVisible() && !review->isEnabled(),
+            "An active import should offer cancellation.");
+        check(!recovery->isEnabled(), "Recovery review became available during an active import.");
+        window.closeCatalog();
+        check(!window.catalogPath().isEmpty(), "The catalog closed during an active import.");
+
+        const auto [summary, details] = awaitImportResults();
+        check(summary.contains(QStringLiteral("Imported 1"))
+                && summary.contains(QStringLiteral("Duplicates 1"))
+                && summary.contains(QStringLiteral("Failed 1"))
+                && details.contains(QStringLiteral("execute-c.jpg")),
+            "Import results did not distinguish the three group outcomes.");
+        check(list->model()->rowCount() == 1
+                && list->model()->index(0, 0).data().toString() == QStringLiteral("execute-a.jpg")
+                && all->isVisible(),
+            "The committed photo did not appear in the import results view.");
+        all->click();
+        check(!all->isVisible() && list->model()->rowCount() == 1,
+            "Returning to the catalog did not show the committed photo.");
+        checkPreviewDialog([&] { review->trigger(); },
+            [&](const QTreeWidget& tree, const QPushButton* confirm) {
+                return confirm && confirm->isEnabled() && tree.topLevelItemCount() == 1
+                    && tree.topLevelItem(0)->childCount() == 1
+                    && nativePath(tree.topLevelItem(0)->child(0)->text(1)) == nativePath(missing);
+            },
+            false, QStringLiteral("executeImportPlan"));
+        const auto session = LibrarySession::open(nativePath(catalog));
+        const auto photos = session->listPhotos();
+        check(photos.size() == 1 && photos[0].primaryAsset
+                && photos[0].primaryAsset->path() == nativePath(first),
+            "The catalog should reference the untouched original in place.");
+#ifdef __linux__
+        check(LibrarySession::open(nativePath(replacement))->listPhotos().empty(),
+            "Import wrote to the catalog that replaced the reviewed link target.");
+#endif
+        for (const auto& path : { first, duplicate }) {
+            QFile file { path };
+            check(file.open(QIODevice::ReadOnly) && file.readAll() == "sample",
+                "Import changed or removed an original.");
+        }
+    }
+
+    void checkManagedCopy(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using darkroom::LibrarySession;
+        using darkroom::frontend::displayPath;
+        using darkroom::frontend::nativePath;
+        const auto catalog = root.filePath(QStringLiteral("copy.db"));
+        const auto destination = root.filePath(QString::fromUtf8(u8"copies-caf\u00e9"));
+        const auto retryDestination = root.filePath(QStringLiteral("retry-copies"));
+        check(QDir { }.mkdir(destination), "Cannot create the first copy destination.");
+        checkSuccess(window.createCatalog(catalog), "Creating the managed copy catalog");
+        const auto first = QStringLiteral("copy-a.nef");
+        const auto firstCompanion = QStringLiteral("copy-a.jpg");
+        const auto second = QStringLiteral("copy-b.nef");
+        const auto occupied = QStringLiteral("copy-b.jpg");
+        const auto copyOf = [&](const QString& name) { return QDir(destination).filePath(name); };
+        const QStringList sources { root.filePath(first), root.filePath(firstCompanion),
+            root.filePath(second), root.filePath(occupied) };
+        for (int index = 0; index < sources.size(); ++index) {
+            writeFixture(sources.at(index), QByteArray::number(index));
+        }
+        writeFixture(copyOf(occupied), "occupied");
+        auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* assets = window.findChild<QTreeWidget*>(QStringLiteral("photoAssets"));
+        check(review && list && assets, "Managed copy controls are missing.");
+        checkPreviewDialog([&] { window.previewImport(sources); },
+            [](const QTreeWidget& tree, const QPushButton* keep) {
+                return keep && keep->isEnabled() && tree.topLevelItem(0)->childCount() == 2;
+            },
+            true);
+
+        const auto selectCopy = [&](const QTreeWidget& tree, const QPushButton* confirm) {
+            auto* dialog = tree.window();
+            auto* copy = dialog->findChild<QCheckBox*>(QStringLiteral("copyImportFiles"));
+            auto* folder = dialog->findChild<QLineEdit*>(QStringLiteral("importDestination"));
+            if (!confirm || !confirm->isEnabled() || !copy || copy->isChecked() || !folder
+                || folder->isVisible()) {
+                return false;
+            }
+            copy->setChecked(true);
+            if (confirm->isEnabled() || !folder->isVisible()) {
+                return false;
+            }
+            folder->setText(QStringLiteral("relative-folder"));
+            if (confirm->isEnabled()) {
+                return false;
+            }
+            folder->setText(destination);
+            return confirm->isEnabled();
+        };
+        const auto execute = QStringLiteral("executeImportPlan");
+        checkPreviewDialog([&] { review->trigger(); }, selectCopy, false, execute);
+        const auto session = LibrarySession::open(nativePath(catalog));
+        check(session->listPhotos().empty() && !QFile::exists(copyOf(first)),
+            "Canceling the copy confirmation changed the catalog or destination.");
+
+        checkPreviewDialog([&] { review->trigger(); }, selectCopy, true, execute);
+        const auto [summary, details] = awaitImportResults();
+        auto* notice = window.findChild<QPushButton*>(QStringLiteral("importRecoveryNotice"));
+        check(notice && notice->isVisible(), "The failed copy left no recovery notice.");
+        check(summary.contains(QStringLiteral("Imported 1"))
+                && summary.contains(QStringLiteral("Failed 1"))
+                && details.contains(displayPath(nativePath(copyOf(first))))
+                && details.contains(QStringLiteral("Cannot publish managed import file")),
+            "Copy results did not identify the stored primary and the collision.");
+        const auto photo = list->model()->index(0, 0);
+        check(list->model()->rowCount() == 1
+                && nativePath(photo.data(Qt::ToolTipRole).toString()) == nativePath(copyOf(first))
+                && assets->topLevelItemCount() == 2
+                && nativePath(assets->topLevelItem(1)->text(2))
+                    == nativePath(copyOf(firstCompanion)),
+            "Imported results did not show the cataloged copy paths.");
+        check(readFixture(copyOf(first)) == "0" && readFixture(copyOf(firstCompanion)) == "1"
+                && !QFile::exists(copyOf(second)) && readFixture(copyOf(occupied)) == "occupied",
+            "Managed placement did not preserve the successful or occupied files.");
+
+        checkPreviewDialog([&] { review->trigger(); },
+            [&](const QTreeWidget& tree, const QPushButton* confirm) {
+                auto* dialog = tree.window();
+                auto* copy = dialog->findChild<QCheckBox*>(QStringLiteral("copyImportFiles"));
+                auto* folder = dialog->findChild<QLineEdit*>(QStringLiteral("importDestination"));
+                if (!confirm || !copy || !copy->isChecked() || !folder
+                    || nativePath(folder->text()) != nativePath(destination)
+                    || tree.topLevelItem(0)->childCount() != 1
+                    || nativePath(tree.topLevelItem(0)->child(0)->text(1))
+                        != nativePath(sources.at(2))) {
+                    return false;
+                }
+                folder->setText(retryDestination);
+                return confirm->isEnabled();
+            },
+            true, execute);
+        const auto retry = awaitImportResults();
+        check(retry.first.contains(QStringLiteral("Imported 1"))
+                && retry.first.contains(QStringLiteral("Failed 0"))
+                && session->listPhotos().size() == 2
+                && readFixture(QDir(retryDestination).filePath(second)) == "2"
+                && readFixture(QDir(retryDestination).filePath(occupied)) == "3",
+            "The failed group did not copy successfully to its retry folder.");
+        for (int index = 0; index < sources.size(); ++index) {
+            check(readFixture(sources.at(index)) == QByteArray::number(index),
+                "A managed copy changed or removed an original.");
+        }
+    }
+
+    template <typename Inspect> void checkRecoveryDialog(QAction& review, Inspect inspect)
+    {
+        bool ran = false;
+        std::exception_ptr error;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            try {
+                check(dialog && dialog->objectName() == QStringLiteral("importRecoveryDialog"),
+                    "Expected the import recovery dialog.");
+                inspect(*dialog);
+                ran = true;
+            }
+            catch (...) {
+                error = std::current_exception();
+            }
+            if (dialog) {
+                dialog->reject();
+            }
+        });
+        timer.start(0);
+        review.trigger();
+        if (error) {
+            std::rethrow_exception(error);
+        }
+        check(ran, "Import recovery did not open.");
+    }
+
+    void answerRecoveryConfirmation(
+        QDialog& dialog, QPushButton& button, QMessageBox::StandardButton answer)
+    {
+        bool confirmed = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &dialog, [&] {
+            auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (message) {
+                confirmed = message->objectName() == QStringLiteral("confirmImportRecovery")
+                    && message->defaultButton() == message->button(QMessageBox::No);
+                message->done(confirmed ? answer : QMessageBox::No);
+            }
+        });
+        timer.start(0);
+        button.click();
+        check(confirmed, "Acknowledgement did not offer a confirmation with a safe default.");
+    }
+
+    void checkImportRecovery(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+        const QString& otherCatalog)
+    {
+        using namespace darkroom;
+        using darkroom::frontend::nativePath;
+        const auto catalog = root.filePath(QStringLiteral("recovery.db"));
+        checkSuccess(window.createCatalog(catalog), "Creating the recovery catalog");
+        auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportRecoveryAction"));
+        auto* notice = window.findChild<QPushButton*>(QStringLiteral("importRecoveryNotice"));
+        check(review && review->isEnabled() && notice && !notice->isVisible(),
+            "A new catalog should allow recovery review without showing a notice.");
+
+        const auto source = root.filePath(QString::fromUtf8(u8"caf\u00e9-recovery.jpg"));
+        const auto destination = root.filePath(QStringLiteral("occupied-recovery.jpg"));
+        const auto committedCopy = root.filePath(QStringLiteral("committed-recovery.jpg"));
+        const auto staged = root.filePath(QStringLiteral("retained-staging.jpg"));
+        const auto missing = root.filePath(QStringLiteral("missing-recovery.jpg"));
+        const auto retainedSource = root.filePath(QStringLiteral("retained-source.jpg"));
+        writeFixture(source, "original");
+        writeFixture(destination, "occupied");
+        writeFixture(committedCopy, "copied");
+        writeFixture(staged, "staged");
+        writeFixture(retainedSource, "retained");
+        auto rollbackPath = nativePath(missing);
+#ifdef __linux__
+        const auto loop = nativePath(root.filePath(QStringLiteral("dangling-loop")));
+        std::filesystem::create_symlink(loop.filename(), loop);
+        rollbackPath = loop / "file.jpg";
+#endif
+        const Photo committed { PhotoId::generate() };
+        const auto pending = PhotoId::generate();
+        {
+            SqliteCatalogRepository repository { nativePath(catalog) };
+            repository.beginManagedImport({ pending, nativePath(staged), false, false,
+                { { nativePath(source), nativePath(destination), { }, rollbackPath } } });
+            repository.beginManagedImport({ committed.id(), nativePath(missing), true, false,
+                { { nativePath(missing), nativePath(committedCopy), nativePath(retainedSource),
+                    { } } } });
+            repository.addPhotoWithAssets(committed,
+                { Asset { AssetId::generate(), committed.id(), nativePath(committedCopy),
+                    AssetRole::Primary, { 6, 0, FileHash { HashAlgorithm::Sha256, { } } } } });
+        }
+
+        checkSuccess(window.openCatalog(catalog), "Reopening the recovery catalog");
+        check(notice->isVisible(), "Reopening did not reveal pending recovery records.");
+        check(!window.openCatalog(missing).isEmpty() && notice->isVisible(),
+            "A failed switch lost the active catalog's recovery notice.");
+        checkRecoveryDialog(*review, [&](QDialog& dialog) {
+            check(!review->isEnabled() && !window.openCatalog(otherCatalog).isEmpty(),
+                "The active catalog could change while its recovery records were being reviewed.");
+            window.closeCatalog();
+            check(nativePath(window.catalogPath()) == nativePath(catalog),
+                "Recovery review released its active catalog.");
+            auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("importRecoveryRecords"));
+            auto* acknowledge
+                = dialog.findChild<QPushButton*>(QStringLiteral("acknowledgeImportRecovery"));
+            check(tree && acknowledge && tree->topLevelItemCount() == 2,
+                "The recovery dialog did not show both attempts.");
+            auto* copy = tree->topLevelItem(0);
+            auto* move = tree->topLevelItem(1);
+            if (copy->text(1) == QStringLiteral("Catalog committed")) {
+                std::swap(copy, move);
+            }
+            const auto hasPath = [&](QTreeWidgetItem* group, const QString& role,
+                                     const QString& state, const std::filesystem::path& path) {
+                for (int index = 0; index < group->childCount(); ++index) {
+                    const auto* row = group->child(index);
+                    if (row->text(0) == role && row->text(1) == state
+                        && nativePath(row->text(2)) == path) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            check(copy->text(1) == QStringLiteral("Catalog not committed")
+                    && hasPath(copy, QStringLiteral("Source"), QStringLiteral("Present"),
+                        nativePath(source))
+                    && hasPath(copy, QStringLiteral("Destination"), QStringLiteral("Present"),
+                        nativePath(destination))
+                    && hasPath(copy, QStringLiteral("Staging file"), QStringLiteral("Present"),
+                        nativePath(staged)),
+                "The uncommitted record lost its status or file paths.");
+            check(move->text(1) == QStringLiteral("Catalog committed")
+                    && hasPath(move, QStringLiteral("Source"), QStringLiteral("Missing"),
+                        nativePath(missing))
+                    && hasPath(move, QStringLiteral("Source recovery"), QStringLiteral("Present"),
+                        nativePath(retainedSource)),
+                "The committed record lost its missing or retained source status.");
+#ifdef __linux__
+            check(hasPath(copy, QStringLiteral("Destination recovery"),
+                      QStringLiteral("Unavailable"), rollbackPath),
+                "An inaccessible recovery path was not distinguished from a missing file.");
+#endif
+            tree->setCurrentItem(copy->child(0));
+            answerRecoveryConfirmation(dialog, *acknowledge, QMessageBox::No);
+            check(tree->topLevelItemCount() == 2, "Declining acknowledgement removed a record.");
+            answerRecoveryConfirmation(dialog, *acknowledge, QMessageBox::Yes);
+            check(tree->topLevelItemCount() == 1 && tree->topLevelItem(0) == move,
+                "Acknowledgement removed the wrong recovery record.");
+        });
+
+        const auto session = LibrarySession::open(nativePath(catalog));
+        const auto remaining = session->inspectImportRecovery();
+        check(notice->isVisible() && remaining.size() == 1
+                && remaining[0].record.photoId == committed.id(),
+            "Acknowledgement did not persist for the selected record.");
+        checkSuccess(window.openCatalog(otherCatalog), "Switching away from the recovery catalog");
+        check(!notice->isVisible(), "A catalog switch retained the previous recovery notice.");
+        checkSuccess(window.openCatalog(catalog), "Returning to the recovery catalog");
+        checkRecoveryDialog(*review, [&](QDialog& dialog) {
+            auto* acknowledge
+                = dialog.findChild<QPushButton*>(QStringLiteral("acknowledgeImportRecovery"));
+            check(acknowledge && acknowledge->isEnabled(),
+                "The remaining record cannot be selected.");
+            answerRecoveryConfirmation(dialog, *acknowledge, QMessageBox::Yes);
+            check(!acknowledge->isEnabled(), "Acknowledgement remained enabled in the empty view.");
+        });
+        const auto photos = session->listPhotos();
+        check(!notice->isVisible() && !session->hasPendingImportRecovery() && photos.size() == 1
+                && photos[0].photo.id() == committed.id() && photos[0].primaryAsset
+                && photos[0].primaryAsset->path() == nativePath(committedCopy),
+            "Acknowledgement changed the cataloged photo or left a journal record.");
+        check(readFixture(source) == "original" && readFixture(destination) == "occupied"
+                && readFixture(committedCopy) == "copied" && readFixture(staged) == "staged"
+                && readFixture(retainedSource) == "retained" && !QFile::exists(missing),
+            "Acknowledgement changed a file on disk.");
+        window.closeCatalog();
+        check(!review->isEnabled() && !notice->isVisible(),
+            "Recovery controls survived catalog close.");
+    }
+
+    void checkImportPreview(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+        const QString& catalog, const QString& replacement)
+    {
+        using darkroom::frontend::nativePath;
+        auto* preview = window.findChild<QAction*>(QStringLiteral("previewImportAction"));
+        auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
+        check(preview && review && !preview->isEnabled() && !review->isEnabled(),
+            "Import actions should be disabled with no catalog.");
+        checkSuccess(window.openCatalog(catalog), "Opening the catalog for import preview");
+        check(preview->isEnabled() && !review->isEnabled(),
+            "Incorrect initial preview action state.");
+        const auto primary = root.filePath(QString::fromUtf8(u8"pr\u00e9view.nef"));
+        const auto companion = root.filePath(QString::fromUtf8(u8"pr\u00e9view.jpg"));
+        const auto ignored = root.filePath(QStringLiteral("notes.txt"));
+        const auto conflictA = root.filePath(QStringLiteral("conflict.cr2"));
+        const auto conflictB = root.filePath(QStringLiteral("conflict.nef"));
+        const auto conflictJpeg = root.filePath(QStringLiteral("conflict.jpg"));
+        const QStringList selected { companion, conflictB, ignored, primary, conflictA,
+            conflictJpeg };
+        for (const auto& path : selected) {
+            writeFixture(path);
+        }
+        const auto readCatalog = [&] {
+            QFile database { catalog };
+            check(database.open(QIODevice::ReadOnly), "Cannot read the preview catalog fixture.");
+            return database.readAll();
+        };
+        const auto original = readCatalog();
+
+        const auto showMixedPlan = [&] { window.previewImport(selected); };
+        const auto matchesMixedPlan = [&](const QTreeWidget& tree) {
+            if (tree.topLevelItemCount() != 3) {
+                return false;
+            }
+            const auto* planned = tree.topLevelItem(0);
+            const auto* ignoredItems = tree.topLevelItem(1);
+            const auto* conflicts = tree.topLevelItem(2);
+            if (planned->childCount() != 1 || ignoredItems->childCount() != 1
+                || conflicts->childCount() != 1) {
+                return false;
+            }
+            const auto* photo = planned->child(0);
+            const auto* group = conflicts->child(0);
+            return photo->childCount() == 1 && group->childCount() == 3
+                && nativePath(photo->text(1)) == nativePath(primary)
+                && nativePath(photo->child(0)->text(1)) == nativePath(companion)
+                && nativePath(ignoredItems->child(0)->text(1)) == nativePath(ignored)
+                && nativePath(group->child(0)->text(1)) == nativePath(conflictA)
+                && nativePath(group->child(1)->text(1)) == nativePath(conflictJpeg)
+                && nativePath(group->child(2)->text(1)) == nativePath(conflictB);
+        };
+        const auto inspectDraft = [&](const QTreeWidget& tree, const QPushButton* button) {
+            return button && button->isEnabled() && matchesMixedPlan(tree);
+        };
+        checkPreviewDialog(showMixedPlan, inspectDraft);
+        check(
+            !review->isEnabled() && readCatalog() == original, "Cancel retained or wrote a plan.");
+        checkPreviewDialog(showMixedPlan, inspectDraft, true);
+        check(review->isEnabled() && readCatalog() == original,
+            "Keep should retain a read-only plan.");
+
+        checkPreviewDialog([&] { window.previewImport({ ignored }); },
+            [](const QTreeWidget& tree, const QPushButton* button) {
+                return tree.topLevelItemCount() == 1 && button && !button->isEnabled();
+            });
+        check(!window.openCatalog(root.filePath(QStringLiteral("invalid-preview.db"))).isEmpty(),
+            "Opening a missing catalog should fail.");
+        checkPreviewDialog([&] { review->trigger(); },
+            [&](const QTreeWidget& tree, const QPushButton* button) {
+                return !button && matchesMixedPlan(tree);
+            });
+        check(readCatalog() == original, "Review or a failed catalog switch changed the catalog.");
+        for (const auto& path : selected) {
+            QFile file { path };
+            check(file.open(QIODevice::ReadOnly) && file.readAll() == "sample",
+                "Preview changed or removed a selected file.");
+        }
+
+        checkSuccess(window.openCatalog(replacement), "Switching away from the preview catalog");
+        check(!review->isEnabled() && preview->isEnabled(),
+            "The retained plan survived a catalog switch.");
+        window.closeCatalog();
+        check(!preview->isEnabled() && !review->isEnabled(),
+            "Import actions stayed active after close.");
+    }
+
+    void chooseRelinkFile(QPushButton& relink, const QString& path)
+    {
+        bool selected = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
+            auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (dialog) {
+                dialog->selectFile(path);
+                selected = QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+            }
+        });
+        timer.start(0);
+        relink.click();
+        check(selected, "The relink action did not open a file chooser.");
+    }
+
+    void checkAssetRelink(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using darkroom::LibrarySession;
+        using darkroom::frontend::nativePath;
+        const auto catalog = root.filePath(QStringLiteral("relink.db"));
+        const auto original = root.filePath(QStringLiteral("old-photo.jpg"));
+        const auto replacement = root.filePath(QString::fromUtf8(u8"relocated-caf\u00e9.jpg"));
+        const auto mismatch = root.filePath(QStringLiteral("different.jpg"));
+        writeFixture(original, "source");
+        writeFixture(mismatch, "reject");
+        const auto session = LibrarySession::create(nativePath(catalog));
+        const auto plan = session->previewImport({ nativePath(original) });
+        const auto photo = session->importPlan(plan).imported.at(0).result.photoId;
+        const auto id = session->assetsForPhoto(photo).at(0).id();
+        check(QFile::rename(original, replacement), "Cannot move the relink fixture.");
+        checkSuccess(window.openCatalog(catalog), "Opening the relink catalog");
+
+        auto* relink = window.findChild<QPushButton*>(QStringLiteral("relinkAsset"));
+        auto* assets = window.findChild<QTreeWidget*>(QStringLiteral("photoAssets"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        check(relink && assets && list && assets->topLevelItemCount() == 1,
+            "The relink catalog did not show its missing asset.");
+        assets->setCurrentItem(assets->topLevelItem(0));
+        waitFor([&] { return relink->isEnabled(); },
+            "Missing asset could not be selected for relinking.");
+
+        chooseRelinkFile(*relink, mismatch);
+        check(!window.openCatalog(catalog).isEmpty(),
+            "The catalog could switch during verification.");
+        QEventLoop completed;
+        QTimer poll;
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        poll.setInterval(10);
+        QString error;
+        QObject::connect(&poll, &QTimer::timeout, &completed, [&] {
+            auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (warning) {
+                error = warning->text();
+                warning->accept();
+                completed.quit();
+            }
+        });
+        QObject::connect(&watchdog, &QTimer::timeout, &completed, &QEventLoop::quit);
+        watchdog.start(5000);
+        poll.start();
+        completed.exec();
+        watchdog.stop();
+        poll.stop();
+        check(error.contains(QStringLiteral("SHA-256"))
+                && session->assetsForPhoto(photo).at(0).path() == nativePath(original),
+            "A same-size file with different content changed the asset or showed no explanation.");
+
+        assets->setCurrentItem(assets->topLevelItem(0));
+        waitFor([&] { return relink->isEnabled(); }, "A rejected replacement did not allow retry.");
+        chooseRelinkFile(*relink, replacement);
+        QObject::disconnect(&poll, nullptr, &completed, nullptr);
+        QObject::connect(&poll, &QTimer::timeout, &completed, [&] {
+            if (assets->topLevelItemCount() == 1
+                && nativePath(assets->topLevelItem(0)->text(2)) == nativePath(replacement)) {
+                completed.quit();
+            }
+            else if (auto* warning
+                = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                warning->accept();
+                completed.quit();
+            }
+        });
+        watchdog.start(5000);
+        poll.start();
+        completed.exec();
+        const auto stored = session->assetsForPhoto(photo).at(0);
+        check(stored.id() == id && stored.path() == nativePath(replacement)
+                && assets->topLevelItemCount() == 1
+                && nativePath(assets->topLevelItem(0)->text(2)) == nativePath(replacement)
+                && nativePath(list->currentIndex().data(Qt::ToolTipRole).toString())
+                    == nativePath(replacement)
+                && !relink->isEnabled() && readFixture(replacement) == "source",
+            "Relink did not preserve the asset or refresh its browser and details paths.");
+    }
+
+    void checkJpegPreviews(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+        const QString& emptyCatalog)
+    {
+        using namespace darkroom;
+        using darkroom::frontend::nativePath;
+        const auto catalog = root.filePath(QStringLiteral("jpeg-preview.db"));
+        const auto primary = root.filePath(QString::fromUtf8(u8"preview-caf\u00e9.jpg"));
+        const auto companion = root.filePath(QStringLiteral("preview-companion.jpeg"));
+        const auto broken = root.filePath(QStringLiteral("broken.jpg"));
+        const auto missing = root.filePath(QStringLiteral("missing-preview.jpg"));
+        const auto raw = root.filePath(QStringLiteral("raw-only.nef"));
+        const auto encodedLimit = root.filePath(QStringLiteral("large-encoded.jpg"));
+        const auto pixelLimit = root.filePath(QStringLiteral("large-pixels.jpg"));
+
+        QImage red { 2048, 1024, QImage::Format_RGB32 };
+        red.fill(Qt::red);
+        QImage blue { 40, 60, QImage::Format_RGB32 };
+        blue.fill(Qt::blue);
+        check(red.save(primary, "JPEG") && blue.save(companion, "JPEG"),
+            "Cannot write JPEG fixtures with the Qt JPEG plugin.");
+        writeFixture(raw);
+        writeFixture(broken, "invalid JPEG contents");
+        {
+            QFile oversized { encodedLimit };
+            check(oversized.open(QIODevice::WriteOnly) && oversized.resize(32 * 1024 * 1024 + 1),
+                "Cannot create the oversized encoded fixture.");
+        }
+        auto oversizedHeader = readFixture(companion);
+        const auto frame = oversizedHeader.indexOf(QByteArray::fromHex("ffc0"));
+        check(frame >= 0 && frame + 8 < oversizedHeader.size(),
+            "Cannot locate the JPEG size fields.");
+        // Keep the small encoded body and advertise 8000 by 8000 pixels in the frame header.
+        oversizedHeader[frame + 5] = oversizedHeader[frame + 7] = '\x1f';
+        oversizedHeader[frame + 6] = oversizedHeader[frame + 8] = '\x40';
+        writeFixture(pixelLimit, oversizedHeader);
+
+        LibrarySession::create(nativePath(catalog)).reset();
+        {
+            SqliteCatalogRepository repository { nativePath(catalog) };
+            const FileFingerprint fingerprint { 1, 0, FileHash { HashAlgorithm::Sha256, { } } };
+            const auto idText = [](int number) {
+                return QStringLiteral("00000000-0000-0000-0000-%1")
+                    .arg(number, 12, 10, QLatin1Char('0'))
+                    .toStdString();
+            };
+            const auto addPhoto = [&](int number, const QStringList& paths) {
+                const auto id = PhotoId::parse(idText(number)).value();
+                std::vector<Asset> assets;
+                for (int index = 0; index < paths.size(); ++index) {
+                    assets.emplace_back(AssetId::parse(idText(number * 10 + index)).value(), id,
+                        nativePath(paths[index]),
+                        index == 0 ? AssetRole::Primary : AssetRole::Companion, fingerprint);
+                }
+                repository.addPhotoWithAssets(Photo { id }, assets);
+            };
+            addPhoto(1, { primary });
+            addPhoto(2, { root.filePath(QStringLiteral("offline.nef")), broken, companion });
+            addPhoto(3, { raw });
+            addPhoto(4, { missing });
+            addPhoto(5, { broken });
+            addPhoto(6, { encodedLimit });
+            addPhoto(7, { pixelLimit });
+            for (int number = 8; number <= 110; ++number) {
+                addPhoto(number, { primary });
+            }
+        }
+
+        checkSuccess(window.openCatalog(catalog), "Opening the JPEG preview catalog");
+        auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        check(preview && list && list->model()->rowCount() == 100, "Preview controls are missing.");
+        const auto select = [&](int row) { list->setCurrentIndex(list->model()->index(row, 0)); };
+        waitFor([&] { return !preview->image().isNull(); }, "The primary JPEG did not decode.");
+        check(preview->image().size() == QSize { 1024, 512 }
+                && preview->image().pixelColor(0, 0).red() > 240,
+            "The primary JPEG lost its aspect ratio, color, or output limit.");
+
+        select(2);
+        select(0);
+        select(1);
+        check(preview->image().isNull(), "The earlier image remained visible on selection change.");
+        waitFor([&] { return !preview->image().isNull(); },
+            "The RAW companion fallback did not decode.");
+        check(preview->image().size() == QSize { 40, 60 }
+                && preview->image().pixelColor(0, 0).blue() > 240,
+            "A superseded request or undecodable companion displaced the selected JPEG.");
+
+        const auto expectPlaceholder = [&](int row, const QString& reason) {
+            select(row);
+            waitFor(
+                [&] { return preview->text().contains(reason); }, "A JPEG fallback was not shown.");
+            check(preview->image().isNull(), "A rejected JPEG left an image behind.");
+        };
+        expectPlaceholder(2, QStringLiteral("RAW"));
+        expectPlaceholder(3, QStringLiteral("missing"));
+        expectPlaceholder(4, QStringLiteral("Could not read"));
+        expectPlaceholder(5, QStringLiteral("too large"));
+        expectPlaceholder(6, QStringLiteral("too large"));
+
+        auto* toggle = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
+        auto* loadMore = window.findChild<QPushButton*>(QStringLiteral("loadMorePhotos"));
+        auto* thumbnails = dynamic_cast<frontend::ThumbnailDelegate*>(list->itemDelegate());
+        check(toggle && loadMore && thumbnails, "Thumbnail grid controls are missing.");
+        select(1);
+        const auto selected = list->currentIndex();
+        toggle->click();
+        check(list->viewMode() == QListView::IconMode && list->currentIndex() == selected,
+            "Switching to the grid lost the selected photo.");
+        waitFor(
+            [&] {
+                return !thumbnails->cachedThumbnail(0).isNull()
+                    && !thumbnails->cachedThumbnail(1).isNull();
+            },
+            "The visible JPEG and RAW companion thumbnails did not load.");
+        check(thumbnails->cachedThumbnail(99).isNull(),
+            "An offscreen thumbnail was eagerly decoded.");
+        check(
+            thumbnails->cachedThumbnail(1).pixmap(128, 128).toImage().pixelColor(0, 0).blue() > 240,
+            "The thumbnail grid did not use the available JPEG companion.");
+        toggle->click();
+        check(list->viewMode() == QListView::ListMode && list->currentIndex() == selected,
+            "Returning to the list lost the selected photo.");
+        toggle->click();
+        loadMore->click();
+        check(list->model()->rowCount() == 110 && list->currentIndex() == selected,
+            "Grid paging disturbed the selected photo.");
+
+        const auto originalPath = nativePath(primary);
+        const auto lastWrite = std::filesystem::last_write_time(originalPath);
+        const auto replacement = root.filePath(QStringLiteral("new-thumbnail.jpg"));
+        red.fill(Qt::green);
+        check(red.save(replacement, "JPEG") && QFile::remove(primary)
+                && QFile::rename(replacement, primary),
+            "Cannot replace the thumbnail fixture.");
+        std::filesystem::last_write_time(originalPath, lastWrite);
+        waitFor(
+            [&] {
+                const auto icon = thumbnails->cachedThumbnail(0);
+                return !icon.isNull()
+                    && icon.pixmap(128, 128).toImage().pixelColor(0, 0).green() > 240;
+            },
+            "The cached thumbnail was not invalidated after the source was replaced.");
+
+        list->scrollTo(list->model()->index(109, 0), QAbstractItemView::PositionAtBottom);
+        waitFor([&] { return !thumbnails->cachedThumbnail(109).isNull(); },
+            "Scrolling did not request a thumbnail from the newly loaded page.");
+        select(0);
+        checkSuccess(window.openCatalog(emptyCatalog), "Switching catalogs while decoding");
+        check(
+            preview->image().isNull() && preview->text().contains(QStringLiteral("Select a photo")),
+            "A catalog switch kept the previous preview.");
+        check(thumbnails->cachedThumbnail(0).isNull() && thumbnails->cachedThumbnail(109).isNull(),
+            "A catalog switch kept thumbnails keyed by the previous catalog's rows.");
+        window.closeCatalog();
+    }
+
+    QByteArray makeRawPreviewFixture()
+    {
+        constexpr quint16 width = 162;
+        constexpr quint16 height = 96;
+        const QByteArray make("Darkroom", 9);
+        const QByteArray model("Synthetic", 10);
+        const QByteArray uniqueModel("Darkroom Synthetic", 19);
+        struct Field {
+            quint16 tag;
+            quint16 type;
+            quint32 count;
+            quint32 value;
+            bool offset = false;
+        };
+        // A little-endian TIFF IFD describes a single uncompressed Bayer DNG strip.
+        const auto matrixOffset
+            = static_cast<quint32>(make.size() + model.size() + uniqueModel.size());
+        const auto fields = std::array { Field { 256, 3, 1, width }, Field { 257, 3, 1, height },
+            Field { 258, 3, 1, 16 }, Field { 259, 3, 1, 1 }, Field { 262, 3, 1, 32803 },
+            Field { 271, 2, static_cast<quint32>(make.size()), 0, true },
+            Field { 272, 2, static_cast<quint32>(model.size()), static_cast<quint32>(make.size()),
+                true },
+            Field { 273, 4, 1, matrixOffset + 9 * 8, true }, Field { 274, 3, 1, 1 },
+            Field { 277, 3, 1, 1 }, Field { 278, 4, 1, height },
+            Field { 279, 4, 1, width * height * 2 }, Field { 284, 3, 1, 1 },
+            Field { 33421, 3, 2, 0x00020002 }, Field { 33422, 1, 4, 0x02010100 },
+            Field { 50706, 1, 4, 0x00000401 }, Field { 50707, 1, 4, 0x00000101 },
+            Field { 50708, 2, static_cast<quint32>(uniqueModel.size()),
+                static_cast<quint32>(make.size() + model.size()), true },
+            Field { 50710, 1, 3, 0x00020100 }, Field { 50711, 3, 1, 1 },
+            Field { 50717, 4, 1, 4095 }, Field { 50721, 10, 9, matrixOffset, true },
+            Field { 50778, 3, 1, 21 } };
+        const auto dataOffset = static_cast<quint32>(8 + 2 + fields.size() * 12 + 4);
+        QByteArray bytes;
+        QDataStream stream { &bytes, QIODevice::WriteOnly };
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream.writeRawData("II", 2);
+        stream << quint16 { 42 } << quint32 { 8 } << static_cast<quint16>(fields.size());
+        for (const auto& field : fields) {
+            stream << field.tag << field.type << field.count
+                   << (field.offset ? dataOffset + field.value : field.value);
+        }
+        stream << quint32 { 0 };
+        stream.writeRawData(make.constData(), make.size());
+        stream.writeRawData(model.constData(), model.size());
+        stream.writeRawData(uniqueModel.constData(), uniqueModel.size());
+        for (int entry = 0; entry < 9; ++entry) {
+            stream << qint32 { entry % 4 == 0 ? 1 : 0 } << qint32 { 1 };
+        }
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                stream << static_cast<quint16>(128 + 10 * x + 17 * y);
+            }
+        }
+        check(stream.status() == QDataStream::Ok, "Cannot encode the synthetic RAW fixture.");
+        return bytes;
+    }
+
+    void exportWithDialog(
+        darkroom::frontend::MainWindow& window, const QString& path, const QString& expectedMessage)
+    {
+        auto* button = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        check(button, "The export button is missing.");
+        waitFor([&] { return button->isEnabled(); }, "A rendered photo could not be exported.");
+        QTimer poll;
+        bool submitted = false;
+        QObject::connect(&poll, &QTimer::timeout, &poll, [&] {
+            if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                poll.stop();
+                const QFileInfo file { path };
+                dialog->setDirectory(file.absolutePath());
+                dialog->selectFile(file.fileName());
+                static_cast<QDialog*>(dialog)->accept();
+                submitted = !dialog->isVisible();
+                if (!submitted) {
+                    dialog->reject();
+                }
+            }
+        });
+        poll.start(5);
+        button->click();
+        check(submitted, "The export save dialog did not accept the selected path.");
+        waitFor([&] { return window.statusBar()->currentMessage().contains(expectedMessage); },
+            "The JPEG export did not report the expected result.");
+    }
+
+    void checkRawPreviews(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+        const QString& nextCatalog)
+    {
+        using namespace darkroom;
+        using frontend::nativePath;
+        const auto file
+            = [&](const char* name) { return root.filePath(QString::fromLatin1(name)); };
+        const auto catalog = file("raw-preview.db");
+        const auto raw = root.filePath(QString::fromUtf8(u8"raw-caf\u00e9.dng"));
+        const auto companion = file("raw-companion.jpg");
+        const auto brokenJpeg = file("raw-broken.jpg");
+        const auto unsupported = file("raw-unsupported.nef");
+        const auto oversized = file("raw-oversized.dng");
+        const auto missing = file("raw-missing.dng");
+        const auto fixture = makeRawPreviewFixture();
+        writeFixture(raw, fixture);
+        writeFixture(brokenJpeg);
+        writeFixture(unsupported, QByteArray { 8192, '\0' });
+        {
+            QFile large { oversized };
+            check(large.open(QIODevice::WriteOnly) && large.resize(128 * 1024 * 1024 + 1),
+                "Cannot make the oversized RAW fixture.");
+        }
+        QImage blue { 20, 30, QImage::Format_RGB32 };
+        blue.fill(Qt::blue);
+        check(blue.save(companion, "JPEG"), "Cannot write the RAW JPEG companion.");
+
+        const auto metadataOnly
+            = imaging::inspectRaw(nativePath(raw), imaging::RawRequest::Metadata);
+        check(metadataOnly.status == imaging::RawStatus::Ready && metadataOnly.metadata
+                && !metadataOnly.image,
+            "RAW metadata inspection did not finish without returning a bitmap.");
+        check(imaging::inspectRaw(nativePath(raw), imaging::RawRequest::Preview,
+                  [] {
+                      return true;
+                  }).status
+                == imaging::RawStatus::Cancelled,
+            "A cancelled RAW request reached the decoder.");
+
+        LibrarySession::create(nativePath(catalog)).reset();
+        {
+            SqliteCatalogRepository repository { nativePath(catalog) };
+            const FileFingerprint fingerprint { 1, 0, FileHash { HashAlgorithm::Sha256, { } } };
+            const auto idText = [](int value) {
+                return QStringLiteral("00000000-0000-0000-0000-%1")
+                    .arg(value, 12, 10, QLatin1Char('0'))
+                    .toStdString();
+            };
+            const auto add = [&](int row, const QString& path, const QString& jpeg = { }) {
+                const auto id = PhotoId::parse(idText(row)).value();
+                std::vector<Asset> assets;
+                assets.emplace_back(AssetId::parse(idText(row * 2)).value(), id, nativePath(path),
+                    AssetRole::Primary, fingerprint);
+                if (!jpeg.isEmpty()) {
+                    assets.emplace_back(AssetId::parse(idText(row * 2 + 1)).value(), id,
+                        nativePath(jpeg), AssetRole::Companion, fingerprint);
+                }
+                repository.addPhotoWithAssets(Photo { id }, assets);
+            };
+            add(1, raw);
+            add(2, raw, companion);
+            add(3, raw, brokenJpeg);
+            add(4, unsupported);
+            add(5, oversized);
+            add(6, missing);
+        }
+
+        checkSuccess(window.openCatalog(catalog), "Opening the RAW preview catalog");
+        auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* metadata = window.findChild<QLabel*>(QStringLiteral("rawMetadata"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        check(preview && metadata && list && list->model()->rowCount() == 6,
+            "RAW preview controls are missing.");
+        const auto select = [&](int row) { list->setCurrentIndex(list->model()->index(row, 0)); };
+        const auto expectRawImage = [&] {
+            waitFor([&] { return !preview->image().isNull(); }, "A RAW preview did not load.");
+            const auto& image = preview->image();
+            check(image.size() == QSize { 81, 48 }
+                    && image.pixelColor(0, 0) != image.pixelColor(80, 47)
+                    && metadata->text().contains(QStringLiteral("Synthetic"), Qt::CaseInsensitive)
+                    && metadata->text().contains(QStringLiteral("162 x 96")),
+                "RAW preview pixels or camera metadata were wrong.");
+        };
+        expectRawImage();
+        const auto rawExport = file("raw-render.jpg");
+        exportWithDialog(window, rawExport, QStringLiteral("JPEG exported"));
+        check(QImage { rawExport }.size() == QSize { 81, 48 },
+            "RAW export did not use the decoded RAW dimensions.");
+        select(1);
+        waitFor([&] { return !preview->image().isNull() && !metadata->text().isEmpty(); },
+            "The companion JPEG or RAW metadata was lost.");
+        check(preview->image().size() == QSize { 20, 30 }
+                && preview->image().pixelColor(0, 0).blue() > 240,
+            "RAW decoding displaced the readable JPEG companion.");
+        select(2);
+        expectRawImage();
+
+        const auto expectFailure = [&](int row, const QString& reason) {
+            select(row);
+            waitFor(
+                [&] { return preview->text().contains(reason); }, "A RAW fallback was not shown.");
+            check(preview->image().isNull() && metadata->text().isEmpty(),
+                "A failed RAW selection retained the previous image or metadata.");
+        };
+        select(0);
+        expectFailure(3, QStringLiteral("not supported"));
+        expectFailure(4, QStringLiteral("too large"));
+        expectFailure(5, QStringLiteral("missing"));
+        select(0);
+        checkSuccess(window.openCatalog(nextCatalog), "Switching catalogs while decoding RAW");
+        QApplication::processEvents();
+        check(preview->image().isNull() && metadata->text().isEmpty()
+                && preview->text().contains(QStringLiteral("Select a photo")),
+            "A stale RAW image or metadata crossed a catalog switch.");
+        check(readFixture(raw) == fixture, "The RAW source changed during preview.");
+    }
+
+    void checkExposureAndJpegExport(
+        darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using frontend::nativePath;
+        const auto catalog = root.filePath(QStringLiteral("exposure.db"));
+        const auto original = root.filePath(QStringLiteral("exposure-original.jpg"));
+        const auto first = root.filePath(QString::fromUtf8(u8"export-caf\u00e9.jpg"));
+        const auto second = root.filePath(QStringLiteral("export-repeat.jpeg"));
+        const auto existing = root.filePath(QStringLiteral("export-occupied.jpg"));
+        const auto failed = root.filePath(QStringLiteral("export-failed.jpg"));
+        QImage grey { 1280, 640, QImage::Format_RGB32 };
+        grey.fill(QColor { 64, 64, 64 });
+        check(grey.save(original, "JPEG"), "Cannot create the exposure fixture.");
+        const auto originalBytes = readFixture(original);
+        writeFixture(existing, "occupied destination");
+        {
+            const auto library = LibrarySession::create(nativePath(catalog));
+            const auto result
+                = library->importPlan(library->previewImport({ nativePath(original) }));
+            check(result.imported.size() == 1, "Could not catalog the exposure fixture.");
+        }
+
+        checkSuccess(window.openCatalog(catalog), "Opening the exposure catalog");
+        auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* exposure = window.findChild<QDoubleSpinBox*>(QStringLiteral("photoExposure"));
+        check(preview && exposure && exposure->isEnabled() && exposure->value() == 0.0,
+            "Exposure did not start at zero for an existing photo.");
+        waitFor([&] { return !preview->image().isNull(); }, "The exposure preview did not load.");
+        const auto base = preview->image().pixelColor(0, 0).red();
+        exposure->setValue(-1.0);
+        check(preview->image().pixelColor(0, 0).red() < base,
+            "Negative exposure did not darken the preview.");
+        exposure->setValue(1.0);
+        const auto bright = preview->image().pixelColor(0, 0).red();
+        check(bright > base, "Positive exposure did not brighten the original preview pixels.");
+
+        exportWithDialog(window, first, QStringLiteral("JPEG exported"));
+        const QImage decoded { first };
+        check(decoded.size() == grey.size() && decoded.pixelColor(0, 0).red() > base,
+            "Export did not use the saved exposure and original JPEG dimensions.");
+        window.closeCatalog();
+        checkSuccess(window.openCatalog(catalog), "Reopening the edited exposure catalog");
+        waitFor([&] { return !preview->image().isNull(); }, "The saved exposure did not render.");
+        check(exposure->value() == 1.0 && preview->image().pixelColor(0, 0).red() == bright,
+            "Reopening the catalog did not restore its exposure and preview.");
+        exportWithDialog(window, second, QStringLiteral("JPEG exported"));
+        check(readFixture(first) == readFixture(second),
+            "Two exports from the same source and saved edit produced different bytes.");
+        exportWithDialog(window, existing, QStringLiteral("already exists"));
+        exportWithDialog(window, original, QStringLiteral("already exists"));
+        check(readFixture(existing) == "occupied destination"
+                && readFixture(original) == originalBytes,
+            "An export collision changed an existing destination or original.");
+
+        const auto unavailable = root.filePath(QStringLiteral("exposure-unavailable.jpg"));
+        check(QFile::rename(original, unavailable), "Could not move the temporary source fixture.");
+        exportWithDialog(window, failed, QStringLiteral("Could not decode"));
+        check(!QFile::exists(failed) && readFixture(unavailable) == originalBytes
+                && QDir { root.path() }
+                    .entryList({ QStringLiteral(".darkroom-export-*") }, QDir::Dirs | QDir::Hidden)
+                    .isEmpty(),
+            "A failed export left an incomplete output, staging directory, or changed source.");
+        check(QFile::rename(unavailable, original),
+            "Could not restore the temporary source fixture.");
+        window.closeCatalog();
+    }
+
+    void checkPhotoCulling(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using darkroom::frontend::nativePath;
+        const auto path = root.filePath(QStringLiteral("culling.db"));
+        LibrarySession::create(nativePath(path)).reset();
+        const auto id = [](int row) {
+            return PhotoId::parse(QStringLiteral("00000000-0000-0000-0000-%1")
+                                      .arg(row, 12, 10, QLatin1Char('0'))
+                                      .toStdString())
+                .value();
+        };
+        const auto filename = [](int row) { return QStringLiteral("culling-%1.jpg").arg(row); };
+        {
+            SqliteCatalogRepository repository { nativePath(path) };
+            const FileFingerprint fingerprint { 1, 0, FileHash { HashAlgorithm::Sha256, { } } };
+            for (int row = 1; row <= 112; ++row) {
+                Photo photo { id(row) };
+                if (row != 1) {
+                    photo.setRating(row % 11 == 0 && row % 2 == 0 ? 3 : 4);
+                    photo.setFavourite(row % 11 != 0);
+                    photo.setPickState(row % 11 != 0 ? PickState::Picked : PickState::None);
+                }
+                repository.addPhotoWithAssets(photo,
+                    { Asset { AssetId::generate(), photo.id(),
+                        nativePath(root.filePath(filename(row))), AssetRole::Primary,
+                        fingerprint } });
+            }
+        }
+        checkSuccess(window.openCatalog(path), "Opening the culling catalog");
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* rating = window.findChild<QComboBox*>(QStringLiteral("photoRating"));
+        auto* favourite = window.findChild<QCheckBox*>(QStringLiteral("photoFavourite"));
+        auto* flag = window.findChild<QComboBox*>(QStringLiteral("photoPickState"));
+        auto* filterRating = window.findChild<QComboBox*>(QStringLiteral("filterRating"));
+        auto* filterFavourites = window.findChild<QCheckBox*>(QStringLiteral("filterFavourites"));
+        auto* filterFlag = window.findChild<QComboBox*>(QStringLiteral("filterPickState"));
+        auto* more = window.findChild<QPushButton*>(QStringLiteral("loadMorePhotos"));
+        check(list && rating && favourite && flag && filterRating && filterFavourites && filterFlag
+                && more,
+            "The culling and filter controls are missing.");
+        window.activateWindow();
+        list->setFocus();
+        QApplication::processEvents();
+        const auto press = [&](int key, const QString& text) {
+            QKeyEvent down { QEvent::KeyPress, key, Qt::NoModifier, text };
+            QKeyEvent up { QEvent::KeyRelease, key, Qt::NoModifier, text };
+            QApplication::sendEvent(list, &down);
+            QApplication::sendEvent(list, &up);
+        };
+        press(Qt::Key_5, QStringLiteral("5"));
+        press(Qt::Key_F, QStringLiteral("f"));
+        press(Qt::Key_P, QStringLiteral("p"));
+        check(rating->currentIndex() == 5 && favourite->isChecked() && flag->currentIndex() == 1,
+            "Photo shortcuts did not rate, favourite, and pick the current photo.");
+        press(Qt::Key_U, QStringLiteral("u"));
+        check(flag->currentIndex() == 0, "The clear flag shortcut did not clear the pick.");
+        press(Qt::Key_X, QStringLiteral("x"));
+        check(flag->currentIndex() == 2, "The reject shortcut did not update the pick state.");
+
+        filterRating->setCurrentIndex(5);
+        filterFavourites->setChecked(true);
+        filterFlag->setCurrentIndex(2);
+        check(list->model()->rowCount() == 100 && more->isEnabled(),
+            "The filtered first page was incorrect.");
+        more->click();
+        check(list->model()->rowCount() == 101 && !more->isEnabled(),
+            "The filtered final page was incorrect.");
+        int index = 0;
+        for (int row = 2; row <= 112; ++row) {
+            if (row % 11 != 0) {
+                check(list->model()->index(index++, 0).data().toString() == filename(row),
+                    "The filtered pages skipped, duplicated, or reordered a photo.");
+            }
+        }
+        list->setCurrentIndex(list->model()->index(100, 0));
+        filterRating->setCurrentIndex(0);
+        filterFavourites->setChecked(false);
+        filterFlag->setCurrentIndex(0);
+        check(list->model()->rowCount() == 112
+                && list->currentIndex().data().toString() == filename(112),
+            "Broadening the filters lost a selection beyond the first page.");
+        filterRating->setCurrentIndex(5);
+        filterFavourites->setChecked(true);
+        filterFlag->setCurrentIndex(2);
+        rating->setCurrentIndex(2);
+        check(list->model()->rowCount() == 100
+                && list->currentIndex().data().toString() == filename(111),
+            "Culling a photo out of the filter did not select its neighbour.");
+
+        checkSuccess(window.openCatalog(path), "Reopening the edited culling catalog");
+        check(rating->currentIndex() == 5 && favourite->isChecked() && flag->currentIndex() == 2
+                && filterRating->currentIndex() == 0 && !filterFavourites->isChecked()
+                && filterFlag->currentIndex() == 0,
+            "Reopening did not restore the culling edits and reset the browsing filters.");
+        SqliteCatalogRepository repository { nativePath(path) };
+        const auto last = repository.findPhoto(id(112));
+        check(last && last->rating() == 2 && last->favourite()
+                && last->pickState() == PickState::Picked,
+            "A rating edit changed another field or failed to persist.");
+        window.closeCatalog();
+    }
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication application { argc, argv };
+    try {
+        QTemporaryDir root { QDir::tempPath() + QStringLiteral("/dd-shell-XXXXXX") };
+        check(root.isValid(), "Cannot create the test directory.");
+        darkroom::frontend::MainWindow window;
+        window.show();
+        auto* close = window.findChild<QAction*>(QStringLiteral("closeCatalogAction"));
+        check(close && !close->isEnabled(), "Close Catalog should be disabled at startup.");
+
+        const auto unicodeName = QString::fromUtf8(u8"caf\u00e9 \u65e5\u672c.db");
+        const auto first = root.filePath(unicodeName);
+        const auto second = root.filePath(QStringLiteral("another.db"));
+        const auto missing = root.filePath(QStringLiteral("missing.db"));
+        checkSuccess(window.createCatalog(first), "Creating the Unicode catalog");
+        const auto firstPath = window.catalogPath();
+        check(darkroom::frontend::nativePath(firstPath) == darkroom::frontend::nativePath(first),
+            "The created catalog path lost Unicode characters.");
+        check(close->isEnabled(), "Close Catalog should be enabled for an open catalog.");
+        check(window.windowTitle().contains(unicodeName),
+            "The window title does not show the current catalog name.");
+
+        check(!window.openCatalog(missing).isEmpty(), "Opening a missing path should fail.");
+        check(!QFile::exists(missing), "Open created a missing database.");
+        check(window.catalogPath() == firstPath, "A failed Open replaced the current catalog.");
+        const auto collision = window.createCatalog(first);
+        check(collision.contains(QStringLiteral("already exists")),
+            "Creating over an occupied path should report a collision.");
+        check(window.catalogPath() == firstPath, "A failed New replaced the current catalog.");
+
+        const auto oversized
+            = root.filePath(QString(300, QLatin1Char('x')) + QStringLiteral(".db"));
+        check(window.createCatalog(oversized).contains(QStringLiteral("shorter")),
+            "A path-limit failure should suggest choosing a shorter path.");
+        check(window.openCatalog(oversized).contains(QStringLiteral("shorter")),
+            "An open failure should explain how to retry a long path.");
+        check(window.catalogPath() == firstPath,
+            "A path-limit failure replaced the current catalog.");
+
+        checkSuccess(window.createCatalog(second), "Creating the second catalog");
+        check(window.catalogPath() != firstPath,
+            "Creating the second catalog did not switch sessions.");
+        checkSuccess(window.openCatalog(first), "Reopening the Unicode catalog");
+        check(window.catalogPath() == firstPath, "Reopening selected the wrong catalog.");
+        close->trigger();
+        check(window.catalogPath().isEmpty(), "Close Catalog left a session active.");
+        check(!close->isEnabled(), "Close Catalog should be disabled after closing.");
+        check(
+            QFile::exists(first) && QFile::exists(second), "Close Catalog removed a catalog file.");
+        checkBrowser(window, root, second);
+        checkImportPreview(window, root, second, first);
+        checkImportExecution(window, root, second);
+        checkManagedCopy(window, root);
+        checkImportRecovery(window, root, first);
+        checkAssetRelink(window, root);
+        checkJpegPreviews(window, root, first);
+        checkRawPreviews(window, root, first);
+        checkExposureAndJpegExport(window, root);
+        checkPhotoCulling(window, root);
+        return 0;
+    }
+    catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

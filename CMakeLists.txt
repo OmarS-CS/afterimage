@@ -1,0 +1,307 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(Darkroom
+    VERSION 0.1.0
+    LANGUAGES C CXX
+)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(DARKROOM_BUILD_TESTS "Build Darkroom tests" ON)
+
+find_package(Qt5 5.15.19 EXACT CONFIG REQUIRED COMPONENTS Widgets)
+
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+# SHA-256 implementation. Pin the exact revision for reproducible builds.
+FetchContent_Declare(
+    hash_library
+    GIT_REPOSITORY https://github.com/stbrumme/hash-library.git
+    GIT_TAG d389d18112bcf7e4786ec5e8723f3658a7f433d7
+)
+
+FetchContent_GetProperties(hash_library)
+
+if(NOT hash_library_POPULATED)
+    FetchContent_Populate(hash_library)
+endif()
+
+# ---------------------------------------------------------
+# SQLite
+# ---------------------------------------------------------
+
+# Official amalgamation SHA3-256 published by sqlite.org.
+FetchContent_Declare(
+    sqlite
+    URL https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
+    URL_HASH
+        SHA3_256=92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30
+)
+
+FetchContent_GetProperties(sqlite)
+
+if(NOT sqlite_POPULATED)
+    FetchContent_Populate(sqlite)
+endif()
+
+add_library(darkroom-sqlite STATIC
+    ${sqlite_SOURCE_DIR}/sqlite3.c
+)
+
+target_include_directories(darkroom-sqlite
+    PUBLIC
+        ${sqlite_SOURCE_DIR}
+)
+
+add_library(darkroom-sha256 STATIC
+    ${hash_library_SOURCE_DIR}/sha256.cpp
+)
+
+target_include_directories(darkroom-sha256
+    PUBLIC
+        ${hash_library_SOURCE_DIR}
+)
+
+# ---------------------------------------------------------
+# Core
+# ---------------------------------------------------------
+
+add_library(darkroom-core
+    src/core/uuid.cpp
+    src/core/file_hash.cpp
+    src/core/file_hasher.cpp
+    src/core/file_inspector.cpp
+    src/core/file_publication.cpp
+    src/core/photo_file_type.cpp
+    src/core/asset.cpp
+    src/core/photo.cpp
+
+    src/application/import_file_placer.cpp
+    src/application/move_source_cleanup.cpp
+    src/application/import_service.cpp
+    src/application/import_batch_planner.cpp
+    src/application/batch_import_service.cpp
+    src/application/library_session.cpp
+    src/bootstrap/sqlite_library.cpp
+
+    src/persistence/sqlite_database.cpp
+    src/persistence/catalog_schema.cpp
+    src/persistence/sqlite_catalog_repository.cpp
+)
+
+target_include_directories(darkroom-core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(darkroom-core
+    PRIVATE
+        darkroom-sha256
+        darkroom-sqlite
+)
+
+if(WIN32)
+    target_link_libraries(darkroom-core
+        PRIVATE
+            ole32
+    )
+elseif(UNIX)
+    target_link_libraries(darkroom-core
+        PRIVATE
+            uuid
+    )
+endif()
+
+if(MSVC)
+    target_compile_options(
+        darkroom-core
+        PRIVATE
+            /W4
+            /permissive-
+    )
+else()
+    target_compile_options(
+        darkroom-core
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+    )
+endif()
+
+# ---------------------------------------------------------
+# Qt desktop application
+# ---------------------------------------------------------
+
+FetchContent_Declare(
+    libraw
+    URL https://www.libraw.org/data/LibRaw-0.22.3.tar.gz
+    URL_HASH SHA256=789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
+)
+
+FetchContent_GetProperties(libraw)
+if(NOT libraw_POPULATED)
+    FetchContent_Populate(libraw)
+endif()
+
+# Use the qualified upstream source list and built-in decoders. Keep the
+# replaceable runtime separate from Darkroom and retain upstream notices.
+file(READ "${libraw_SOURCE_DIR}/Makefile.am" libraw_makefile)
+string(REGEX MATCH "lib_libraw_a_SOURCES = [^=]*lib_libraw_r_a_CXXFLAGS"
+    libraw_source_block "${libraw_makefile}")
+string(REGEX MATCHALL "src/[a-zA-Z0-9_/]+[.]cpp" libraw_sources "${libraw_source_block}")
+list(TRANSFORM libraw_sources PREPEND "${libraw_SOURCE_DIR}/")
+
+# Apply the small 0.22.3 fixes in the build tree, including when the source
+# tree is provided by a cache. Resolve quoted includes from the original file.
+function(libraw_build_copy path before after)
+    set(original "${libraw_SOURCE_DIR}/${path}")
+    set(generated "${CMAKE_CURRENT_BINARY_DIR}/libraw-compat/${path}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+    file(READ "${original}" contents)
+    string(FIND "${contents}" "${before}" replacement_offset)
+    if(replacement_offset EQUAL -1)
+        message(FATAL_ERROR "The LibRaw 0.22.3 compatibility fix no longer matches ${path}")
+    endif()
+    string(REPLACE "${before}" "${after}" contents "${contents}")
+    file(GENERATE OUTPUT "${generated}" CONTENT
+        "// Modified by the Untitled Digital Darkroom project. See THIRD_PARTY_NOTICES.md.\n${contents}")
+    get_filename_component(original_dir "${original}" DIRECTORY)
+    set_source_files_properties("${generated}" PROPERTIES INCLUDE_DIRECTORIES "${original_dir}")
+    list(REMOVE_ITEM libraw_sources "${original}")
+    list(APPEND libraw_sources "${generated}")
+    set(libraw_sources "${libraw_sources}" PARENT_SCOPE)
+endfunction()
+
+libraw_build_copy(src/decompressors/losslessjpeg.cpp
+    "#define ZERO(a)" "#undef ZERO\n#define ZERO(a)")
+libraw_build_copy(src/write/file_write.cpp [=[
+  sprintf(th->date, "%04d:%02d:%02d %02d:%02d:%02d", t->tm_year + 1900,
+          t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min, t->tm_sec);
+]=] [=[
+  if (!t || !strftime(th->date, sizeof(th->date), "%Y:%m:%d %H:%M:%S", t))
+    th->date[0] = '\0';
+]=])
+
+add_library(darkroom-libraw SHARED ${libraw_sources})
+target_include_directories(darkroom-libraw SYSTEM PUBLIC "${libraw_SOURCE_DIR}")
+target_compile_definitions(darkroom-libraw PRIVATE LIBRAW_BUILDLIB LIBRAW_CALLOC_RAWSTORE)
+if(MSVC)
+    target_compile_definitions(darkroom-libraw
+        PRIVATE WIN32 WINVER=0x0601 _WIN32_WINNT=0x0601 NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(darkroom-libraw PRIVATE /utf-8)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # Fuji serial strings deliberately use bounded snprintf and can be clipped.
+    set_source_files_properties("${libraw_SOURCE_DIR}/src/metadata/fuji.cpp"
+        PROPERTIES COMPILE_OPTIONS -Wno-format-truncation)
+endif()
+foreach(notice IN ITEMS COPYRIGHT LICENSE.LGPL LICENSE.CDDL)
+    configure_file("${libraw_SOURCE_DIR}/${notice}" "libraw-notices/${notice}" COPYONLY)
+endforeach()
+
+add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp)
+target_include_directories(darkroom-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw)
+if(MSVC)
+    target_compile_options(darkroom-imaging PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(darkroom-imaging PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_library(darkroom-qt-shell STATIC
+    src/frontend/catalog_photo_model.cpp
+    src/frontend/import_preview_dialog.cpp
+    src/frontend/import_recovery_dialog.cpp
+    src/frontend/import_worker.cpp
+    src/frontend/main_window.cpp
+    src/frontend/photo_edit.cpp
+    src/frontend/photo_preview.cpp
+    src/frontend/thumbnail_delegate.cpp
+)
+target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets PRIVATE darkroom-imaging)
+
+add_executable(darkroom WIN32 src/frontend/main.cpp)
+target_link_libraries(darkroom PRIVATE darkroom-qt-shell)
+
+# ---------------------------------------------------------
+# Tests
+# ---------------------------------------------------------
+
+if(DARKROOM_BUILD_TESTS)
+
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG v1.14.0
+    )
+
+    FetchContent_MakeAvailable(googletest)
+
+    enable_testing()
+
+    add_executable(darkroom-tests
+        tests/core/strong_id_tests.cpp
+        tests/core/file_hash_tests.cpp
+        tests/core/file_hasher_tests.cpp
+        tests/core/file_inspector_tests.cpp
+        tests/core/asset_tests.cpp
+        tests/core/photo_tests.cpp
+        tests/core/photo_file_type_tests.cpp
+
+        tests/application/managed_copy_import_tests.cpp
+        tests/application/managed_move_import_tests.cpp
+        tests/application/import_service_tests.cpp
+        tests/application/import_batch_planner_tests.cpp
+        tests/application/batch_import_service_tests.cpp
+        tests/application/library_session_tests.cpp
+
+        tests/persistence/sqlite_database_tests.cpp
+        tests/persistence/catalog_schema_tests.cpp
+
+        tests/catalog/sqlite_catalog_repository_tests.cpp
+    )
+
+    if(MSVC)
+        target_compile_options(darkroom-tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(darkroom-tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    target_link_libraries(darkroom-tests
+        PRIVATE
+            darkroom-core
+            GTest::gtest_main
+    )
+
+    include(GoogleTest)
+    gtest_discover_tests(darkroom-tests)
+
+    add_executable(darkroom-qt-probe tests/frontend/qt_compatibility_probe.cpp)
+    target_link_libraries(darkroom-qt-probe PRIVATE darkroom-core Qt5::Widgets)
+
+    add_executable(darkroom-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
+    target_link_libraries(darkroom-qt-shell-test PRIVATE darkroom-qt-shell)
+
+    set(qt_test_runner "${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend/run_offscreen_test.cmake")
+    add_test(NAME DarkroomQt.OffscreenSmoke COMMAND "${CMAKE_COMMAND}"
+        "-Dtest_executable=$<TARGET_FILE:darkroom-qt-probe>"
+        "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
+        -Dtest_timeout=20
+        -P "${qt_test_runner}")
+    add_test(NAME DarkroomQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
+        "-Dtest_executable=$<TARGET_FILE:darkroom-qt-shell-test>"
+        "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
+        -Dtest_timeout=90
+        -P "${qt_test_runner}")
+    # Let the runner stop its child and report the error before CTest stops the runner.
+    set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
+    set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 105)
+endif()

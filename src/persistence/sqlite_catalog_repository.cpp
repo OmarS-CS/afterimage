@@ -1,0 +1,744 @@
+#include "sqlite_catalog_repository.hpp"
+
+#include "catalog_schema.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace darkroom {
+
+    namespace {
+
+        int serializePickState(PickState state)
+        {
+            switch (state) {
+
+            case PickState::None:
+                return 0;
+
+            case PickState::Picked:
+                return 1;
+
+            case PickState::Rejected:
+                return 2;
+            }
+
+            throw std::runtime_error("Unknown PickState value.");
+        }
+
+        PickState deserializePickState(int value)
+        {
+            switch (value) {
+
+            case 0:
+                return PickState::None;
+
+            case 1:
+                return PickState::Picked;
+
+            case 2:
+                return PickState::Rejected;
+
+            default:
+                throw std::runtime_error("Invalid pick state stored in catalog.");
+            }
+        }
+
+        // Both browsing queries share the same filter and parameter positions.
+        constexpr auto photoFilterSql = " AND (?2 IS NULL OR rating = ?2)"
+                                        " AND (?3 = 0 OR favourite = 1)"
+                                        " AND (?4 IS NULL OR pick_state = ?4)";
+
+        void bindPhotoFilter(SqliteStatement& statement, const CatalogPhotoFilter& filter)
+        {
+            if (filter.rating) {
+                statement.bindInt(2, *filter.rating);
+            }
+            statement.bindInt(3, filter.favouritesOnly ? 1 : 0);
+            if (filter.pickState) {
+                statement.bindInt(4, serializePickState(*filter.pickState));
+            }
+        }
+
+        int serializeAssetRole(AssetRole role)
+        {
+            switch (role) {
+
+            case AssetRole::Primary:
+                return 0;
+
+            case AssetRole::Companion:
+                return 1;
+            }
+
+            throw std::runtime_error("Unknown AssetRole value.");
+        }
+
+        AssetRole deserializeAssetRole(int value)
+        {
+            switch (value) {
+
+            case 0:
+                return AssetRole::Primary;
+
+            case 1:
+                return AssetRole::Companion;
+
+            default:
+                throw std::runtime_error("Invalid asset role stored in catalog.");
+            }
+        }
+
+        int serializeAvailability(AssetAvailability availability)
+        {
+            switch (availability) {
+
+            case AssetAvailability::Available:
+                return 0;
+
+            case AssetAvailability::Missing:
+                return 1;
+
+            case AssetAvailability::ModifiedExternally:
+                return 2;
+
+            case AssetAvailability::Unknown:
+                return 3;
+            }
+
+            throw std::runtime_error("Unknown AssetAvailability value.");
+        }
+
+        AssetAvailability deserializeAvailability(int value)
+        {
+            switch (value) {
+
+            case 0:
+                return AssetAvailability::Available;
+
+            case 1:
+                return AssetAvailability::Missing;
+
+            case 2:
+                return AssetAvailability::ModifiedExternally;
+
+            case 3:
+                return AssetAvailability::Unknown;
+
+            default:
+                throw std::runtime_error("Invalid asset availability stored "
+                                         "in catalog.");
+            }
+        }
+
+        int serializeHashAlgorithm(HashAlgorithm algorithm)
+        {
+            switch (algorithm) {
+
+            case HashAlgorithm::Sha256:
+                return 1;
+            }
+
+            throw std::runtime_error("Unknown hash algorithm.");
+        }
+
+        HashAlgorithm deserializeHashAlgorithm(int value)
+        {
+            switch (value) {
+
+            case 1:
+                return HashAlgorithm::Sha256;
+
+            default:
+                throw std::runtime_error("Invalid hash algorithm stored "
+                                         "in catalog.");
+            }
+        }
+
+        template <typename Id> Id parseCatalogId(const std::string& text, const char* fieldName)
+        {
+            auto id = Id::parse(text);
+
+            if (!id) {
+                throw std::runtime_error(
+                    std::string { "Invalid " } + fieldName + " stored in catalog.");
+            }
+
+            return std::move(*id);
+        }
+
+        std::string pathToUtf8(const std::filesystem::path& path) { return path.u8string(); }
+
+        std::filesystem::path pathFromUtf8(const std::string& value)
+        {
+            return std::filesystem::u8path(value);
+        }
+
+        void bindContentHash(SqliteStatement& statement, const FileHash& hash)
+        {
+            statement.bindInt(1, serializeHashAlgorithm(hash.algorithm()));
+            statement.bindBlob(2, hash.digest().data(), hash.digest().size());
+        }
+
+        SqliteStatement prepareDuplicateLookup(SqliteDatabase& database)
+        {
+            // Legacy catalogs can contain repeated hashes. Keep the same ID ordering as the
+            // public asset query while retrieving just the IDs needed for a duplicate report.
+            return database.prepare("SELECT photo_id, id FROM assets "
+                                    "WHERE hash_algorithm = ?1 AND content_hash = ?2 "
+                                    "ORDER BY id LIMIT 1;");
+        }
+
+        std::optional<CatalogDuplicate> lookupDuplicate(
+            SqliteStatement& statement, const FileHash& hash)
+        {
+            bindContentHash(statement, hash);
+            if (statement.step()) {
+                return CatalogDuplicate { parseCatalogId<PhotoId>(
+                                              statement.columnText(0), "photo ID"),
+                    parseCatalogId<AssetId>(statement.columnText(1), "asset ID") };
+            }
+            return std::nullopt;
+        }
+
+        std::optional<CatalogDuplicate> findDuplicate(
+            SqliteDatabase& database, const std::vector<Asset>& assets)
+        {
+            auto statement = prepareDuplicateLookup(database);
+            for (const auto& asset : assets) {
+                if (auto duplicate = lookupDuplicate(statement, asset.fingerprint().contentHash)) {
+                    return duplicate;
+                }
+                statement.reset();
+            }
+            return std::nullopt;
+        }
+
+        void validatePhotoAssets(const Photo& photo, const std::vector<Asset>& assets)
+        {
+            if (assets.empty()) {
+                throw std::invalid_argument("A photo must contain at least "
+                                            "one asset.");
+            }
+
+            std::size_t primaryCount = 0;
+
+            for (const Asset& asset : assets) {
+
+                if (asset.photoId() != photo.id()) {
+                    throw std::invalid_argument("Asset belongs to a different photo.");
+                }
+
+                if (asset.role() == AssetRole::Primary) {
+                    ++primaryCount;
+                }
+            }
+
+            if (primaryCount != 1) {
+                throw std::invalid_argument("A photo must contain exactly "
+                                            "one primary asset.");
+            }
+        }
+
+        std::int64_t checkedFileSize(std::uint64_t size)
+        {
+            constexpr auto MAX_SQLITE_INTEGER
+                = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+
+            if (size > MAX_SQLITE_INTEGER) {
+                throw std::overflow_error("Asset file size cannot be "
+                                          "represented by SQLite.");
+            }
+
+            return static_cast<std::int64_t>(size);
+        }
+
+        Photo deserializePhoto(SqliteStatement& statement)
+        {
+            Photo photo { parseCatalogId<PhotoId>(statement.columnText(0), "photo ID") };
+            photo.setRating(statement.columnInt(1));
+            photo.setFavourite(statement.columnInt(2) != 0);
+            photo.setPickState(deserializePickState(statement.columnInt(3)));
+            return photo;
+        }
+
+        Asset deserializeAsset(SqliteStatement& statement, int offset = 0)
+        {
+            const AssetId assetId
+                = parseCatalogId<AssetId>(statement.columnText(offset + 0), "asset ID");
+
+            const PhotoId photoId
+                = parseCatalogId<PhotoId>(statement.columnText(offset + 1), "photo ID");
+
+            const std::int64_t size = statement.columnInt64(offset + 5);
+
+            if (size < 0) {
+                throw std::runtime_error("Negative asset size stored "
+                                         "in catalog.");
+            }
+
+            const auto digestBytes = statement.columnBlob(offset + 8);
+
+            if (digestBytes.size() != FileHash::Digest { }.size()) {
+                throw std::runtime_error("Invalid content hash size "
+                                         "stored in catalog.");
+            }
+
+            FileHash::Digest digest { };
+
+            std::copy(digestBytes.begin(), digestBytes.end(), digest.begin());
+
+            const FileHash hash { deserializeHashAlgorithm(statement.columnInt(offset + 7)),
+                digest };
+
+            const FileFingerprint fingerprint { static_cast<std::uint64_t>(size),
+                statement.columnInt64(offset + 6), hash };
+
+            Asset asset { assetId, photoId, pathFromUtf8(statement.columnText(offset + 2)),
+                deserializeAssetRole(statement.columnInt(offset + 3)), fingerprint };
+
+            asset.setAvailability(deserializeAvailability(statement.columnInt(offset + 4)));
+
+            return asset;
+        }
+
+    } // namespace
+
+    SqliteCatalogRepository::SqliteCatalogRepository(SqliteDatabase database)
+        : SqliteCatalogRepository { std::move(database), false }
+    {
+    }
+
+    SqliteCatalogRepository::SqliteCatalogRepository(const std::filesystem::path& existingCatalog)
+        : SqliteCatalogRepository {
+              SqliteDatabase { existingCatalog, SqliteOpenMode::OpenExisting }, true
+          }
+    {
+    }
+
+    SqliteCatalogRepository::SqliteCatalogRepository(SqliteDatabase database, bool requireExisting)
+        : database_ { std::move(database) }
+    {
+        database_.execute("PRAGMA busy_timeout = 5000;");
+        if (requireExisting) {
+            openExistingCatalogSchema(database_);
+        }
+        else {
+            initializeCatalogSchema(database_);
+        }
+    }
+
+    void SqliteCatalogRepository::addPhotoWithAssets(
+        const Photo& photo, const std::vector<Asset>& assets)
+    {
+        (void)writePhotoWithAssets(photo, assets, false);
+    }
+
+    std::optional<CatalogDuplicate> SqliteCatalogRepository::addImportedPhotoWithAssets(
+        const Photo& photo, const std::vector<Asset>& assets)
+    {
+        return writePhotoWithAssets(photo, assets, true);
+    }
+
+    std::optional<CatalogDuplicate> SqliteCatalogRepository::writePhotoWithAssets(
+        const Photo& photo, const std::vector<Asset>& assets, bool rejectExistingContent)
+    {
+        validatePhotoAssets(photo, assets);
+
+        SqliteTransaction transaction { database_ };
+
+        if (rejectExistingContent) {
+            if (auto duplicate = findDuplicate(database_, assets)) {
+                return duplicate;
+            }
+        }
+
+        {
+            auto statement = database_.prepare("INSERT INTO photos("
+                                               "id,"
+                                               "rating,"
+                                               "favourite,"
+                                               "pick_state"
+                                               ") VALUES("
+                                               "?1, ?2, ?3, ?4"
+                                               ");");
+
+            statement.bindText(1, photo.id().toString());
+
+            statement.bindInt(2, static_cast<int>(photo.rating()));
+
+            statement.bindInt(3, photo.favourite() ? 1 : 0);
+
+            statement.bindInt(4, serializePickState(photo.pickState()));
+
+            static_cast<void>(statement.step());
+        }
+
+        auto statement = database_.prepare("INSERT INTO assets("
+                                           "id,"
+                                           "photo_id,"
+                                           "path,"
+                                           "role,"
+                                           "availability,"
+                                           "size_bytes,"
+                                           "modified_time_utc_ns,"
+                                           "hash_algorithm,"
+                                           "content_hash"
+                                           ") VALUES("
+                                           "?1, ?2, ?3, ?4, ?5, "
+                                           "?6, ?7, ?8, ?9"
+                                           ");");
+
+        for (const Asset& asset : assets) {
+
+            statement.bindText(1, asset.id().toString());
+
+            statement.bindText(2, asset.photoId().toString());
+
+            const std::string path = pathToUtf8(asset.path());
+
+            statement.bindText(3, path);
+
+            statement.bindInt(4, serializeAssetRole(asset.role()));
+
+            statement.bindInt(5, serializeAvailability(asset.availability()));
+
+            statement.bindInt64(6, checkedFileSize(asset.fingerprint().sizeBytes));
+
+            statement.bindInt64(7, asset.fingerprint().modifiedTimeUtcNs);
+
+            statement.bindInt(
+                8, serializeHashAlgorithm(asset.fingerprint().contentHash.algorithm()));
+
+            const auto& digest = asset.fingerprint().contentHash.digest();
+
+            statement.bindBlob(9, digest.data(), digest.size());
+
+            static_cast<void>(statement.step());
+
+            statement.reset();
+        }
+
+        auto journal = database_.prepare(
+            "UPDATE managed_imports SET catalog_committed = 1 WHERE photo_id = ?;");
+        journal.bindText(1, photo.id().toString());
+        (void)journal.step();
+
+        transaction.commit();
+        return std::nullopt;
+    }
+
+    void SqliteCatalogRepository::beginManagedImport(const ManagedImportRecoveryRecord& record)
+    {
+        if (record.files.empty()) {
+            throw std::invalid_argument("A managed import must have at least one file.");
+        }
+        SqliteTransaction transaction { database_ };
+        auto journal = database_.prepare(
+            "INSERT INTO managed_imports(photo_id, staging_file, move_sources) VALUES (?, ?, ?);");
+        const auto id = record.photoId.toString();
+        journal.bindText(1, id);
+        journal.bindText(2, pathToUtf8(record.stagingFile));
+        journal.bindInt(3, record.moveSources ? 1 : 0);
+        (void)journal.step();
+
+        auto files = database_.prepare(
+            "INSERT INTO managed_import_files"
+            "(photo_id, ordinal, source, destination, source_recovery, destination_recovery)"
+            " VALUES (?, ?, ?, ?, ?, ?);");
+        for (std::size_t index = 0; index < record.files.size(); ++index) {
+            const auto& file = record.files[index];
+            files.bindText(1, id);
+            files.bindInt64(2, static_cast<std::int64_t>(index));
+            files.bindText(3, pathToUtf8(file.source));
+            files.bindText(4, pathToUtf8(file.destination));
+            files.bindText(5, pathToUtf8(file.sourceRecovery));
+            files.bindText(6, pathToUtf8(file.destinationRecovery));
+            (void)files.step();
+            files.reset();
+        }
+        transaction.commit();
+    }
+
+    void SqliteCatalogRepository::finishManagedImport(const PhotoId& photoId)
+    {
+        auto statement = database_.prepare(
+            "DELETE FROM managed_imports WHERE photo_id = ? AND catalog_committed = 1;");
+        statement.bindText(1, photoId.toString());
+        (void)statement.step();
+    }
+
+    bool SqliteCatalogRepository::hasPendingManagedImports()
+    {
+        auto statement = database_.prepare("SELECT 1 FROM managed_imports LIMIT 1;");
+        return statement.step();
+    }
+
+    std::vector<ManagedImportRecoveryRecord> SqliteCatalogRepository::pendingManagedImports()
+    {
+        auto statement = database_.prepare(
+            "SELECT i.photo_id, i.staging_file, i.move_sources, i.catalog_committed,"
+            " f.source, f.destination, f.source_recovery, f.destination_recovery"
+            " FROM managed_imports i"
+            " JOIN managed_import_files f ON f.photo_id = i.photo_id"
+            " ORDER BY i.photo_id, f.ordinal;");
+        std::vector<ManagedImportRecoveryRecord> records;
+        while (statement.step()) {
+            auto id = parseCatalogId<PhotoId>(statement.columnText(0), "managed import photo ID");
+            if (records.empty() || records.back().photoId != id) {
+                records.push_back({ id, pathFromUtf8(statement.columnText(1)),
+                    statement.columnInt(2) != 0, statement.columnInt(3) != 0, { } });
+            }
+            records.back().files.push_back(
+                { pathFromUtf8(statement.columnText(4)), pathFromUtf8(statement.columnText(5)),
+                    pathFromUtf8(statement.columnText(6)), pathFromUtf8(statement.columnText(7)) });
+        }
+        return records;
+    }
+
+    void SqliteCatalogRepository::acknowledgeManagedImportRecovery(const PhotoId& photoId)
+    {
+        auto statement = database_.prepare("DELETE FROM managed_imports WHERE photo_id = ?;");
+        statement.bindText(1, photoId.toString());
+        (void)statement.step();
+    }
+
+    std::optional<Photo> SqliteCatalogRepository::findPhoto(const PhotoId& id)
+    {
+        auto statement = database_.prepare("SELECT "
+                                           "id,"
+                                           "rating,"
+                                           "favourite,"
+                                           "pick_state "
+                                           "FROM photos "
+                                           "WHERE id = ?1;");
+
+        statement.bindText(1, id.toString());
+
+        if (!statement.step()) {
+            return std::nullopt;
+        }
+
+        return deserializePhoto(statement);
+    }
+
+    std::optional<ExposureAdjustment> SqliteCatalogRepository::findPhotoExposure(const PhotoId& id)
+    {
+        auto statement
+            = database_.prepare("SELECT COALESCE(e.exposure_tenths, 0) FROM photos p "
+                                "LEFT JOIN photo_edits e ON e.photo_id = p.id WHERE p.id = ?1;");
+        statement.bindText(1, id.toString());
+        if (!statement.step()) {
+            return std::nullopt;
+        }
+        return ExposureAdjustment { statement.columnInt(0) };
+    }
+
+    bool SqliteCatalogRepository::setPhotoExposure(const PhotoId& id, ExposureAdjustment exposure)
+    {
+        auto statement = database_.prepare(
+            "INSERT INTO photo_edits(photo_id, exposure_tenths) "
+            "SELECT id, ?2 FROM photos WHERE id = ?1 "
+            "ON CONFLICT(photo_id) DO UPDATE SET exposure_tenths = excluded.exposure_tenths "
+            "RETURNING photo_id;");
+        statement.bindText(1, id.toString());
+        statement.bindInt(2, exposure.tenths());
+        const auto updated = statement.step();
+        if (updated) {
+            // Finish the write before reporting success.
+            (void)statement.step();
+        }
+        return updated;
+    }
+
+    std::optional<Photo> SqliteCatalogRepository::updatePhotoCulling(
+        const PhotoId& id, const PhotoCullingChange& change)
+    {
+        auto statement = database_.prepare(
+            "UPDATE photos SET rating = COALESCE(?2, rating), "
+            "favourite = COALESCE(?3, favourite), pick_state = COALESCE(?4, pick_state) "
+            "WHERE id = ?1 RETURNING id, rating, favourite, pick_state;");
+        statement.bindText(1, id.toString());
+        if (change.rating) {
+            Photo { id }.setRating(*change.rating);
+            statement.bindInt(2, *change.rating);
+        }
+        if (change.favourite) {
+            statement.bindInt(3, *change.favourite ? 1 : 0);
+        }
+        if (change.pickState) {
+            statement.bindInt(4, serializePickState(*change.pickState));
+        }
+        if (!statement.step()) {
+            return std::nullopt;
+        }
+        auto photo = deserializePhoto(statement);
+        // Complete the statement before reporting a committed edit.
+        (void)statement.step();
+        return photo;
+    }
+
+    std::uint32_t SqliteCatalogRepository::countPhotosThrough(
+        const PhotoId& id, const CatalogPhotoFilter& filter)
+    {
+        auto statement = database_.prepare(
+            std::string { "SELECT COUNT(*) FROM photos WHERE id <= ?1" } + photoFilterSql);
+        statement.bindText(1, id.toString());
+        bindPhotoFilter(statement, filter);
+        if (!statement.step()) {
+            throw std::runtime_error("The catalog did not return a photo count.");
+        }
+        const auto count = statement.columnInt64(0);
+        if (count >= std::numeric_limits<int>::max()) {
+            throw std::length_error("The filtered photo list is too large to select that row.");
+        }
+        return static_cast<std::uint32_t>(count);
+    }
+
+    std::vector<CatalogPhotoSummary> SqliteCatalogRepository::listPhotoSummaries(
+        std::uint32_t limit, const std::optional<PhotoId>& afterId,
+        const CatalogPhotoFilter& filter)
+    {
+        // Limit photos before looking up assets, and keep photos with no primary in the page.
+        auto statement = database_.prepare(std::string { R"sql(
+            WITH page AS (
+                SELECT id, rating, favourite, pick_state FROM photos
+                WHERE id > ?1)sql" }
+            + photoFilterSql +
+            R"sql(
+                ORDER BY id LIMIT ?5
+            )
+            SELECT p.id, p.rating, p.favourite, p.pick_state,
+                   a.id, a.photo_id, a.path, a.role, a.availability, a.size_bytes,
+                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path
+            FROM page p
+            LEFT JOIN assets a ON a.id = (
+                SELECT candidate.id FROM assets candidate
+                WHERE candidate.photo_id = p.id AND candidate.role = ?6
+                ORDER BY candidate.id LIMIT 1
+            )
+            LEFT JOIN assets c ON c.photo_id = p.id AND c.role = ?7
+            ORDER BY p.id, c.id;
+        )sql");
+        statement.bindText(1, afterId ? afterId->toString() : std::string { });
+        bindPhotoFilter(statement, filter);
+        statement.bindInt64(5, limit);
+        statement.bindInt(6, serializeAssetRole(AssetRole::Primary));
+        statement.bindInt(7, serializeAssetRole(AssetRole::Companion));
+
+        std::vector<CatalogPhotoSummary> photos;
+        std::string previousId;
+        while (statement.step()) {
+            auto id = statement.columnText(0);
+            if (photos.empty() || id != previousId) {
+                CatalogPhotoSummary summary { deserializePhoto(statement), std::nullopt, { } };
+                if (!statement.columnIsNull(4)) {
+                    summary.primaryAsset = deserializeAsset(statement, 4);
+                }
+                photos.push_back(std::move(summary));
+                previousId = std::move(id);
+            }
+            if (!statement.columnIsNull(13)) {
+                photos.back().companionPaths.push_back(pathFromUtf8(statement.columnText(13)));
+            }
+        }
+        return photos;
+    }
+
+    std::vector<Asset> SqliteCatalogRepository::findAssetsForPhoto(const PhotoId& photoId)
+    {
+        auto statement = database_.prepare("SELECT "
+                                           "id,"
+                                           "photo_id,"
+                                           "path,"
+                                           "role,"
+                                           "availability,"
+                                           "size_bytes,"
+                                           "modified_time_utc_ns,"
+                                           "hash_algorithm,"
+                                           "content_hash "
+                                           "FROM assets "
+                                           "WHERE photo_id = ?1 "
+                                           "ORDER BY role, id;");
+
+        statement.bindText(1, photoId.toString());
+
+        std::vector<Asset> assets;
+
+        while (statement.step()) {
+            assets.push_back(deserializeAsset(statement));
+        }
+
+        return assets;
+    }
+
+    bool SqliteCatalogRepository::relinkAsset(const Asset& expected, const Asset& replacement)
+    {
+        const auto& fingerprint = expected.fingerprint();
+        auto statement = database_.prepare(
+            "UPDATE assets SET path = ?1, modified_time_utc_ns = ?2, availability = ?3 "
+            "WHERE id = ?4 AND photo_id = ?5 AND path = ?6 AND role = ?7 AND availability = ?8 "
+            "AND size_bytes = ?9 AND modified_time_utc_ns = ?10 AND hash_algorithm = ?11 "
+            "AND content_hash = ?12 RETURNING id;");
+        statement.bindText(1, pathToUtf8(replacement.path()));
+        statement.bindInt64(2, replacement.fingerprint().modifiedTimeUtcNs);
+        statement.bindInt(3, serializeAvailability(replacement.availability()));
+        statement.bindText(4, expected.id().toString());
+        statement.bindText(5, expected.photoId().toString());
+        statement.bindText(6, pathToUtf8(expected.path()));
+        statement.bindInt(7, serializeAssetRole(expected.role()));
+        statement.bindInt(8, serializeAvailability(expected.availability()));
+        statement.bindInt64(9, checkedFileSize(fingerprint.sizeBytes));
+        statement.bindInt64(10, fingerprint.modifiedTimeUtcNs);
+        statement.bindInt(11, serializeHashAlgorithm(fingerprint.contentHash.algorithm()));
+        statement.bindBlob(
+            12, fingerprint.contentHash.digest().data(), fingerprint.contentHash.digest().size());
+        const bool changed = statement.step();
+        if (changed) {
+            // Finish the statement so any commit error is raised before reporting success.
+            (void)statement.step();
+        }
+        return changed;
+    }
+
+    std::vector<Asset> SqliteCatalogRepository::findAssetsByContentHash(const FileHash& hash)
+    {
+        auto statement = database_.prepare("SELECT "
+                                           "id,"
+                                           "photo_id,"
+                                           "path,"
+                                           "role,"
+                                           "availability,"
+                                           "size_bytes,"
+                                           "modified_time_utc_ns,"
+                                           "hash_algorithm,"
+                                           "content_hash "
+                                           "FROM assets "
+                                           "WHERE hash_algorithm = ?1 "
+                                           "AND content_hash = ?2 "
+                                           "ORDER BY id;");
+
+        bindContentHash(statement, hash);
+
+        std::vector<Asset> assets;
+
+        while (statement.step()) {
+            assets.push_back(deserializeAsset(statement));
+        }
+
+        return assets;
+    }
+
+    std::optional<CatalogDuplicate> SqliteCatalogRepository::findDuplicateByContentHash(
+        const FileHash& hash)
+    {
+        auto statement = prepareDuplicateLookup(database_);
+        return lookupDuplicate(statement, hash);
+    }
+
+} // namespace darkroom

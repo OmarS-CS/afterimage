@@ -1,0 +1,282 @@
+#include <gtest/gtest.h>
+
+#include "persistence/catalog_schema.hpp"
+
+#include <cstdint>
+#include <vector>
+
+using namespace darkroom;
+
+TEST(CatalogSchemaTests, NewDatabaseStartsAtVersionZero)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    EXPECT_EQ(catalogSchemaVersion(database), 0);
+}
+
+TEST(CatalogSchemaTests, InitializesCurrentSchema)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+}
+
+TEST(CatalogSchemaTests, InitializationIsIdempotent)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    EXPECT_NO_THROW(initializeCatalogSchema(database));
+
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+}
+
+TEST(CatalogSchemaTests, CreatesPhotoAndAssetTables)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    auto statement = database.prepare("SELECT COUNT(*) "
+                                      "FROM sqlite_schema "
+                                      "WHERE type = 'table' "
+                                      "AND name IN ('photos', 'assets');");
+
+    ASSERT_TRUE(statement.step());
+
+    EXPECT_EQ(statement.columnInt(0), 2);
+}
+
+TEST(CatalogSchemaTests, RejectsInvalidRating)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    EXPECT_THROW(database.execute("INSERT INTO photos("
+                                  "id, rating"
+                                  ") VALUES("
+                                  "'550e8400-e29b-41d4-a716-446655440000',"
+                                  "6"
+                                  ");"),
+        SqliteError);
+}
+
+TEST(CatalogSchemaTests, RejectsInvalidHashSize)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    database.execute("INSERT INTO photos(id) VALUES("
+                     "'550e8400-e29b-41d4-a716-446655440000'"
+                     ");");
+
+    const std::vector<std::uint8_t> invalidHash { 0x01, 0x02, 0x03 };
+
+    auto statement = database.prepare("INSERT INTO assets("
+                                      "id,"
+                                      "photo_id,"
+                                      "path,"
+                                      "role,"
+                                      "availability,"
+                                      "size_bytes,"
+                                      "modified_time_utc_ns,"
+                                      "hash_algorithm,"
+                                      "content_hash"
+                                      ") VALUES("
+                                      "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9"
+                                      ");");
+
+    statement.bindText(1, "11111111-2222-3333-4444-555555555555");
+
+    statement.bindText(2, "550e8400-e29b-41d4-a716-446655440000");
+
+    statement.bindText(3, "photo.raw");
+
+    statement.bindInt(4, 0);
+    statement.bindInt(5, 0);
+    statement.bindInt64(6, 100);
+    statement.bindInt64(7, 123456);
+    statement.bindInt(8, 1);
+
+    statement.bindBlob(9, invalidHash.data(), invalidHash.size());
+
+    EXPECT_THROW(static_cast<void>(statement.step()), SqliteError);
+}
+
+TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndEdits)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    database.execute("INSERT INTO photos(id) VALUES("
+                     "'550e8400-e29b-41d4-a716-446655440000'"
+                     ");");
+
+    std::vector<std::uint8_t> hash(32, 0xAA);
+
+    auto insert = database.prepare("INSERT INTO assets("
+                                   "id,"
+                                   "photo_id,"
+                                   "path,"
+                                   "role,"
+                                   "availability,"
+                                   "size_bytes,"
+                                   "modified_time_utc_ns,"
+                                   "hash_algorithm,"
+                                   "content_hash"
+                                   ") VALUES("
+                                   "?1, ?2, ?3, 0, 0, 100, 123456, 1, ?4"
+                                   ");");
+
+    insert.bindText(1, "11111111-2222-3333-4444-555555555555");
+
+    insert.bindText(2, "550e8400-e29b-41d4-a716-446655440000");
+
+    insert.bindText(3, "photo.raw");
+
+    insert.bindBlob(4, hash.data(), hash.size());
+
+    EXPECT_FALSE(insert.step());
+
+    EXPECT_THROW(
+        database.execute(
+            "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 51);"),
+        SqliteError);
+    database.execute(
+        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 50);");
+    database.execute("DELETE FROM photos WHERE id = "
+                     "'550e8400-e29b-41d4-a716-446655440000';");
+
+    auto count = database.prepare("SELECT COUNT(*) FROM assets;");
+
+    ASSERT_TRUE(count.step());
+
+    EXPECT_EQ(count.columnInt(0), 0);
+    auto edits = database.prepare("SELECT COUNT(*) FROM photo_edits;");
+    ASSERT_TRUE(edits.step());
+    EXPECT_EQ(edits.columnInt(0), 0);
+}
+
+TEST(CatalogSchemaTests, RejectsCatalogFromNewerDarkroomVersion)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    database.execute("PRAGMA user_version = 999;");
+
+    EXPECT_THROW(initializeCatalogSchema(database), std::runtime_error);
+}
+
+TEST(CatalogSchemaTests, DoesNotClaimUnrelatedDatabase)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    database.execute("CREATE TABLE sqliteExample("
+                     "id INTEGER"
+                     ");");
+
+    EXPECT_THROW(initializeCatalogSchema(database), std::runtime_error);
+}
+
+TEST(CatalogSchemaTests, InvalidLegacySchemaIsLeftUnchanged)
+{
+    auto database = SqliteDatabase::inMemory();
+    database.execute(
+        "CREATE TABLE assets (hash_algorithm INTEGER NOT NULL, content_hash BLOB NOT NULL);"
+        "INSERT INTO assets VALUES (1, X'0102');"
+        "CREATE TABLE managed_imports (unexpected_column INTEGER);"
+        "PRAGMA user_version = 1;");
+
+    EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
+    EXPECT_EQ(catalogSchemaVersion(database), 1);
+    auto id = database.prepare("PRAGMA application_id;");
+    ASSERT_TRUE(id.step());
+    EXPECT_EQ(id.columnInt(0), 0);
+    auto index
+        = database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'assets_content_hash_index';");
+    EXPECT_FALSE(index.step());
+    auto existing = database.prepare("SELECT hex(content_hash) FROM assets;");
+    ASSERT_TRUE(existing.step());
+    EXPECT_EQ(existing.columnText(0), "0102");
+}
+
+TEST(CatalogSchemaTests, CreatesContentHashIndex)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+
+    auto statement = database.prepare("SELECT COUNT(*) "
+                                      "FROM sqlite_schema "
+                                      "WHERE type = 'index' "
+                                      "AND name = "
+                                      "'assets_content_hash_index';");
+
+    ASSERT_TRUE(statement.step());
+
+    EXPECT_EQ(statement.columnInt(0), 1);
+}
+
+TEST(CatalogSchemaTests, MigratesVersionOneThroughCurrentSchema)
+{
+    SqliteDatabase database = SqliteDatabase::inMemory();
+
+    initializeCatalogSchema(database);
+    database.execute(
+        "DROP TABLE photo_edits; DROP TABLE managed_import_files; DROP TABLE managed_imports;"
+        "DROP INDEX assets_content_hash_index;"
+        "PRAGMA application_id = 0; PRAGMA user_version = 1;"
+        "INSERT INTO photos(id, rating) VALUES ('550e8400-e29b-41d4-a716-446655440000', 4);");
+
+    openExistingCatalogSchema(database);
+
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+
+    auto statement = database.prepare("SELECT COUNT(*) "
+                                      "FROM sqlite_schema "
+                                      "WHERE type = 'index' "
+                                      "AND name = "
+                                      "'assets_content_hash_index';");
+
+    ASSERT_TRUE(statement.step());
+
+    EXPECT_EQ(statement.columnInt(0), 1);
+    auto existing = database.prepare("SELECT rating FROM photos;");
+    ASSERT_TRUE(existing.step());
+    EXPECT_EQ(existing.columnInt(0), 4);
+}
+
+TEST(CatalogSchemaTests, ChecksTheIdentifierEvenWhenTablesMatch)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    auto header = database.prepare("PRAGMA application_id;");
+    ASSERT_TRUE(header.step());
+    EXPECT_EQ(header.columnInt(0), CATALOG_APPLICATION_ID);
+    EXPECT_FALSE(header.step());
+
+    database.execute("PRAGMA application_id = 17;");
+    EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
+    database.execute("PRAGMA application_id = 0;");
+    EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
+    database.execute("DROP TABLE photo_edits; PRAGMA user_version = 4;");
+    EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
+    EXPECT_EQ(catalogSchemaVersion(database), 4);
+}
+
+TEST(CatalogSchemaTests, RejectsSameColumnNamesWithoutCatalogConstraints)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    database.execute(
+        "CREATE TABLE replacement AS SELECT * FROM assets;"
+        "DROP TABLE assets; ALTER TABLE replacement RENAME TO assets;"
+        "CREATE INDEX assets_photo_id_index ON assets(photo_id);"
+        "CREATE INDEX assets_content_hash_index ON assets(hash_algorithm, content_hash);");
+    EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
+}
