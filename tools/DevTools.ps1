@@ -70,7 +70,7 @@ function Show-SetupStatus([switch]$VerifyQt) {
 }
 
 function Select-Configurations([string]$Mode, [string[]]$Names) {
-    $choices = @(Get-Configurations)
+    $choices = @(Get-Configurations -Recovery:($Mode -in @('Clear','Cache')))
     if ($Mode -eq 'Package') { $choices = @($choices | Where-Object Mode -eq Release) }
     if ($Mode -eq 'Restore') { $choices = @($choices | Where-Object Platform -eq Windows) }
     foreach ($name in (Select-Options @($choices.Name) $Names)) {
@@ -140,10 +140,25 @@ function Invoke-BuildAction([string]$Mode, [string[]]$Names) {
     $configs = @(Select-Configurations $Mode $Names)
     if (-not $configs.Count) { return }
     if ($Mode -eq 'Package') { Package-Configurations $configs; return }
-    if ($Mode -in @('Clear','Cache','Configure') -and
-        -not (Confirm-Task "$Mode the selected configurations with recovery copies?")) { return }
+    $confirmation = switch ($Mode) {
+        'Clear' {
+            Write-Host 'This includes previous build directories and local copies of Linux binaries.'
+            'Move the selected build trees to recovery?'
+        }
+        'Cache' {
+            Write-Host 'This includes matching previous Windows build directories. App and test executables at the build root stay available.'
+            'Move CMakeCache.txt, CMakeFiles, and build readiness markers to recovery?'
+        }
+        'Configure' { 'Reconfigure the selected builds and keep recovery copies of previous build trees?' }
+    }
+    if ($confirmation -and -not (Confirm-Task $confirmation)) { return }
     foreach ($config in $configs) {
         Write-Host ''
+        if ($Mode -in @('Clear','Cache')) {
+            Write-Host $config.Name
+            Invoke-BuildRecovery $config $Mode
+            continue
+        }
         Write-Host "$Mode $($config.Name)"
         if ($config.Platform -eq 'Linux') {
             Invoke-LinuxAction $config $Mode.ToLowerInvariant()
@@ -154,12 +169,6 @@ function Invoke-BuildAction([string]$Mode, [string[]]$Names) {
             'Build' { Build-Windows $config }
             'BuildTest' { Build-Windows $config; Test-Windows $config }
             'Test' { Test-Windows $config }
-            'Clear' { [void](Move-ToRecovery (Get-BuildPath $config) ($config.Name + '-tree')) }
-            'Cache' {
-                $build = Get-BuildPath $config
-                [void](Move-ToRecovery (Join-Path $build 'CMakeCache.txt') ($config.Name + '-cache'))
-                [void](Move-ToRecovery (Join-Path $build '.darkroom-ready') ($config.Name + '-ready'))
-            }
             'Restore' { Restore-WindowsBuild $config }
             default { throw "Unknown build action: $Mode" }
         }

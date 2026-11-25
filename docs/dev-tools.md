@@ -11,9 +11,9 @@ Press a menu letter once to open that action. The console clears as you enter or
 ## Workflow
 
 1. Check Git status or fetch. A source-only download needs a local Git repository before it can use Git actions or sync changes to Linux. Pull requires a clean working tree and an upstream branch. The tool records a pre-pull recovery ref and allows only a fast-forward. It loads the running scripts into memory so the pull can replace them. Reopen the menu after pulling. Push targets only the current branch's configured upstream and asks for confirmation.
-2. Configure or build. Choose a single configuration, a comma-separated list, or `all`. Build and test stops at the first failure and identifies the configuration.
+2. Configure or build. Choose a single configuration, a comma-separated list, or `all`. DevTools keeps each Windows configuration in `out/build/<configuration>`, such as `out/build/Windows-x64-Debug`. The executable, CMake files, and tests are in that directory. Run **Build** to generate a fresh tree at the new path if you previously built under `out/dev-tools/build`. Build and test stops at the first failure and identifies the configuration.
 3. Create Release ZIPs. Confirm that each selected shared SDK corresponds to the official QtBase source archive. The tool downloads that archive when needed. Windows packages also require the v142 Release redistributable files in the selected toolchain. The tool runs the selected tests before publishing the app ZIPs to `out/packages`. The ZIPs contain the app, runtime libraries, and corresponding Qt and LibRaw source and notices. Extract and run `darkroom.exe` on Windows or `./darkroom` on Linux.
-4. Clear a build or cache when needed. The tool moves an existing build tree or cache into recovery. It keeps the previous runnable binaries before an incremental build. A failed reconfiguration restores the previous tree when possible.
+4. Clear a build tree or CMake cache from the Recovery menu. The action reports each path it moved or found missing. A failed reconfiguration restores the previous tree when possible.
 
 ## Optional SSH targets
 
@@ -41,6 +41,10 @@ The tool keeps existing SDKs and changes the saved prefix after verifying the ne
 
 ## Recovery
 
-Local generated files are in `out/dev-tools`. Look in `out/dev-tools/recovery` for saved settings, caches, trees, and binaries. **Restore a Windows build** moves a full build directory saved by clearing or reconfiguring a Windows target back into `out/dev-tools/build` for that target. It first saves any current build directory in recovery. Use it to recover compiled files and their CMake configuration. To restore a Linux tree, put the reported recovery copy back at its original build path while no developer-tools task is running. Keep settings backups, keys, and build products outside source commits.
+**Clear build trees** moves the selected DevTools build directories into recovery. On Windows it also handles previous DevTools trees under `out/dev-tools/build` and earlier `out/build/x64-*` and `out/build/x86-*` Debug and Release paths. For Linux it handles the workspace on the VM and local binary copies in `out/dev-tools/vm-binaries` and the previous `out/build/Linux-GCC-*` paths. You can select existing Linux copies for local cleanup while Linux SSH is disabled.
+
+**Clear CMake caches** moves `CMakeCache.txt`, `CMakeFiles`, and the build readiness marker when present. App and test executables at the build root stay in place. Run **Build** to configure again before testing or packaging. Linux CMake state is cleared on the VM.
+
+Local recovery copies are stored in `out/dev-tools/recovery`. **Restore a Windows build** returns a DevTools tree to its original path and saves any existing tree there in recovery first. This also works for copies from the previous DevTools path. To restore a cache, an earlier build made outside DevTools, or a Linux tree, move the reported recovery copy back to its original location while no build or developer-tools task is running. For a cache, move the entries inside the recovery folder back into the build directory. Keep settings backups, keys, and build products outside source commits.
 
 For automation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/DevTools.ps1 -Action Check` from the repository root after setup. It exits with code 2 for incomplete Windows settings or an enabled SSH target that fails verification. `-Action Build`, `Test`, and `BuildTest` accept `-Configuration Windows-x64-Release` or `all`.

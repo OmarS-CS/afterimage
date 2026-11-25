@@ -12,7 +12,7 @@ job=$6
 [[ $workspace =~ ^[0-9a-f]{32}$ && $job =~ ^[0-9a-f]{32}$ ]]
 [[ $mode == Debug || $mode == Release ]]
 [[ $jobs =~ ^[1-9][0-9]?$ ]] && (( jobs <= 64 ))
-[[ $qt == /* || $qt == "~/"* ]]
+[[ $qt == /* || $qt == "~/"* ]] || [[ -z $qt && ( $action == clear || $action == cache ) ]]
 if [[ $qt == "~/"* ]]; then qt="$HOME/${qt:2}"; fi
 
 root="$HOME/.cache/darkroom-dev/$workspace"
@@ -69,6 +69,12 @@ if [[ $action == qt-check ]]; then
     exit
 fi
 
+build="$root/build/Linux-x64-$mode"
+if [[ ( $action == clear || $action == cache ) && ! -e $root && ! -L $root ]]; then
+    printf 'No Linux build tree found at %s\n' "$build"
+    exit
+fi
+
 for path in "$HOME/.cache" "$HOME/.cache/darkroom-dev" "$root"; do
     [[ ! -L $path ]]
     mkdir -p -- "$path"
@@ -89,7 +95,6 @@ for path in "$root/incoming" "$root/recovery" "$root/build" "$root/jobs"; do
 done
 [[ $action != prepare ]] || exit 0
 
-build="$root/build/Linux-x64-$mode"
 source="$root/source"
 temporary="$root/jobs/job-$job"
 archive="$root/incoming/$job.tar"
@@ -103,8 +108,11 @@ recovery_name() {
 }
 
 verify_build() {
-    test -f "$build/.darkroom-build"
-    [[ ! -L $build/.darkroom-build && $(cat -- "$build/.darkroom-build") == "$workspace" ]]
+    if [[ ! -f $build/.darkroom-build || -L $build/.darkroom-build ||
+        $(cat -- "$build/.darkroom-build") != "$workspace" ]]; then
+        printf 'The workspace does not own the Linux build tree at %s\n' "$build" >&2
+        return 1
+    fi
 }
 
 build_qt() {
@@ -139,9 +147,51 @@ move_build() {
         local backup
         backup=$(recovery_name "$1") || return
         mv -T -- "$build" "$backup" || return
-        printf 'Recovery copy: %s\n' "$backup" >&2
+        printf 'Moved Linux build tree from %s\nRecovery copy: %s\n' "$build" "$backup" >&2
         printf '%s' "$backup"
     fi
+}
+
+clear_cache() {
+    if [[ ! -e $build ]]; then
+        printf 'No Linux build tree found at %s\n' "$build"
+        return
+    fi
+    verify_build
+
+    local name path backup index
+    local -a entries=() moved=()
+    for name in CMakeCache.txt CMakeFiles .darkroom-ready; do
+        path="$build/$name"
+        if [[ -L $path || ( -e $path && $name == CMakeFiles && ! -d $path ) ||
+            ( -e $path && $name != CMakeFiles && ! -f $path ) ]]; then
+            printf 'Unexpected CMake state at %s\n' "$path" >&2
+            return 1
+        fi
+        if [[ -e $path ]]; then entries+=("$name"); fi
+    done
+    if (( ${#entries[@]} == 0 )); then
+        printf 'No CMake cache or generated CMake state found at %s\n' "$build"
+        return
+    fi
+
+    backup=$(recovery_name cache)
+    mkdir -- "$backup"
+    for name in "${entries[@]}"; do
+        if ! mv -T -- "$build/$name" "$backup/$name"; then
+            for ((index = ${#moved[@]} - 1; index >= 0; index--)); do
+                path="$build/${moved[index]}"
+                if [[ -e $path || -L $path ]] || ! mv -T -- "$backup/${moved[index]}" "$path"; then
+                    printf 'Could not restore CMake state. Check %s and %s\n' "$build" "$backup" >&2
+                    return 1
+                fi
+            done
+            rmdir -- "$backup"
+            return 1
+        fi
+        moved+=("$name")
+    done
+    printf 'Moved %s from %s\nRecovery copy: %s\n' "${entries[*]}" "$build" "$backup"
 }
 
 sync_sources() {
@@ -300,19 +350,14 @@ case "$action" in
         export_binaries
         ;;
     test) run_tests ;;
-    clear) move_build tree >/dev/null ;;
-    cache)
+    clear)
         if [[ -e $build ]]; then
-            verify_build
-            if [[ -f $build/CMakeCache.txt ]]; then
-                backup=$(recovery_name cache)
-                mkdir -- "$backup"
-                mv -- "$build/CMakeCache.txt" "$backup/"
-                if [[ -f $build/.darkroom-ready ]]; then mv -- "$build/.darkroom-ready" "$backup/"; fi
-                printf 'Recovery copy: %s\n' "$backup"
-            fi
+            move_build tree >/dev/null
+        else
+            printf 'No Linux build tree found at %s\n' "$build"
         fi
         ;;
+    cache) clear_cache ;;
     package)
         require_tools
         mkdir -- "$temporary"

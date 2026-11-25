@@ -140,16 +140,20 @@ function New-Directory([string]$Path) {
     [void][IO.Directory]::CreateDirectory($Path)
 }
 
+function Move-RecoveryPath([string]$Source, [string]$Destination) {
+    if (Test-Path -LiteralPath $Source -PathType Container) {
+        [IO.Directory]::Move($Source, $Destination)
+    } else {
+        [IO.File]::Move($Source, $Destination)
+    }
+}
+
 function Move-ToRecovery([string]$Path, [string]$Label) {
     Assert-PlainPath $Path
     if (-not (Test-Path -LiteralPath $Path)) { return }
     $backup = Join-Path $stateRoot ('recovery/' + $Label + '-' + [guid]::NewGuid().ToString('N'))
     New-Directory (Split-Path -Parent $backup)
-    if (Test-Path -LiteralPath $Path -PathType Container) {
-        [IO.Directory]::Move($Path, $backup)
-    } else {
-        [IO.File]::Move($Path, $backup)
-    }
+    Move-RecoveryPath $Path $backup
     Write-Host "Recovery copy: $backup"
     return $backup
 }

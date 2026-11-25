@@ -65,7 +65,8 @@ function Use-Scp([string]$Target, [string]$Key, [string[]]$Paths, [switch]$Recur
 }
 
 function Use-Linux([string]$Action, [string]$Mode, [string]$Job, [string]$Qt = $settings.LinuxQt) {
-    if ($qt -notmatch '^(?:/|~/)[^''"\r\n]+$') { throw 'Use an absolute Linux Qt prefix or a path starting with ~/.' }
+    if ($Action -in @('clear','cache')) { $Qt = '' }
+    elseif ($qt -notmatch '^(?:/|~/)[^''"\r\n]+$') { throw 'Use an absolute Linux Qt prefix or a path starting with ~/.' }
     $destination = ConvertTo-SshTarget $settings.LinuxHost
     $options = Get-SshArguments $settings.LinuxKey
     $ssh = Require-File (Find-Program 'ssh.exe') 'Windows OpenSSH client'

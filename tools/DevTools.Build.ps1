@@ -1,18 +1,24 @@
-function Get-Configurations {
+function Get-Configurations([switch]$Recovery) {
     foreach ($arch in 'x64','x86') {
         foreach ($mode in 'Debug','Release') {
             [pscustomobject]@{ Name = "Windows-$arch-$mode"; Platform = 'Windows'; Architecture = $arch; Mode = $mode }
         }
     }
-    if (Test-VMConfigured 'Linux') {
-        foreach ($mode in 'Debug','Release') {
-            [pscustomobject]@{ Name = "Linux-x64-$mode"; Platform = 'Linux'; Architecture = 'x64'; Mode = $mode }
+    $linuxAvailable = Test-VMConfigured 'Linux'
+    foreach ($mode in 'Debug','Release') {
+        $name = "Linux-x64-$mode"
+        if ($linuxAvailable -or ($Recovery -and (
+            (Test-VMSshConfigured 'Linux') -or
+            (Test-Path -LiteralPath (Join-Path $stateRoot "vm-binaries/$name")) -or
+            (Test-Path -LiteralPath (Join-Path $repoRoot "out/build/Linux-GCC-$mode"))))) {
+            [pscustomobject]@{ Name = $name; Platform = 'Linux'; Architecture = 'x64'; Mode = $mode }
         }
     }
 }
 
-function Get-BuildPath($Config) {
-    $path = Join-Path $stateRoot "build/$($Config.Name)"
+function Get-BuildPath($Config, [switch]$PreviousLocation) {
+    $root = if ($PreviousLocation) { $stateRoot } else { Join-Path $repoRoot 'out' }
+    $path = Join-Path $root "build/$($Config.Name)"
     Assert-PlainPath $path
     if (Test-Path -LiteralPath $path) {
         $marker = Join-Path $path '.darkroom-build'
@@ -23,6 +29,106 @@ function Get-BuildPath($Config) {
         }
     }
     return $path
+}
+
+function Get-PreviousBuildPath($Config) {
+    $folder = if ($Config.Platform -eq 'Windows') { "$($Config.Architecture)-$($Config.Mode)" } else { "Linux-GCC-$($Config.Mode)" }
+    $path = Join-Path $repoRoot "out/build/$folder"
+    Assert-PlainPath $path
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Expected a build directory at $path" }
+
+    # The old Windows builds have no DevTools marker. Check their cache when present.
+    $cache = Join-Path $path 'CMakeCache.txt'
+    if ($Config.Platform -eq 'Windows' -and (Test-Path -LiteralPath $cache)) {
+        Assert-PlainPath $cache
+        $entries = Get-Content -LiteralPath $cache
+        if ($entries -notcontains 'CMAKE_PROJECT_NAME:STATIC=Darkroom' -or
+            $entries -notcontains "CMAKE_BUILD_TYPE:STRING=$($Config.Mode)" -or
+            $entries -notcontains ('CMAKE_HOME_DIRECTORY:INTERNAL=' + $repoRoot.Replace('\','/')) -or
+            $entries -notcontains ('CMAKE_CACHEFILE_DIR:INTERNAL=' + $path.Replace('\','/'))) {
+            throw "The CMake cache does not identify this checkout and configuration. Kept the directory at $path"
+        }
+    }
+    return $path
+}
+
+function Clear-BuildTree([string]$Path, [string]$Label) {
+    if (-not (Move-ToRecovery $Path $Label)) {
+        Write-Host "No build output found at $Path"
+        return
+    }
+    Write-Host "Moved build output from $Path"
+}
+
+function Clear-CMakeState([string]$Path, [string]$Label) {
+    $entries = @(foreach ($name in 'CMakeCache.txt','CMakeFiles','.darkroom-ready') {
+        $entry = Join-Path $Path $name
+        Assert-PlainPath $entry
+        if (Test-Path -LiteralPath $entry) {
+            if ((Test-Path -LiteralPath $entry -PathType Container) -ne ($name -eq 'CMakeFiles')) {
+                throw "Unexpected CMake state at $entry"
+            }
+            $name
+        }
+    })
+    if (-not $entries.Count) {
+        Write-Host "No CMake cache or generated CMake state found at $Path"
+        return
+    }
+
+    $backup = Join-Path $stateRoot ("recovery/$Label-" + [guid]::NewGuid().ToString('N'))
+    New-Directory $backup
+    $moved = [System.Collections.Generic.Stack[string]]::new()
+    try {
+        foreach ($name in $entries) {
+            Move-RecoveryPath (Join-Path $Path $name) (Join-Path $backup $name)
+            $moved.Push($name)
+        }
+    } catch {
+        try {
+            foreach ($name in $moved) {
+                Move-RecoveryPath (Join-Path $backup $name) (Join-Path $Path $name)
+            }
+        } catch {
+            throw "Could not restore CMake state after an incomplete move. Check $Path and $backup. $($_.Exception.Message)"
+        }
+        [IO.Directory]::Delete($backup)
+        throw
+    }
+    Write-Host ("Moved " + ($entries -join ', ') + " from $Path")
+    Write-Host "Recovery copy: $backup"
+}
+
+function Invoke-BuildRecovery($Config, [string]$Mode) {
+    if ($Config.Platform -eq 'Windows') {
+        $previous = Get-PreviousBuildPath $Config
+        $build = Get-BuildPath $Config
+        $previousDevTools = Get-BuildPath $Config -PreviousLocation
+        if ($Mode -eq 'Clear') {
+            Clear-BuildTree $build "$($Config.Name)-build-tree"
+            if (Test-Path -LiteralPath $previousDevTools) { Clear-BuildTree $previousDevTools "$($Config.Name)-tree" }
+            if ($previous) { Clear-BuildTree $previous "$($Config.Name)-previous-tree" }
+        } else {
+            Clear-CMakeState $build "$($Config.Name)-build-cache"
+            if (Test-Path -LiteralPath $previousDevTools) { Clear-CMakeState $previousDevTools "$($Config.Name)-cache" }
+            if ($previous) { Clear-CMakeState $previous "$($Config.Name)-previous-cache" }
+        }
+        return
+    }
+
+    $previous = if ($Mode -eq 'Clear') { Get-PreviousBuildPath $Config }
+    if (Test-VMSshConfigured 'Linux') {
+        Invoke-LinuxAction $Config $Mode.ToLowerInvariant()
+    } else {
+        Write-Host 'Linux SSH is unavailable in Configuration. Skipped the VM build directory.'
+    }
+    if ($Mode -eq 'Clear') {
+        Clear-BuildTree (Join-Path $stateRoot "vm-binaries/$($Config.Name)") "$($Config.Name)-vm-binaries"
+        if ($previous) { Clear-BuildTree $previous "$($Config.Name)-previous-tree" }
+    } else {
+        Write-Host 'Local Linux binary copies are kept. The Linux CMake build tree is on the VM.'
+    }
 }
 
 function Get-QtPrefix($Config) {
@@ -71,14 +177,21 @@ function Invoke-WithCompiler($Config, [scriptblock]$Work) {
     $saved = [Environment]::GetEnvironmentVariables('Process')
     try {
         foreach ($name in $variables.Keys) {
-            [Environment]::SetEnvironmentVariable($name,$variables[$name],'Process')
+            # Windows PowerShell's environment API removes empty values when assigned.
+            if ($variables[$name] -cne $saved[$name]) {
+                [Environment]::SetEnvironmentVariable($name,$variables[$name],'Process')
+            }
         }
         & $Work
     } finally {
         foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
             if (-not $saved.Contains($name)) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
         }
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name],'Process') }
+        foreach ($name in $saved.Keys) {
+            if ([Environment]::GetEnvironmentVariable($name,'Process') -cne $saved[$name]) {
+                [Environment]::SetEnvironmentVariable($name,$saved[$name],'Process')
+            }
+        }
     }
 }
 
@@ -108,6 +221,7 @@ function Assert-WindowsCache($Config, [string]$Build, [string]$Qt) {
     $paths = @{
         'Qt5_DIR:PATH' = Join-Path $Qt 'lib/cmake/Qt5'
         'CMAKE_HOME_DIRECTORY:INTERNAL' = $repoRoot
+        'CMAKE_CACHEFILE_DIR:INTERNAL' = $Build
         'CMAKE_MAKE_PROGRAM:FILEPATH' = $settings.Ninja
     }
     foreach ($key in $paths.Keys) {
@@ -170,7 +284,7 @@ function Configure-Windows($Config) {
     Require-File $settings.Ninja 'Ninja' | Out-Null
     $build = Get-BuildPath $Config
     Invoke-WithCompiler $Config {
-        $backup = Move-ToRecovery $build ($Config.Name + '-tree')
+        $backup = Move-ToRecovery $build ($Config.Name + '-build-tree')
         try {
             Initialize-WindowsBuild $Config $build $qt
         } catch {
@@ -218,11 +332,14 @@ function Test-Windows($Config) {
 }
 
 function Restore-WindowsBuild($Config) {
-    $build = Get-BuildPath $Config
     $directory = Join-Path $stateRoot 'recovery'
     if (-not (Test-Path -LiteralPath $directory)) { Write-Host 'There are no recovery copies.'; return }
     Assert-PlainPath $directory
-    $trees = @(Get-ChildItem -LiteralPath $directory -Directory -Filter "$($Config.Name)-tree-*" |
+    # A CMake tree can only be restored to its original build path.
+    $previousPattern = "$($Config.Name)-tree-*"
+    $currentPattern = "$($Config.Name)-build-tree-*"
+    $trees = @(Get-ChildItem -LiteralPath $directory -Directory -Filter "$($Config.Name)-*" |
+        Where-Object { $_.Name -like $currentPattern -or $_.Name -like $previousPattern } |
         Sort-Object LastWriteTime -Descending)
     if ($trees.Count -eq 0) { Write-Host 'There are no recovery copies for this configuration.'; return }
     Clear-MenuScreen
@@ -234,20 +351,27 @@ function Restore-WindowsBuild($Config) {
         Write-Host 'Enter the recovery copy number, or E to cancel.'
         $choice = Read-MenuOption ($numbers + 'E') -NumberInput
         if ($choice -eq 'E') { return }
-        $source = $trees[[int]$choice - 1].FullName
+        $selected = $trees[[int]$choice - 1]
+        $source = $selected.FullName
         Assert-PlainPath $source
-        if ((Get-Content -LiteralPath (Join-Path $source '.darkroom-build') -Raw).Trim() -ne $settings.WorkspaceId) {
+        $marker = Join-Path $source '.darkroom-build'
+        Assert-PlainPath $marker
+        if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $settings.WorkspaceId) {
             throw 'The recovery copy belongs to a different workspace.'
         }
-        if (-not (Confirm-Task "Restore $($Config.Name) and keep the current tree in recovery?")) { return }
+        $previousLocation = $selected.Name -like $previousPattern
+        $build = Get-BuildPath $Config -PreviousLocation:$previousLocation
+        if (-not (Confirm-Task "Restore to $build and keep any existing tree in recovery?")) { return }
     } finally {
         Clear-MenuScreen
     }
     New-Directory (Split-Path -Parent $build)
-    $previous = Move-ToRecovery $build ($Config.Name + '-tree')
+    $label = if ($previousLocation) { "$($Config.Name)-tree" } else { "$($Config.Name)-build-tree" }
+    $previous = Move-ToRecovery $build $label
     try { [IO.Directory]::Move($source,$build) }
     catch {
         if ($previous) { [IO.Directory]::Move($previous,$build) }
         throw
     }
+    Write-Host "Restored Windows build to $build"
 }
