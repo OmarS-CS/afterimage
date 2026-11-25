@@ -136,10 +136,42 @@ function Select-Options([string[]]$Choices, [string[]]$Names) {
     }
 }
 
+function Invoke-BuildOrTestConfigurations([string]$Mode, [object[]]$Configs) {
+    $results = [ordered]@{}
+    foreach ($config in $Configs) { $results[$config.Name] = 'NOT RUN' }
+    $label = if ($Mode -eq 'BuildTest') { 'Build and test' } else { $Mode }
+    $summary = if ($Mode -eq 'Build') { 'Build summary' } else { 'Test summary' }
+    try {
+        foreach ($config in $Configs) {
+            Write-Host ''
+            Write-Host "$label $($config.Name)"
+            $results[$config.Name] = 'FAILED'
+            if ($config.Platform -eq 'Linux') {
+                Invoke-LinuxAction $config $Mode.ToLowerInvariant()
+            } else {
+                if ($Mode -ne 'Test') { Build-Windows $config }
+                if ($Mode -ne 'Build') { Test-Windows $config }
+            }
+            $results[$config.Name] = 'PASSED'
+        }
+    } finally {
+        Write-Host ''
+        Write-Host "--- $summary ---"
+        foreach ($name in $results.Keys) {
+            Write-Host ('  {0,-22} {1}' -f $name,$results[$name])
+        }
+        $passed = @($results.Values | Where-Object { $_ -eq 'PASSED' }).Count
+        $failed = @($results.Values | Where-Object { $_ -eq 'FAILED' }).Count
+        Write-Host ''
+        Write-Host ("  Passed {0}   Failed {1}   Not run {2}" -f $passed,$failed,($results.Count - $passed - $failed))
+    }
+}
+
 function Invoke-BuildAction([string]$Mode, [string[]]$Names) {
     $configs = @(Select-Configurations $Mode $Names)
     if (-not $configs.Count) { return }
     if ($Mode -eq 'Package') { Package-Configurations $configs; return }
+    if ($Mode -in @('Build','BuildTest','Test')) { Invoke-BuildOrTestConfigurations $Mode $configs; return }
     $confirmation = switch ($Mode) {
         'Clear' {
             Write-Host 'This includes previous build directories and local copies of Linux binaries.'
@@ -166,9 +198,6 @@ function Invoke-BuildAction([string]$Mode, [string[]]$Names) {
         }
         switch ($Mode) {
             'Configure' { Configure-Windows $config }
-            'Build' { Build-Windows $config }
-            'BuildTest' { Build-Windows $config; Test-Windows $config }
-            'Test' { Test-Windows $config }
             'Restore' { Restore-WindowsBuild $config }
             default { throw "Unknown build action: $Mode" }
         }

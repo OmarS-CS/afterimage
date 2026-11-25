@@ -429,6 +429,7 @@ function Close-LinuxJob($Config, [string]$Id) {
 }
 
 function Copy-LinuxBinaries($Config, [string]$Job, [string]$Id) {
+    $destination = Get-BuildPath $Config
     $archive = Join-Path $Job 'binaries.tar'
     Use-Scp $settings.LinuxHost $settings.LinuxKey @((Get-LinuxRemotePath "jobs/job-$Id/binaries.tar"),$archive)
     $tar = Require-File (Find-Program 'tar.exe') 'Windows tar'
@@ -447,10 +448,9 @@ function Copy-LinuxBinaries($Config, [string]$Job, [string]$Id) {
         $hash = Get-Sha256 $path
         if ($checksums -notcontains "$hash  $file") { throw "Linux binary did not pass verification: $file" }
     }
-    $builds = Join-Path $stateRoot 'vm-binaries'
-    New-Directory $builds
-    $destination = Join-Path $builds $Config.Name
-    $backup = Move-ToRecovery $destination ($Config.Name + '-vm-binaries')
+    [IO.File]::WriteAllText((Join-Path $stage '.darkroom-build'),$settings.WorkspaceId)
+    New-Directory (Split-Path -Parent $destination)
+    $backup = Move-ToRecovery $destination ($Config.Name + '-build-binaries')
     try { [IO.Directory]::Move($stage,$destination) }
     catch {
         if ($backup) { [IO.Directory]::Move($backup,$destination) }

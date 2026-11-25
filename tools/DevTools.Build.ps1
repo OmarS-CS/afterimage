@@ -9,16 +9,20 @@ function Get-Configurations([switch]$Recovery) {
         $name = "Linux-x64-$mode"
         if ($linuxAvailable -or ($Recovery -and (
             (Test-VMSshConfigured 'Linux') -or
+            (Test-Path -LiteralPath (Get-BuildOutputPath $name)) -or
             (Test-Path -LiteralPath (Join-Path $stateRoot "vm-binaries/$name")) -or
-            (Test-Path -LiteralPath (Join-Path $repoRoot "out/build/Linux-GCC-$mode"))))) {
+            (Test-Path -LiteralPath (Get-BuildOutputPath "Linux-GCC-$mode"))))) {
             [pscustomobject]@{ Name = $name; Platform = 'Linux'; Architecture = 'x64'; Mode = $mode }
         }
     }
 }
 
+function Get-BuildOutputPath([string]$Name) {
+    return Join-Path $repoRoot "out/build/$Name"
+}
+
 function Get-BuildPath($Config, [switch]$PreviousLocation) {
-    $root = if ($PreviousLocation) { $stateRoot } else { Join-Path $repoRoot 'out' }
-    $path = Join-Path $root "build/$($Config.Name)"
+    $path = if ($PreviousLocation) { Join-Path $stateRoot "build/$($Config.Name)" } else { Get-BuildOutputPath $Config.Name }
     Assert-PlainPath $path
     if (Test-Path -LiteralPath $path) {
         $marker = Join-Path $path '.darkroom-build'
@@ -33,7 +37,7 @@ function Get-BuildPath($Config, [switch]$PreviousLocation) {
 
 function Get-PreviousBuildPath($Config) {
     $folder = if ($Config.Platform -eq 'Windows') { "$($Config.Architecture)-$($Config.Mode)" } else { "Linux-GCC-$($Config.Mode)" }
-    $path = Join-Path $repoRoot "out/build/$folder"
+    $path = Get-BuildOutputPath $folder
     Assert-PlainPath $path
     if (-not (Test-Path -LiteralPath $path)) { return }
     if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Expected a build directory at $path" }
@@ -117,14 +121,19 @@ function Invoke-BuildRecovery($Config, [string]$Mode) {
         return
     }
 
-    $previous = if ($Mode -eq 'Clear') { Get-PreviousBuildPath $Config }
+    if ($Mode -eq 'Clear') {
+        $build = Get-BuildPath $Config
+        $previous = Get-PreviousBuildPath $Config
+    }
     if (Test-VMSshConfigured 'Linux') {
         Invoke-LinuxAction $Config $Mode.ToLowerInvariant()
     } else {
         Write-Host 'Linux SSH is unavailable in Configuration. Skipped the VM build directory.'
     }
     if ($Mode -eq 'Clear') {
-        Clear-BuildTree (Join-Path $stateRoot "vm-binaries/$($Config.Name)") "$($Config.Name)-vm-binaries"
+        Clear-BuildTree $build "$($Config.Name)-build-binaries"
+        $previousExport = Join-Path $stateRoot "vm-binaries/$($Config.Name)"
+        if (Test-Path -LiteralPath $previousExport) { Clear-BuildTree $previousExport "$($Config.Name)-vm-binaries" }
         if ($previous) { Clear-BuildTree $previous "$($Config.Name)-previous-tree" }
     } else {
         Write-Host 'Local Linux binary copies are kept. The Linux CMake build tree is on the VM.'
