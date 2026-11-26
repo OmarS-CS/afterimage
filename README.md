@@ -1,6 +1,6 @@
 # Untitled Digital Darkroom
 
-Untitled Digital Darkroom is a desktop photo catalog and editor. It groups RAW originals with companion files, previews JPEG and supported RAW images, and saves exposure edits in a SQLite catalog. JPEG export creates a new file.
+Untitled Digital Darkroom is a desktop photo catalog and editor. It groups RAW originals with companion files, previews JPEG and supported RAW images, and saves exposure and rendered-RGB white-balance edits in a SQLite catalog. JPEG export creates a new file.
 
 ## Requirements
 

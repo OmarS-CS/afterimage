@@ -1,6 +1,5 @@
 #pragma once
 
-#include "core/edit_recipe.hpp"
 #include "core/file_hash.hpp"
 
 #include <filesystem>
@@ -13,6 +12,7 @@ namespace darkroom::imaging {
 
     enum class RawStatus { Ready, Unavailable, Unsupported, TooLarge, Unreadable, Cancelled };
     enum class RawRequest { Metadata, Preview };
+    enum class RawRendition { Legacy, LinearRgb };
 
     struct RawMetadata final {
         std::string make;
@@ -38,6 +38,6 @@ namespace darkroom::imaging {
 
     // Cancellation is polled during reads and at the decoder's progress boundaries.
     [[nodiscard]] RawInspection inspectRaw(const std::filesystem::path& path, RawRequest request,
-        std::function<bool()> cancelled = {}, RecipeVersion version = RecipeVersion::LinearRgb);
+        std::function<bool()> cancelled = {}, RawRendition rendition = RawRendition::LinearRgb);
 
 } // namespace darkroom::imaging

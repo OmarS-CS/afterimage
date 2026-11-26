@@ -20,6 +20,23 @@ namespace darkroom::imaging {
         }
     } // namespace
 
+    void applyRenderedRgbWhiteBalance(
+        LinearRgb* pixels, std::size_t count, RenderedRgbGains gains)
+    {
+        if (gains == RenderedRgbGains {}) {
+            return;
+        }
+        constexpr auto scale = static_cast<float>(RenderedRgbGains::identity);
+        const float red = static_cast<float>(gains.red()) / scale;
+        const float green = static_cast<float>(gains.green()) / scale;
+        const float blue = static_cast<float>(gains.blue()) / scale;
+        for (std::size_t i = 0; i < count; ++i) {
+            pixels[i].red *= red;
+            pixels[i].green *= green;
+            pixels[i].blue *= blue;
+        }
+    }
+
     void applyLinearExposure(LinearRgb* pixels, std::size_t count, ExposureAdjustment exposure)
     {
         const auto gain = static_cast<float>(std::exp2(exposure.tenths() / 10.0));

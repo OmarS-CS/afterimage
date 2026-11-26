@@ -55,7 +55,7 @@ namespace darkroom::frontend {
             return preserveOriginal ? image : rgb;
         }
 
-        QImage linearRender(QImage image, bool linearInput, ExposureAdjustment exposure,
+        QImage linearRender(QImage image, bool linearInput, EditRecipe recipe,
             imaging::RgbHistogram* histogram)
         {
             if (!linearInput) {
@@ -93,7 +93,10 @@ namespace darkroom::frontend {
                             = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
                     }
                 }
-                imaging::applyLinearExposure(row.data(), row.size(), exposure);
+                if (recipe.version == RecipeVersion::RenderedRgbWhiteBalance) {
+                    imaging::applyRenderedRgbWhiteBalance(row.data(), row.size(), recipe.whiteBalance);
+                }
+                imaging::applyLinearExposure(row.data(), row.size(), recipe.exposure);
                 if (histogram) {
                     histogram->add(row.data(), row.size());
                 }
@@ -147,7 +150,7 @@ namespace darkroom::frontend {
         }
         return recipe.version == RecipeVersion::Legacy
             ? legacyRender(std::move(image), recipe.exposure, histogram)
-            : linearRender(std::move(image), linearInput, recipe.exposure, histogram);
+            : linearRender(std::move(image), linearInput, recipe, histogram);
     }
 
     JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets, EditRecipe recipe,

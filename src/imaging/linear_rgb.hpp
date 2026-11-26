@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/exposure_adjustment.hpp"
+#include "core/rendered_rgb_gains.hpp"
 
 #include <array>
 #include <cstddef>
@@ -15,6 +16,8 @@ namespace darkroom::imaging {
     };
 
     // Process one bounded span of linear sRGB pixels without clipping.
+    void applyRenderedRgbWhiteBalance(
+        LinearRgb* pixels, std::size_t count, RenderedRgbGains gains);
     void applyLinearExposure(LinearRgb* pixels, std::size_t count, ExposureAdjustment exposure);
 
     [[nodiscard]] float decodeSrgb(float encoded);

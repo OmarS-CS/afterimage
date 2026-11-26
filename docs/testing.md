@@ -13,6 +13,8 @@ To test the backend without a Qt SDK, configure a separate Ninja build directory
 
 The histogram tests cover bin boundaries, separate range and non-finite counts, per-channel totals, and deterministic exposure measurements. The offscreen lifecycle checks histogram updates and reset, clears stale results on catalog switches, and verifies that legacy analysis preserves the encoded image.
 
+The rendered-RGB white-balance checks cover exact identity, independent gains, neutral-target correction, headroom, schema migration and persistence, RAW rendition parity, and the white-balanced preview and histogram after repeated edits. The offscreen lifecycle compares preview and JPEG output and verifies export rejection after a source replacement with the same timestamp.
+
 Use these configurations when validating platform-sensitive changes:
 
 | Host | Configurations |
@@ -46,3 +48,14 @@ The November 26, 2026 validation started from commit `814cfd0` and used Qt 5.15.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 151 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 148 tests passed |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 148 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Rendered RGB white-balance validation
+
+The November 26, 2026 validation started from commit `394193d` and used Qt 5.15.19 and LibRaw 0.22.3 for desktop builds.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x86 and x64, Debug and Release | 154 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 155 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 152 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 152 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |

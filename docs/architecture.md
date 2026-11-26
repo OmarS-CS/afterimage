@@ -7,12 +7,12 @@
 | [Application](../src/application) | Library sessions, import planning, placement, and recovery |
 | [Persistence](../src/persistence) | SQLite connections, transactions, migrations, and repository queries |
 | [Composition](../src/bootstrap) | Library session creation and SQLite wiring |
-| [Imaging](../src/imaging) | Qt-free CPU exposure, linear RGB histogram analysis, and bounded LibRaw adapter |
+| [Imaging](../src/imaging) | Qt-free CPU white balance, exposure, linear RGB histogram analysis, and bounded LibRaw adapter |
 | [Frontend](../src/frontend) | Qt Widgets UI, image presentation, and JPEG export |
 
-The application owns catalog orchestration. A library session owns one SQLite connection and uses it from one thread at a time. The window disables other catalog access while workers borrow that session for import, relinking, or an exposure save. Exposure changes can continue while a save runs. The window saves the latest pending value after a successful save and restores the last confirmed value if saving fails.
+The application owns catalog orchestration. A library session owns one SQLite connection and uses it from one thread at a time. The window disables other catalog access while workers borrow that session for import, relinking, or an edit save. Edit changes can continue while a save runs. The window saves the latest pending recipe after a successful save and restores the last confirmed recipe if saving fails.
 
-Preview, thumbnail, and export workers use file and settings snapshots. The preview loader keeps the newest pending selection or exposure render and discards obsolete results. Exposure rerenders reuse the decoded preview. Export can run while the user browses another photo or catalog. Closing the window during export requests cancellation and waits for the worker to finish. The grid schedules visible rows and invalidates cached images when source stamps change.
+Preview, thumbnail, and export workers use file and settings snapshots. The preview loader keeps the newest pending selection or edit render and discards obsolete results. Edit rerenders start from the same decoded preview. Preview and export share the linear RGB edit operations. The RAW adapter receives a source rendition, while the recipe determines which edits the renderer applies. Export can run while the user browses another photo or catalog. Closing the window during export requests cancellation and waits for the worker to finish. The grid schedules visible rows and invalidates cached images when source stamps change.
 
 The preview worker accumulates a histogram from every rendered linear RGB pixel before conversion to display bytes. Image and histogram travel in the same result and share the same cancellation and selection checks. The Qt widget draws the counts it receives. The analysis uses read-only inputs and is independent of edit operations and catalog persistence.
 

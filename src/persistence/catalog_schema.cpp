@@ -142,6 +142,31 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion6To7(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE photo_edits_new (
+                    photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50),
+                    recipe_version INTEGER NOT NULL CHECK(recipe_version IN (1, 2, 3)),
+                    rendered_red_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_red_thousandths BETWEEN 250 AND 4000),
+                    rendered_green_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_green_thousandths BETWEEN 250 AND 4000),
+                    rendered_blue_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_blue_thousandths BETWEEN 250 AND 4000),
+                    CHECK(recipe_version = 3 OR (rendered_red_thousandths = 1000
+                        AND rendered_green_thousandths = 1000 AND rendered_blue_thousandths = 1000))
+                ) STRICT;
+
+                INSERT INTO photo_edits_new(photo_id, exposure_tenths, recipe_version)
+                    SELECT photo_id, exposure_tenths, recipe_version FROM photo_edits;
+                DROP TABLE photo_edits;
+                ALTER TABLE photo_edits_new RENAME TO photo_edits;
+                PRAGMA user_version = 7;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -172,7 +197,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 5> schemas;
+                std::array<std::vector<SchemaObject>, 6> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -183,6 +208,8 @@ namespace darkroom {
                 schemas[3] = readSchema(reference);
                 migrateVersion5To6(reference);
                 schemas[4] = readSchema(reference);
+                migrateVersion6To7(reference);
+                schemas[5] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -273,6 +300,9 @@ namespace darkroom {
             }
             if (version < 6) {
                 migrateVersion5To6(database);
+            }
+            if (version < 7) {
+                migrateVersion6To7(database);
             }
             transaction.commit();
         }

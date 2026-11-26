@@ -530,31 +530,43 @@ namespace darkroom {
     std::optional<EditRecipe> SqliteCatalogRepository::findPhotoRecipe(const PhotoId& id)
     {
         auto statement = database_.prepare(
-            "SELECT COALESCE(e.exposure_tenths, 0), COALESCE(e.recipe_version, ?2) FROM photos p "
+            "SELECT COALESCE(e.exposure_tenths, 0), COALESCE(e.recipe_version, ?2), "
+            "COALESCE(e.rendered_red_thousandths, ?3), COALESCE(e.rendered_green_thousandths, ?3), "
+            "COALESCE(e.rendered_blue_thousandths, ?3) FROM photos p "
             "LEFT JOIN photo_edits e ON e.photo_id = p.id WHERE p.id = ?1;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, static_cast<int>(EditRecipe { }.version));
+        statement.bindInt(3, RenderedRgbGains::identity);
         if (!statement.step()) {
             return std::nullopt;
         }
         const auto version = static_cast<RecipeVersion>(statement.columnInt(1));
-        if (version != RecipeVersion::Legacy && version != RecipeVersion::LinearRgb) {
+        if (version != RecipeVersion::Legacy && version != RecipeVersion::LinearRgb
+            && version != RecipeVersion::RenderedRgbWhiteBalance) {
             throw std::runtime_error("The photo has an unsupported render recipe version.");
         }
-        return EditRecipe { ExposureAdjustment { statement.columnInt(0) }, version };
+        return EditRecipe { ExposureAdjustment { statement.columnInt(0) }, version,
+            RenderedRgbGains { statement.columnInt(2), statement.columnInt(3), statement.columnInt(4) } };
     }
 
     bool SqliteCatalogRepository::setPhotoRecipe(const PhotoId& id, EditRecipe recipe)
     {
         auto statement = database_.prepare(
-            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) "
-            "SELECT id, ?2, ?3 FROM photos WHERE id = ?1 "
+            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version, "
+            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths) "
+            "SELECT id, ?2, ?3, ?4, ?5, ?6 FROM photos WHERE id = ?1 "
             "ON CONFLICT(photo_id) DO UPDATE SET exposure_tenths = excluded.exposure_tenths, "
-            "recipe_version = excluded.recipe_version "
+            "recipe_version = excluded.recipe_version, "
+            "rendered_red_thousandths = excluded.rendered_red_thousandths, "
+            "rendered_green_thousandths = excluded.rendered_green_thousandths, "
+            "rendered_blue_thousandths = excluded.rendered_blue_thousandths "
             "RETURNING photo_id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
         statement.bindInt(3, static_cast<int>(recipe.version));
+        statement.bindInt(4, recipe.whiteBalance.red());
+        statement.bindInt(5, recipe.whiteBalance.green());
+        statement.bindInt(6, recipe.whiteBalance.blue());
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.

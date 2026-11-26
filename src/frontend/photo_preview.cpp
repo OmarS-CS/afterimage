@@ -209,7 +209,8 @@ namespace darkroom::frontend {
             }
             auto raw = imaging::inspectRaw(primary->path(),
                 hasJpeg ? imaging::RawRequest::Metadata : imaging::RawRequest::Preview, interrupted,
-                result.recipe.version);
+                result.recipe.version == RecipeVersion::Legacy ? imaging::RawRendition::Legacy
+                                                               : imaging::RawRendition::LinearRgb);
             result.rawMetadata = std::move(raw.metadata);
             if (!hasJpeg) {
                 result.rawStatus = raw.status;

@@ -171,7 +171,7 @@ TEST(LibrarySessionTests, SavesAndResetsExposureIndependentlyOfCulling)
     {
         const auto session = LibrarySession::open(catalog);
         EXPECT_EQ(session->photoRecipe(id).exposure.tenths(), -13);
-        EXPECT_EQ(session->photoRecipe(id).version, RecipeVersion::LinearRgb);
+        EXPECT_EQ(session->photoRecipe(id).version, RecipeVersion::RenderedRgbWhiteBalance);
         const auto photo = session->listPhotos().at(0).photo;
         EXPECT_EQ(photo.rating(), 3);
         EXPECT_TRUE(photo.favourite());
@@ -208,10 +208,48 @@ TEST(LibrarySessionTests, MigratesSavedRecipesFromSchemaFive)
     auto recipe = session->photoRecipe(id);
     EXPECT_EQ(recipe.version, RecipeVersion::Legacy);
     EXPECT_EQ(recipe.exposure.tenths(), -13);
+    EXPECT_EQ(recipe.whiteBalance, RenderedRgbGains {});
     recipe.exposure = ExposureAdjustment { 10 };
     session->setPhotoRecipe(id, recipe);
     session.reset();
     EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), recipe);
+}
+
+TEST(LibrarySessionTests, SchemaSixKeepsRecipeTwoAndWhiteBalancePersistsWithRecipeThree)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    const auto jpeg = root.path / "scene.jpg";
+    writeFile(jpeg, "photo contents");
+    const auto id = [&] {
+        const auto session = LibrarySession::create(catalog);
+        return session->importPlan(session->previewImport({ jpeg })).imported.at(0).result.photoId;
+    }();
+    {
+        SqliteDatabase database { catalog };
+        database.execute(R"sql(
+            DROP TABLE photo_edits;
+            CREATE TABLE photo_edits (
+                photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50)
+            ) STRICT;
+            ALTER TABLE photo_edits ADD COLUMN recipe_version INTEGER NOT NULL DEFAULT 1
+                CHECK(recipe_version IN (1, 2));
+            INSERT INTO photo_edits SELECT id, 17, 2 FROM photos;
+            PRAGMA user_version = 6;
+        )sql");
+    }
+    const EditRecipe old { ExposureAdjustment { 17 }, RecipeVersion::LinearRgb };
+    const EditRecipe corrected { ExposureAdjustment { 17 }, RecipeVersion::RenderedRgbWhiteBalance,
+        RenderedRgbGains { 1234, 875, 250 } };
+    {
+        const auto session = LibrarySession::open(catalog);
+        EXPECT_EQ(session->photoRecipe(id), old);
+        SqliteDatabase versionDb { catalog };
+        EXPECT_EQ(catalogSchemaVersion(versionDb), CATALOG_SCHEMA_VERSION);
+        session->setPhotoRecipe(id, corrected);
+    }
+    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), corrected);
 }
 
 TEST(LibrarySessionTests, RelinkChecksContentsAndPreservesIdentity)

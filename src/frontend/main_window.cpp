@@ -251,6 +251,35 @@ namespace darkroom::frontend {
         editing->addWidget(refreshPreviewButton_);
         editing->addWidget(exportJpegButton_);
         assetLayout->addLayout(editing);
+        auto* whiteBalance = new QHBoxLayout;
+        whiteBalance->addWidget(new QLabel { tr("Rendered RGB white balance"), assetPane });
+        const std::array<QString, 3> channels { tr("R"), tr("G"), tr("B") };
+        const std::array<QString, 3> descriptions { tr("Rendered red gain"),
+            tr("Rendered green gain"), tr("Rendered blue gain") };
+        const std::array<const char*, 3> names {
+            "renderedRgbGainRed", "renderedRgbGainGreen", "renderedRgbGainBlue"
+        };
+        constexpr double gainScale = RenderedRgbGains::identity;
+        for (std::size_t i = 0; i < renderedRgbGainInputs_.size(); ++i) {
+            auto* label = new QLabel { channels[i], assetPane };
+            auto* input = new QDoubleSpinBox { assetPane };
+            renderedRgbGainInputs_[i] = input;
+            label->setBuddy(input);
+            input->setObjectName(QString::fromLatin1(names[i]));
+            input->setAccessibleName(descriptions[i]);
+            input->setDecimals(3);
+            input->setSingleStep(0.01);
+            input->setRange(RenderedRgbGains::minimum / gainScale,
+                RenderedRgbGains::maximum / gainScale);
+            input->setValue(1.0);
+            input->setKeyboardTracking(false);
+            connect(input, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                &MainWindow::changeRenderedRgbWhiteBalance);
+            whiteBalance->addWidget(label);
+            whiteBalance->addWidget(input);
+        }
+        whiteBalance->addStretch(1);
+        assetLayout->addLayout(whiteBalance);
         auto* exportOptions = new QHBoxLayout;
         auto* qualityLabel = new QLabel { tr("JPEG &quality"), assetPane };
         qualityLabel->setBuddy(jpegQuality_);
@@ -400,7 +429,7 @@ namespace darkroom::frontend {
             return tr("Wait for asset verification to finish before changing catalogs.");
         }
         if (editSaveWorker_) {
-            return tr("Wait for exposure to finish saving before changing catalogs.");
+            return tr("Wait for the edit to finish saving before changing catalogs.");
         }
         const auto explainFailure = [&](const QString& detail) {
             if (operation == CatalogOperation::Create) {
@@ -1088,6 +1117,16 @@ namespace darkroom::frontend {
         const bool editable
             = selectedRecipe_ && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
+        const auto gains = selectedRecipe_ ? selectedRecipe_->whiteBalance : RenderedRgbGains {};
+        const std::array<int, 3> values { gains.red(), gains.green(), gains.blue() };
+        const bool legacy = selectedRecipe_ && selectedRecipe_->version == RecipeVersion::Legacy;
+        for (std::size_t i = 0; i < renderedRgbGainInputs_.size(); ++i) {
+            auto* input = renderedRgbGainInputs_[i];
+            const QSignalBlocker blockGain { input };
+            input->setValue(values[i] / static_cast<double>(RenderedRgbGains::identity));
+            input->setEnabled(editable && !legacy);
+            input->setToolTip(legacy ? tr("Recipe 1 keeps its original rendered RGB.") : QString {});
+        }
         refreshPreviewButton_->setEnabled(
             editable && !editSaveWorker_ && !previewLoader_->loading());
         jpegQuality_->setEnabled(editable);
@@ -1099,18 +1138,43 @@ namespace darkroom::frontend {
 
     void MainWindow::changeExposure(double stops)
     {
+        if (selectedRecipe_) {
+            auto recipe = *selectedRecipe_;
+            recipe.exposure = ExposureAdjustment { qRound(stops * 10.0) };
+            applyRecipe(recipe);
+        }
+    }
+
+    void MainWindow::changeRenderedRgbWhiteBalance()
+    {
+        if (!selectedRecipe_ || selectedRecipe_->version == RecipeVersion::Legacy) {
+            return;
+        }
+        auto recipe = *selectedRecipe_;
+        const auto gain = [this](std::size_t channel) {
+            return qRound(renderedRgbGainInputs_[channel]->value() * RenderedRgbGains::identity);
+        };
+        recipe.whiteBalance = RenderedRgbGains { gain(0), gain(1), gain(2) };
+        if (recipe.whiteBalance != selectedRecipe_->whiteBalance) {
+            recipe.version = RecipeVersion::RenderedRgbWhiteBalance;
+            applyRecipe(recipe);
+        }
+    }
+
+    void MainWindow::applyRecipe(EditRecipe recipe)
+    {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
         if (!photo || !library_ || !selectedRecipe_ || editPhoto_ != photo->photo.id()
             || importWorker_ || relinkWorker_ || reviewingRecovery_) {
             return;
         }
-        selectedRecipe_->exposure = ExposureAdjustment { qRound(stops * 10.0) };
+        selectedRecipe_ = recipe;
         showEditedPreview();
-        saveExposure();
+        saveRecipe();
         updateEditControls();
     }
 
-    void MainWindow::saveExposure()
+    void MainWindow::saveRecipe()
     {
         if (editSaveWorker_ || *selectedRecipe_ == savedRecipe_) {
             return;
@@ -1133,13 +1197,13 @@ namespace darkroom::frontend {
             worker->deleteLater();
             if (error->isEmpty()) {
                 savedRecipe_ = recipe;
-                saveExposure();
+                saveRecipe();
             }
             else {
                 closeWhenIdle_ = false;
                 selectedRecipe_ = savedRecipe_;
                 showEditedPreview();
-                statusBar()->showMessage(tr("Could not save exposure. %1").arg(*error), 8000);
+                statusBar()->showMessage(tr("Could not save edit. %1").arg(*error), 8000);
             }
             const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
             if (!editSaveWorker_

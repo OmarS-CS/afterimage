@@ -103,7 +103,7 @@ namespace darkroom::imaging {
     } // namespace
 
     RawInspection inspectRaw(const std::filesystem::path& path, RawRequest request,
-        std::function<bool()> cancelled, RecipeVersion version)
+        std::function<bool()> cancelled, RawRendition rendition)
     {
         RawInspection result { RawStatus::Unreadable, {}, {}, {} };
         try {
@@ -156,7 +156,7 @@ namespace darkroom::imaging {
             decoder->imgdata.params.half_size = 1;
             decoder->imgdata.params.output_bps = 8;
             decoder->imgdata.params.output_color = 1;
-            if (version == RecipeVersion::LinearRgb) {
+            if (rendition == RawRendition::LinearRgb) {
                 decoder->imgdata.params.output_bps = 16;
                 decoder->imgdata.params.gamm[0] = 1.0;
                 decoder->imgdata.params.gamm[1] = 1.0;

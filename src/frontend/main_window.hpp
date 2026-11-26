@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <array>
 #include <memory>
 #include <optional>
 
@@ -85,7 +86,9 @@ namespace darkroom::frontend {
         void showPhotoPreview(PhotoPreviewResult result);
         void updateEditControls();
         void changeExposure(double stops);
-        void saveExposure();
+        void changeRenderedRgbWhiteBalance();
+        void applyRecipe(EditRecipe recipe);
+        void saveRecipe();
         void closeIfReady();
         void showEditedPreview();
         void chooseJpegExport();
@@ -127,6 +130,7 @@ namespace darkroom::frontend {
         PhotoHistogramView* photoHistogram_;
         PhotoPreviewLoader* previewLoader_;
         QDoubleSpinBox* exposureInput_;
+        std::array<QDoubleSpinBox*, 3> renderedRgbGainInputs_ {};
         QPushButton* exportJpegButton_;
         QPushButton* refreshPreviewButton_;
         QSpinBox* jpegQuality_;

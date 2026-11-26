@@ -1109,6 +1109,16 @@ namespace {
         }
 
         checkSuccess(window.openCatalog(catalog), "Opening the RAW preview catalog");
+        {
+            const auto library = LibrarySession::open(nativePath(catalog));
+            const auto assets = library->assetsForPhoto(library->listPhotos().front().photo.id());
+            const EditRecipe old { ExposureAdjustment {}, RecipeVersion::LinearRgb };
+            const auto oldSource = frontend::readPhotoForExport(assets, old);
+            const auto newSource = frontend::readPhotoForExport(assets, {});
+            check(oldSource.linearInput && newSource.linearInput && oldSource.source
+                    && oldSource.source == newSource.source && oldSource.raster == newSource.raster,
+                "Recipe 3 changed the decoded RAW raster or source revision.");
+        }
         auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
         auto* metadata = window.findChild<QLabel*>(QStringLiteral("rawMetadata"));
@@ -1169,6 +1179,10 @@ namespace {
         expectRawImage();
         check(preview->image().pixelColor(17, 11) == QColor { 213, 196, 191 },
             "The saved legacy RAW recipe changed its fixed reference pixel.");
+        const auto* legacyGain
+            = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainRed"));
+        check(legacyGain && !legacyGain->isEnabled() && legacyGain->value() == 1.0,
+            "Legacy RAW must retain its identity rendered-RGB gains.");
         check(histogram->histogram().totalPixels == 81u * 48u
                 && histogram->histogram().red.nonFinite == 0
                 && histogram->histogram().green.nonFinite == 0
@@ -1340,6 +1354,112 @@ namespace {
             "The invalid preview still allowed exporting.");
         refresh->click();
         exportWithDialog(window, failed, QStringLiteral("JPEG exported"));
+        window.closeCatalog();
+    }
+
+    void checkRenderedWhiteBalance(
+        darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto catalog = root.filePath(QStringLiteral("rendered-white-balance.db"));
+        const auto original = root.filePath(QStringLiteral("rendered-white-balance.jpg"));
+        const auto exported = root.filePath(QStringLiteral("white-balanced.jpg"));
+        const auto rejected = root.filePath(QStringLiteral("stale-white-balance.jpg"));
+        QImage fixture { 80, 40, QImage::Format_RGB32 };
+        fixture.fill(QColor { 64, 90, 124 });
+        check(fixture.save(original, "JPEG", 100), "Could not create the white-balance fixture.");
+        const auto sourceBytes = readFixture(original);
+        const auto id = [&] {
+            const auto library = LibrarySession::create(nativePath(catalog));
+            const auto result = library->importPlan(library->previewImport({ nativePath(original) }));
+            const auto id = result.imported.at(0).result.photoId;
+            library->setPhotoRecipe(id, { ExposureAdjustment {}, RecipeVersion::LinearRgb });
+            return id;
+        }();
+
+        checkSuccess(window.openCatalog(catalog), "Opening the white-balance catalog");
+        auto* preview = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* histogram = dynamic_cast<PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        auto* red = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainRed"));
+        auto* green = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainGreen"));
+        auto* blue = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainBlue"));
+        check(preview && histogram && red && green && blue && red->isEnabled()
+                && red->value() == 1.0 && green->value() == 1.0 && blue->value() == 1.0,
+            "Recipe 2 did not open with editable identity gains.");
+        waitFor([&] { return !preview->image().isNull(); }, "The tinted source did not render.");
+        const auto baseline = preview->image();
+        const auto baselineHistogram = histogram->histogram();
+        const auto applyCorrection = [&] {
+            red->setValue(2.0);
+            blue->setValue(0.5);
+        };
+        const auto isNeutralized = [&] {
+            if (preview->image().isNull()) {
+                return false;
+            }
+            const auto color = preview->image().pixelColor(40, 20);
+            return std::abs(color.red() - 90) <= 2 && std::abs(color.green() - 90) <= 2
+                && std::abs(color.blue() - 90) <= 2;
+        };
+        applyCorrection();
+        waitFor(isNeutralized, "Rendered RGB gains did not neutralize the tinted preview.");
+        const auto neutral = preview->image();
+        const auto correctedHistogram = histogram->histogram();
+        check(correctedHistogram.totalPixels == 80u * 40u
+                && correctedHistogram.red.bins != baselineHistogram.red.bins
+                && correctedHistogram.green.bins == baselineHistogram.green.bins
+                && correctedHistogram.blue.bins != baselineHistogram.blue.bins,
+            "The histogram did not follow the corrected channels.");
+
+        red->setValue(3.0);
+        green->setValue(0.7);
+        blue->setValue(1.8);
+        red->setValue(1.0);
+        green->setValue(1.0);
+        blue->setValue(1.0);
+        waitFor([&] { return preview->image() == baseline; },
+            "Resetting the gains did not restore the exact recipe 2 image.");
+        applyCorrection();
+        waitFor([&] { return preview->image() == neutral; },
+            "Repeated white-balance adjustments degraded the render.");
+        check(histogram->histogram().red.bins == correctedHistogram.red.bins
+                && histogram->histogram().blue.bins == correctedHistogram.blue.bins,
+            "The repeated white-balance render changed its histogram.");
+
+        exportWithDialog(window, exported, QStringLiteral("JPEG exported"));
+        const QImage jpeg { exported };
+        const auto beforeEncoding = neutral.pixelColor(40, 20);
+        const auto afterEncoding = jpeg.pixelColor(40, 20);
+        check(jpeg.size() == neutral.size() && std::abs(afterEncoding.red() - beforeEncoding.red()) <= 2
+                && std::abs(afterEncoding.green() - beforeEncoding.green()) <= 2
+                && std::abs(afterEncoding.blue() - beforeEncoding.blue()) <= 2,
+            "The native-size JPEG did not match the white-balanced preview.");
+        exportWithDialog(window, original, QStringLiteral("already exists"));
+        check(readFixture(original) == sourceBytes, "White balance or export modified the original.");
+
+        window.closeCatalog();
+        const EditRecipe saved { ExposureAdjustment {}, RecipeVersion::RenderedRgbWhiteBalance,
+            RenderedRgbGains { 2000, 1000, 500 } };
+        check(LibrarySession::open(nativePath(catalog))->photoRecipe(id) == saved,
+            "The white-balance controls did not save recipe 3.");
+        checkSuccess(window.openCatalog(catalog), "Reopening the white-balance catalog");
+        waitFor([&] { return preview->image() == neutral; },
+            "The persisted white balance changed after reopening.");
+
+        const auto timestamp = std::filesystem::last_write_time(nativePath(original));
+        fixture.fill(Qt::yellow);
+        check(fixture.save(original, "JPEG"), "Could not replace the white-balance source fixture.");
+        const auto replacement = readFixture(original);
+        std::filesystem::last_write_time(nativePath(original), timestamp);
+        exportWithDialog(window, rejected, QStringLiteral("Source changed on disk"));
+        check(!QFileInfo::exists(rejected) && readFixture(original) == replacement,
+            "White balance bypassed the source-revision export check.");
+        waitFor([&] { return !preview->image().isNull() && preview->image() != neutral; },
+            "The new source did not refresh the white-balanced preview.");
+        check(red->value() == 2.0 && blue->value() == 0.5, "Refreshing lost saved gains.");
         window.closeCatalog();
     }
 
@@ -1664,6 +1784,7 @@ int main(int argc, char** argv)
         checkJpegPreviews(window, root, first);
         checkRawPreviews(window, root, first);
         checkExposureAndJpegExport(window, root);
+        checkRenderedWhiteBalance(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);
