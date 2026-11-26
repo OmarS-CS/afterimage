@@ -2,6 +2,7 @@
 #include "frontend/export_file.hpp"
 #include "frontend/photo_preview.hpp"
 #include "frontend/photo_edit.hpp"
+#include "frontend/photo_histogram_view.hpp"
 #include "frontend/thumbnail_delegate.hpp"
 #include "frontend/qt_path.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
@@ -1111,8 +1112,10 @@ namespace {
         auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
         auto* metadata = window.findChild<QLabel*>(QStringLiteral("rawMetadata"));
+        auto* histogram = dynamic_cast<frontend::PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
-        check(preview && metadata && list && list->model()->rowCount() == 7,
+        check(preview && metadata && histogram && list && list->model()->rowCount() == 7,
             "RAW preview controls are missing.");
         const auto select = [&](int row) { list->setCurrentIndex(list->model()->index(row, 0)); };
         const auto expectRawImage = [&] {
@@ -1166,10 +1169,16 @@ namespace {
         expectRawImage();
         check(preview->image().pixelColor(17, 11) == QColor { 213, 196, 191 },
             "The saved legacy RAW recipe changed its fixed reference pixel.");
+        check(histogram->histogram().totalPixels == 81u * 48u
+                && histogram->histogram().red.nonFinite == 0
+                && histogram->histogram().green.nonFinite == 0
+                && histogram->histogram().blue.nonFinite == 0,
+            "The replayed RAW recipe did not display a complete finite histogram.");
         select(0);
         checkSuccess(window.openCatalog(nextCatalog), "Switching catalogs while decoding RAW");
         QApplication::processEvents();
         check(preview->image().isNull() && metadata->text().isEmpty()
+                && histogram->isHidden() && histogram->histogram().totalPixels == 0
                 && preview->text().contains(QStringLiteral("Select a photo")),
             "A stale RAW image or metadata crossed a catalog switch.");
         check(readFixture(raw) == fixture, "The RAW source changed during preview.");
@@ -1202,28 +1211,43 @@ namespace {
         auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
         auto* exposure = window.findChild<QDoubleSpinBox*>(QStringLiteral("photoExposure"));
-        check(preview && exposure && exposure->isEnabled() && exposure->value() == 0.0,
+        auto* histogram = dynamic_cast<frontend::PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        check(preview && exposure && histogram && exposure->isEnabled() && exposure->value() == 0.0,
             "Exposure did not start at zero for an existing photo.");
         waitFor([&] { return !preview->image().isNull(); }, "The exposure preview did not load.");
         const QImage base = preview->image();
         const auto previewLevel = [&] { return preview->image().pixelColor(0, 0).red(); };
         check(base.size() == QSize { 1024, 512 } && previewLevel() == 64,
             "Neutral exposure did not preserve the gray level in the scaled preview.");
+        const auto pixels = 1024u * 512u;
+        const auto& bins = histogram->histogram();
+        check(!histogram->isHidden() && bins.totalPixels == pixels && bins.red.bins[13] == pixels
+                && bins.green.bins[13] == pixels && bins.blue.bins[13] == pixels,
+            "The histogram widget did not show the neutral preview's linear RGB bins.");
 
         // For an sRGB sample of 64, multiplying linear light by 4, 0.5, and 2
         // gives rounded sRGB levels of 125, 44, and 90 respectively.
         exposure->setValue(2.0);
         waitFor(
             [&] { return previewLevel() == 125; }, "Two stops did not quadruple linear intensity.");
+        check(bins.red.bins[52] == pixels, "The histogram did not follow the exposure render.");
         exposure->setValue(-1.0);
         waitFor(
             [&] { return previewLevel() == 44; }, "Minus one stop did not halve linear intensity.");
         exposure->setValue(0.0);
         waitFor([&] { return preview->image() == base; },
             "Resetting exposure did not reproduce the neutral preview.");
+        check(bins.red.bins[13] == pixels && bins.red.bins[52] == 0,
+            "Rerendering accumulated stale histogram values.");
         exposure->setValue(5.0);
         waitFor([&] { return previewLevel() == 255; },
             "The display preview did not clip an over-range value.");
+        check(bins.pixelsWithAnyChannelOverRange == pixels && bins.red.overRange == pixels
+                && bins.green.overRange == pixels && bins.blue.overRange == pixels
+                && bins.red.bins.back() == 0 && bins.green.bins.back() == 0
+                && bins.blue.bins.back() == 0,
+            "The widget measured clipped display bytes instead of the linear preview.");
         exposure->setValue(1.0);
         waitFor([&] { return previewLevel() == 90; },
             "One stop did not double the original linear intensity.");
@@ -1317,6 +1341,28 @@ namespace {
         refresh->click();
         exportWithDialog(window, failed, QStringLiteral("JPEG exported"));
         window.closeCatalog();
+    }
+
+    void checkLegacyHistogram()
+    {
+        using namespace darkroom;
+        QImage source { 1, 1, QImage::Format_RGB32 };
+        source.fill(QColor { 64, 128, 192 });
+        const EditRecipe recipe { ExposureAdjustment { 10 }, RecipeVersion::Legacy };
+        imaging::RgbHistogram histogram;
+        const auto output = frontend::renderPhoto(source, false, recipe, &histogram);
+        check(output.pixelColor(0, 0) == QColor { 90, 176, 255 }
+                && output == frontend::renderPhoto(source, false, recipe),
+            "Analyzing the legacy recipe changed its encoded output.");
+        check(histogram.totalPixels == 1 && histogram.red.bins[26] == 1
+                && histogram.green.bins[110] == 1 && histogram.blue.overRange == 1
+                && histogram.blue.bins.back() == 0 && histogram.pixelsWithAnyChannelOverRange == 1,
+            "The legacy histogram did not measure the exposed linear values before encoding.");
+        const EditRecipe neutral { ExposureAdjustment {}, RecipeVersion::Legacy };
+        imaging::RgbHistogram neutralHistogram;
+        check(frontend::renderPhoto(source, false, neutral, &neutralHistogram) == source
+                && neutralHistogram.totalPixels == 1 && neutralHistogram.red.bins[13] == 1,
+            "Legacy neutral analysis changed the image or skipped measurement.");
     }
 
     void checkJpegExportPublication(const QTemporaryDir& root)
@@ -1618,6 +1664,7 @@ int main(int argc, char** argv)
         checkJpegPreviews(window, root, first);
         checkRawPreviews(window, root, first);
         checkExposureAndJpegExport(window, root);
+        checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);
         checkMaximumJpegExport(root);

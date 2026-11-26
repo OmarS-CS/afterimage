@@ -137,7 +137,7 @@ endif()
 # Qt desktop application
 # ---------------------------------------------------------
 
-add_library(darkroom-render STATIC src/imaging/linear_rgb.cpp)
+add_library(darkroom-render STATIC src/imaging/linear_rgb.cpp src/imaging/rgb_histogram.cpp)
 target_include_directories(darkroom-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 if(DARKROOM_BUILD_DESKTOP)
@@ -227,6 +227,7 @@ if(DARKROOM_BUILD_DESKTOP)
         src/frontend/import_worker.cpp
         src/frontend/main_window.cpp
         src/frontend/photo_edit.cpp
+        src/frontend/photo_histogram_view.cpp
         src/frontend/photo_preview.cpp
         src/frontend/thumbnail_delegate.cpp
     )
@@ -265,6 +266,7 @@ if(DARKROOM_BUILD_TESTS)
         tests/core/photo_tests.cpp
         tests/core/photo_file_type_tests.cpp
         tests/imaging/linear_rgb_tests.cpp
+        tests/imaging/rgb_histogram_tests.cpp
 
         tests/application/managed_copy_import_tests.cpp
         tests/application/managed_move_import_tests.cpp

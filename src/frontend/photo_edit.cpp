@@ -19,26 +19,44 @@ namespace darkroom::frontend {
     namespace {
         const QColorSpace srgb { QColorSpace::SRgb };
 
-        QImage legacyRender(QImage image, ExposureAdjustment exposure)
+        QImage legacyRender(
+            QImage image, ExposureAdjustment exposure, imaging::RgbHistogram* histogram)
         {
-            if (exposure.tenths() == 0) {
+            const bool preserveOriginal = exposure.tenths() == 0;
+            if (preserveOriginal && !histogram) {
                 return image;
             }
             const auto levels = imaging::legacyExposureLevels(exposure);
-            image = std::move(image).convertToFormat(QImage::Format_RGB888);
-            for (int y = 0; y < image.height(); ++y) {
+            auto rgb = preserveOriginal ? image.convertToFormat(QImage::Format_RGB888)
+                                        : std::move(image).convertToFormat(QImage::Format_RGB888);
+            if (rgb.isNull()) {
+                return {};
+            }
+            for (int y = 0; y < rgb.height(); ++y) {
                 if (QThread::currentThread()->isInterruptionRequested()) {
                     return {};
                 }
-                auto* row = image.scanLine(y);
-                for (int x = 0; x < image.width() * 3; ++x) {
-                    row[x] = levels[row[x]];
+                auto* output = preserveOriginal ? nullptr : rgb.scanLine(y);
+                const auto* input = rgb.constScanLine(y);
+                for (int x = 0; x < rgb.width() * 3; x += 3) {
+                    const auto& red = levels[input[x]];
+                    const auto& green = levels[input[x + 1]];
+                    const auto& blue = levels[input[x + 2]];
+                    if (histogram) {
+                        histogram->add(red.linear, green.linear, blue.linear);
+                    }
+                    if (output) {
+                        output[x] = red.encoded;
+                        output[x + 1] = green.encoded;
+                        output[x + 2] = blue.encoded;
+                    }
                 }
             }
-            return image;
+            return preserveOriginal ? image : rgb;
         }
 
-        QImage linearRender(QImage image, bool linearInput, ExposureAdjustment exposure)
+        QImage linearRender(QImage image, bool linearInput, ExposureAdjustment exposure,
+            imaging::RgbHistogram* histogram)
         {
             if (!linearInput) {
                 image = std::move(image).convertToFormat(QImage::Format_RGB888);
@@ -76,6 +94,9 @@ namespace darkroom::frontend {
                     }
                 }
                 imaging::applyLinearExposure(row.data(), row.size(), exposure);
+                if (histogram) {
+                    histogram->add(row.data(), row.size());
+                }
                 auto* bytes = output.scanLine(y);
                 for (const auto& pixel : row) {
                     *bytes++ = imaging::encodeSrgb8(pixel.red);
@@ -115,7 +136,8 @@ namespace darkroom::frontend {
         }
     } // namespace
 
-    QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe)
+    QImage renderPhoto(
+        QImage image, bool linearInput, EditRecipe recipe, imaging::RgbHistogram* histogram)
     {
         if (image.isNull()) {
             return {};
@@ -124,8 +146,8 @@ namespace darkroom::frontend {
             image = image.convertedToColorSpace(srgb);
         }
         return recipe.version == RecipeVersion::Legacy
-            ? legacyRender(std::move(image), recipe.exposure)
-            : linearRender(std::move(image), linearInput, recipe.exposure);
+            ? legacyRender(std::move(image), recipe.exposure, histogram)
+            : linearRender(std::move(image), linearInput, recipe.exposure, histogram);
     }
 
     JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets, EditRecipe recipe,

@@ -15,7 +15,8 @@ namespace darkroom::frontend {
 
     enum class JpegExportResult { Published, SourceChanged, CompanionChanged, SourceUnavailable };
 
-    [[nodiscard]] QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe);
+    [[nodiscard]] QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe,
+        imaging::RgbHistogram* histogram = nullptr);
 
     // Encode a sibling staging file and publish it only when the destination is vacant.
     [[nodiscard]] JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets,

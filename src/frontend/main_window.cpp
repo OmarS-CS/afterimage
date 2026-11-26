@@ -4,6 +4,7 @@
 #include "import_recovery_dialog.hpp"
 #include "import_worker.hpp"
 #include "photo_edit.hpp"
+#include "photo_histogram_view.hpp"
 #include "photo_preview.hpp"
 #include "thumbnail_delegate.hpp"
 #include "qt_path.hpp"
@@ -72,6 +73,7 @@ namespace darkroom::frontend {
           browserMessage_ { new QLabel { browser_ } }, detailsMessage_ { new QLabel { browser_ } },
           rawMetadata_ { new QLabel { browser_ } },
           photoPreview_ { new PhotoPreviewView { browser_ } },
+          photoHistogram_ { new PhotoHistogramView { browser_ } },
           previewLoader_ { new PhotoPreviewLoader {
               [this](PhotoPreviewResult result) { showPhotoPreview(std::move(result)); }, this } },
           exposureInput_ { new QDoubleSpinBox { browser_ } },
@@ -223,6 +225,7 @@ namespace darkroom::frontend {
         photoPreview_->setObjectName(QStringLiteral("photoPreview"));
         photoPreview_->setAccessibleName(tr("Selected photo preview"));
         assetLayout->addWidget(photoPreview_, 2);
+        assetLayout->addWidget(photoHistogram_);
         rawMetadata_->setObjectName(QStringLiteral("rawMetadata"));
         rawMetadata_->setAccessibleName(tr("Selected photo RAW metadata"));
         rawMetadata_->setTextFormat(Qt::PlainText);
@@ -922,6 +925,7 @@ namespace darkroom::frontend {
         editPhoto_.reset();
         preview_.reset();
         photoPreview_->showPreview({ }, tr("Select a photo to preview."));
+        photoHistogram_->showHistogram({});
         rawMetadata_->clear();
         rawMetadata_->hide();
         displayedAssets_.clear();
@@ -1019,6 +1023,7 @@ namespace darkroom::frontend {
         if (!preview_->image.isNull()) {
             if (selectedRecipe_ && preview_->recipe == *selectedRecipe_) {
                 photoPreview_->showPreview(preview_->image, {});
+                photoHistogram_->showHistogram(preview_->histogram);
             }
             else if (!previewLoader_->loading()) {
                 showEditedPreview();
@@ -1027,6 +1032,7 @@ namespace darkroom::frontend {
             return;
         }
         updateEditControls();
+        photoHistogram_->showHistogram({});
         if (!preview_->raster.isNull()) {
             photoPreview_->showPreview({}, tr("Could not render the preview."));
             return;

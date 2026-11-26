@@ -4,6 +4,7 @@
 #include "core/edit_recipe.hpp"
 #include "core/photo_file_type.hpp"
 #include "imaging/raw_preview.hpp"
+#include "imaging/rgb_histogram.hpp"
 
 #include <QImage>
 #include <QLabel>
@@ -47,6 +48,7 @@ namespace darkroom::frontend {
         bool linearInput { false };
         bool complete { true };
         QImage image;
+        imaging::RgbHistogram histogram;
         EditRecipe recipe;
         PreviewStatus status { PreviewStatus::NoJpeg };
         std::optional<imaging::RawStatus> rawStatus;

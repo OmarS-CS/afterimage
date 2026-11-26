@@ -28,9 +28,9 @@ TEST(LinearRgbTests, ExposureUsesStopsAndRetainsHeadroom)
 TEST(LinearRgbTests, LegacyRecipePreservesFixedSrgbSamples)
 {
     const auto brighter = legacyExposureLevels(ExposureAdjustment { 10 });
-    EXPECT_EQ(brighter[0], 0);
-    EXPECT_EQ(brighter[64], 90);
-    EXPECT_EQ(brighter[128], 176);
-    EXPECT_EQ(brighter[255], 255);
-    EXPECT_EQ(legacyExposureLevels(ExposureAdjustment { -10 })[64], 44);
+    EXPECT_EQ(brighter[0].encoded, 0);
+    EXPECT_EQ(brighter[64].encoded, 90);
+    EXPECT_EQ(brighter[128].encoded, 176);
+    EXPECT_EQ(brighter[255].encoded, 255);
+    EXPECT_EQ(legacyExposureLevels(ExposureAdjustment { -10 })[64].encoded, 44);
 }

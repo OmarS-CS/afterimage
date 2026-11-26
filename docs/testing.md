@@ -11,6 +11,8 @@ The suite includes GoogleTest cases for the backend and CPU exposure renderer, p
 
 To test the backend without a Qt SDK, configure a separate Ninja build directory with `-DDARKROOM_BUILD_DESKTOP=OFF`. The CPU exposure tests run in this configuration. Use the default desktop configuration for the Qt and LibRaw checks below.
 
+The histogram tests cover bin boundaries, separate range and non-finite counts, per-channel totals, and deterministic exposure measurements. The offscreen lifecycle checks histogram updates and reset, clears stale results on catalog switches, and verifies that legacy analysis preserves the encoded image.
+
 Use these configurations when validating platform-sensitive changes:
 
 | Host | Configurations |
@@ -33,3 +35,14 @@ The November 26, 2026 validation used Qt 5.15.19 and LibRaw 0.22.3 for desktop b
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 146 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 143 tests passed |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 143 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Histogram v1 validation
+
+The November 26, 2026 validation started from commit `814cfd0` and used Qt 5.15.19 and LibRaw 0.22.3 for desktop builds. The offscreen lifecycle verified histogram updates, legacy RAW replay, and byte-for-byte legacy render parity with analysis enabled.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x86 and x64, Debug and Release | 150 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 151 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 148 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 148 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |

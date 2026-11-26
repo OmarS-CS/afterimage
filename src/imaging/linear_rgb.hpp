@@ -19,6 +19,12 @@ namespace darkroom::imaging {
 
     [[nodiscard]] float decodeSrgb(float encoded);
     [[nodiscard]] std::uint8_t encodeSrgb8(float linear);
-    [[nodiscard]] std::array<std::uint8_t, 256> legacyExposureLevels(ExposureAdjustment exposure);
+    struct LegacyExposureLevel final {
+        double linear;
+        std::uint8_t encoded;
+    };
+
+    [[nodiscard]] std::array<LegacyExposureLevel, 256> legacyExposureLevels(
+        ExposureAdjustment exposure);
 
 } // namespace darkroom::imaging

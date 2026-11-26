@@ -34,12 +34,13 @@ namespace darkroom::imaging {
 
     std::uint8_t encodeSrgb8(float linear) { return toByte(linear); }
 
-    std::array<std::uint8_t, 256> legacyExposureLevels(ExposureAdjustment exposure)
+    std::array<LegacyExposureLevel, 256> legacyExposureLevels(ExposureAdjustment exposure)
     {
-        std::array<std::uint8_t, 256> levels {};
+        std::array<LegacyExposureLevel, 256> levels {};
         const auto gain = std::exp2(exposure.tenths() / 10.0);
         for (std::size_t i = 0; i < levels.size(); ++i) {
-            levels[i] = toByte(toLinear(static_cast<double>(i) / 255.0) * gain);
+            const auto linear = toLinear(static_cast<double>(i) / 255.0) * gain;
+            levels[i] = { linear, toByte(linear) };
         }
         return levels;
     }

@@ -19,6 +19,13 @@
 namespace darkroom::frontend {
 
     namespace {
+        void renderPreview(PhotoPreviewResult& result)
+        {
+            imaging::RgbHistogram histogram;
+            result.image = renderPhoto(result.raster, result.linearInput, result.recipe, &histogram);
+            result.histogram = result.image.isNull() ? imaging::RgbHistogram {} : histogram;
+        }
+
         constexpr qint64 maxEncodedBytes = 32 * 1024 * 1024;
         constexpr int maxSourceEdge = 16'384;
         constexpr qint64 maxSourcePixels = 32'000'000;
@@ -281,8 +288,7 @@ namespace darkroom::frontend {
                     loadPhoto(assets, *result, maxPreviewEdge,
                         [this, source](PhotoPreviewResult partial) {
                             partial.complete = false;
-                            partial.image
-                                = renderPhoto(partial.raster, partial.linearInput, partial.recipe);
+                            renderPreview(partial);
                             QMetaObject::invokeMethod(
                                 this,
                                 [this, source, partial = std::move(partial)]() mutable {
@@ -293,11 +299,12 @@ namespace darkroom::frontend {
                                 Qt::QueuedConnection);
                         });
                 }
-                result->image = renderPhoto(result->raster, result->linearInput, result->recipe);
+                renderPreview(*result);
             }
             catch (const std::exception&) {
                 result->status = PreviewStatus::Unreadable;
                 result->image = {};
+                result->histogram = {};
             }
         });
         pending_.reset();

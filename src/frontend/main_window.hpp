@@ -32,6 +32,7 @@ namespace darkroom::frontend {
 
     class CatalogPhotoModel;
     class ImportWorker;
+    class PhotoHistogramView;
     class PhotoPreviewLoader;
     class PhotoPreviewView;
     class ThumbnailDelegate;
@@ -123,6 +124,7 @@ namespace darkroom::frontend {
         QLabel* detailsMessage_;
         QLabel* rawMetadata_;
         PhotoPreviewView* photoPreview_;
+        PhotoHistogramView* photoHistogram_;
         PhotoPreviewLoader* previewLoader_;
         QDoubleSpinBox* exposureInput_;
         QPushButton* exportJpegButton_;

@@ -14,8 +14,25 @@ The selected-photo panel saves exposure from −5.0 to +5.0 EV in steps of a ten
 
 Recipe 1 preserves the legacy 8-bit RAW rendition and its brightness defaults, the legacy sRGB interpretation, and the legacy exposure lookup. Existing saved edits use this recipe after migration. New edits use recipe 2.
 
+## Histogram v1
+
+Histogram v1 measures uniformly binned linear RGB in the nominal `[0, 1]` range after exposure and before display or export conversion. The preview histogram includes every pixel of the existing preview render. It uses three separate sets of 256 bins with 64-bit counts. Bin count does not affect the render's precision.
+
+- Finite values in `[0, 1)` go to `floor(value × 256)`. Zero goes to bin 0. Exactly one goes to bin 255.
+- Finite values below zero or above one increment their channel's under-range or over-range counter and stay out of the bins. The image totals count a pixel once in each applicable category, even if several channels are out of range.
+- NaN and either infinity increment the affected channel's non-finite counter. They contribute to neither bins nor range counts. The preview widget reports this diagnostic if present.
+- For each channel, the bins, two range counts, and non-finite count sum to the total pixels measured.
+
+Recipe 2 supplies exposed floating-point scanlines. Recipe 1 supplies the exposed linear values from its existing lookup calculation before the values are encoded as legacy output bytes. Both use the same analysis. The export path uses the same rendering math and requests no histogram for its output file.
+
+## JPEG export
+
 The source revision records the chosen asset ID, decoder, and a SHA-256 digest of the encoded bytes passed to the decoder. Export resolves the current cataloged candidates again and compares that revision with the displayed preview. If the source differs or is unavailable, export stops before staging an output. The selected photo refreshes automatically. Refresh Preview can retry a missing source once it is restored.
 
 JPEG exports default to the resolved source's native rendered dimensions. JPEG inputs use their decoded dimensions within the source limits, and RAW fallback uses its bounded half-size rendition. A maximum-edge override reduces the result with its aspect ratio intact. Quality defaults to 92 on the Qt JPEG encoder's scale. Orientation is baked into pixels, the output embeds sRGB ICC, and source EXIF, IPTC, XMP, and comments are omitted.
 
 The worker creates a unique temporary file in the destination directory, writes and closes the JPEG, validates its dimensions and end marker, and publishes it atomically without replacement. An occupied destination stays intact, including entries created during encoding. A failed cleanup reports the temporary path. Atomic publication covers process-visible replacement behavior. Power-loss durability has not been qualified. The preview and export never write the source image or its catalog fingerprint.
+
+## Imaging roadmap
+
+The preview now includes the linear RGB histogram. The next edit stages are rendered-RGB white balance and then a tone curve. The intended order is source interpretation, white balance, exposure, tone curve, histogram analysis, and output conversion. As stages are added, the histogram will measure their combined result. Display-referred histograms, luminance views, clipping overlays, and final color management remain separate design decisions.
