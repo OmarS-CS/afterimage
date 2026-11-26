@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorSpace>
 #include <QComboBox>
 #include <QDataStream>
 #include <QDoubleSpinBox>
@@ -28,6 +29,7 @@
 #include <QTreeWidget>
 
 #include <array>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -1178,18 +1180,34 @@ namespace {
         check(preview && exposure && exposure->isEnabled() && exposure->value() == 0.0,
             "Exposure did not start at zero for an existing photo.");
         waitFor([&] { return !preview->image().isNull(); }, "The exposure preview did not load.");
-        const auto base = preview->image().pixelColor(0, 0).red();
+        const QImage base = preview->image();
+        const auto previewLevel = [&] { return preview->image().pixelColor(0, 0).red(); };
+        check(base.size() == QSize { 1024, 512 } && previewLevel() == 64,
+            "Neutral exposure did not preserve the gray level in the scaled preview.");
+
+        // For an sRGB sample of 64, multiplying linear light by 4, 0.5, and 2
+        // gives rounded sRGB levels of 125, 44, and 90 respectively.
+        exposure->setValue(2.0);
+        check(previewLevel() == 125, "Two stops did not quadruple linear intensity.");
         exposure->setValue(-1.0);
-        check(preview->image().pixelColor(0, 0).red() < base,
-            "Negative exposure did not darken the preview.");
+        check(previewLevel() == 44, "Minus one stop did not halve linear intensity.");
+        exposure->setValue(0.0);
+        check(preview->image() == base, "Resetting exposure did not reproduce the neutral preview.");
+        exposure->setValue(5.0);
+        check(previewLevel() == 255, "The display preview did not clip an over-range value.");
         exposure->setValue(1.0);
-        const auto bright = preview->image().pixelColor(0, 0).red();
-        check(bright > base, "Positive exposure did not brighten the original preview pixels.");
+        const auto bright = previewLevel();
+        check(bright == 90, "One stop did not double the original linear intensity.");
+        check(readFixture(original) == originalBytes, "Exposure changed the source JPEG bytes.");
 
         exportWithDialog(window, first, QStringLiteral("JPEG exported"));
         const QImage decoded { first };
-        check(decoded.size() == grey.size() && decoded.pixelColor(0, 0).red() > base,
-            "Export did not use the saved exposure and original JPEG dimensions.");
+        check(decoded.size() == grey.size() && std::abs(decoded.pixelColor(0, 0).red() - bright) <= 2,
+            "Export did not use the saved exposure and full JPEG dimensions.");
+        check(decoded.colorSpace() == QColorSpace { QColorSpace::SRgb },
+            "The exported JPEG did not decode with its sRGB profile.");
+        check(readFixture(original) == originalBytes,
+            "Successful export changed the source JPEG bytes.");
         window.closeCatalog();
         checkSuccess(window.openCatalog(catalog), "Reopening the edited exposure catalog");
         waitFor([&] { return !preview->image().isNull(); }, "The saved exposure did not render.");
