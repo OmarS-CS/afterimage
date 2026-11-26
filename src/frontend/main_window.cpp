@@ -19,9 +19,11 @@
 #include <QFont>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListView>
 #include <QMenu>
 #include <QMenuBar>
@@ -77,6 +79,7 @@ namespace darkroom::frontend {
           previewLoader_ { new PhotoPreviewLoader {
               [this](PhotoPreviewResult result) { showPhotoPreview(std::move(result)); }, this } },
           exposureInput_ { new QDoubleSpinBox { browser_ } },
+          masterCurveButton_ { new QPushButton { tr("Master Tone Curve..."), browser_ } },
           exportJpegButton_ { new QPushButton { tr("Export JPEG..."), browser_ } },
           refreshPreviewButton_ { new QPushButton { tr("Refresh Preview"), browser_ } },
           jpegQuality_ { new QSpinBox { browser_ } },
@@ -280,6 +283,9 @@ namespace darkroom::frontend {
         }
         whiteBalance->addStretch(1);
         assetLayout->addLayout(whiteBalance);
+        masterCurveButton_->setObjectName(QStringLiteral("masterToneCurve"));
+        connect(masterCurveButton_, &QPushButton::clicked, this, &MainWindow::editMasterToneCurve);
+        assetLayout->addWidget(masterCurveButton_, 0, Qt::AlignLeft);
         auto* exportOptions = new QHBoxLayout;
         auto* qualityLabel = new QLabel { tr("JPEG &quality"), assetPane };
         qualityLabel->setBuddy(jpegQuality_);
@@ -1120,6 +1126,9 @@ namespace darkroom::frontend {
         const auto gains = selectedRecipe_ ? selectedRecipe_->whiteBalance : RenderedRgbGains {};
         const std::array<int, 3> values { gains.red(), gains.green(), gains.blue() };
         const bool legacy = selectedRecipe_ && selectedRecipe_->version == RecipeVersion::Legacy;
+        masterCurveButton_->setEnabled(editable && !legacy);
+        masterCurveButton_->setToolTip(legacy ? tr("Recipe 1 keeps its original tone.")
+                                             : QString {});
         for (std::size_t i = 0; i < renderedRgbGainInputs_.size(); ++i) {
             auto* input = renderedRgbGainInputs_[i];
             const QSignalBlocker blockGain { input };
@@ -1156,8 +1165,42 @@ namespace darkroom::frontend {
         };
         recipe.whiteBalance = RenderedRgbGains { gain(0), gain(1), gain(2) };
         if (recipe.whiteBalance != selectedRecipe_->whiteBalance) {
-            recipe.version = RecipeVersion::RenderedRgbWhiteBalance;
+            if (recipe.version == RecipeVersion::LinearRgb) {
+                recipe.version = RecipeVersion::RenderedRgbWhiteBalance;
+            }
             applyRecipe(recipe);
+        }
+    }
+
+    void MainWindow::editMasterToneCurve()
+    {
+        if (!masterCurveButton_->isEnabled()) {
+            return;
+        }
+        const auto* session = library_.get();
+        const QPersistentModelIndex selection { photoList_->currentIndex() };
+        bool accepted = false;
+        const auto points = QInputDialog::getText(this, tr("Master RGB tone curve"),
+            tr("Enter input,output pairs from 0 to 1. Separate points with semicolons.\n"
+               "Example 0,0; 0.5,0.35; 1,1"),
+            QLineEdit::Normal, QString::fromStdString(selectedRecipe_->masterCurve.toText()),
+            &accepted);
+        if (!accepted || library_.get() != session || selection != photoList_->currentIndex()
+            || !masterCurveButton_->isEnabled()) {
+            return;
+        }
+        try {
+            auto curve = MasterToneCurve::fromText(points.toStdString());
+            if (!(curve == selectedRecipe_->masterCurve)) {
+                auto recipe = *selectedRecipe_;
+                recipe.version = RecipeVersion::MasterPointCurve;
+                recipe.masterCurve = std::move(curve);
+                applyRecipe(std::move(recipe));
+            }
+        }
+        catch (const std::invalid_argument& error) {
+            statusBar()->showMessage(tr("Could not apply tone curve. %1")
+                                         .arg(QString::fromUtf8(error.what())), 8000);
         }
     }
 

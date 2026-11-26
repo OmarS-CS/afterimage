@@ -87,6 +87,7 @@ namespace darkroom::frontend {
         void updateEditControls();
         void changeExposure(double stops);
         void changeRenderedRgbWhiteBalance();
+        void editMasterToneCurve();
         void applyRecipe(EditRecipe recipe);
         void saveRecipe();
         void closeIfReady();
@@ -131,6 +132,7 @@ namespace darkroom::frontend {
         PhotoPreviewLoader* previewLoader_;
         QDoubleSpinBox* exposureInput_;
         std::array<QDoubleSpinBox*, 3> renderedRgbGainInputs_ {};
+        QPushButton* masterCurveButton_;
         QPushButton* exportJpegButton_;
         QPushButton* refreshPreviewButton_;
         QSpinBox* jpegQuality_;

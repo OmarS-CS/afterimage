@@ -532,34 +532,39 @@ namespace darkroom {
         auto statement = database_.prepare(
             "SELECT COALESCE(e.exposure_tenths, 0), COALESCE(e.recipe_version, ?2), "
             "COALESCE(e.rendered_red_thousandths, ?3), COALESCE(e.rendered_green_thousandths, ?3), "
-            "COALESCE(e.rendered_blue_thousandths, ?3) FROM photos p "
+            "COALESCE(e.rendered_blue_thousandths, ?3), COALESCE(e.master_curve_points, ?4) FROM photos p "
             "LEFT JOIN photo_edits e ON e.photo_id = p.id WHERE p.id = ?1;");
         statement.bindText(1, id.toString());
-        statement.bindInt(2, static_cast<int>(EditRecipe { }.version));
+        statement.bindInt(2, static_cast<int>(RecipeVersion::MasterPointCurve));
         statement.bindInt(3, RenderedRgbGains::identity);
+        statement.bindText(4, MasterToneCurve::identityText);
         if (!statement.step()) {
             return std::nullopt;
         }
         const auto version = static_cast<RecipeVersion>(statement.columnInt(1));
         if (version != RecipeVersion::Legacy && version != RecipeVersion::LinearRgb
-            && version != RecipeVersion::RenderedRgbWhiteBalance) {
+            && version != RecipeVersion::RenderedRgbWhiteBalance
+            && version != RecipeVersion::MasterPointCurve) {
             throw std::runtime_error("The photo has an unsupported render recipe version.");
         }
         return EditRecipe { ExposureAdjustment { statement.columnInt(0) }, version,
-            RenderedRgbGains { statement.columnInt(2), statement.columnInt(3), statement.columnInt(4) } };
+            RenderedRgbGains { statement.columnInt(2), statement.columnInt(3), statement.columnInt(4) },
+            MasterToneCurve::fromText(statement.columnText(5)) };
     }
 
     bool SqliteCatalogRepository::setPhotoRecipe(const PhotoId& id, EditRecipe recipe)
     {
         auto statement = database_.prepare(
             "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version, "
-            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths) "
-            "SELECT id, ?2, ?3, ?4, ?5, ?6 FROM photos WHERE id = ?1 "
+            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
+            "master_curve_points) "
+            "SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM photos WHERE id = ?1 "
             "ON CONFLICT(photo_id) DO UPDATE SET exposure_tenths = excluded.exposure_tenths, "
             "recipe_version = excluded.recipe_version, "
             "rendered_red_thousandths = excluded.rendered_red_thousandths, "
             "rendered_green_thousandths = excluded.rendered_green_thousandths, "
-            "rendered_blue_thousandths = excluded.rendered_blue_thousandths "
+            "rendered_blue_thousandths = excluded.rendered_blue_thousandths, "
+            "master_curve_points = excluded.master_curve_points "
             "RETURNING photo_id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
@@ -567,6 +572,7 @@ namespace darkroom {
         statement.bindInt(4, recipe.whiteBalance.red());
         statement.bindInt(5, recipe.whiteBalance.green());
         statement.bindInt(6, recipe.whiteBalance.blue());
+        statement.bindText(7, recipe.masterCurve.toText());
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.

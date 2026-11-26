@@ -21,6 +21,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -1117,7 +1118,7 @@ namespace {
             const auto newSource = frontend::readPhotoForExport(assets, {});
             check(oldSource.linearInput && newSource.linearInput && oldSource.source
                     && oldSource.source == newSource.source && oldSource.raster == newSource.raster,
-                "Recipe 3 changed the decoded RAW raster or source revision.");
+                "Recipe 4 changed the decoded RAW raster or source revision.");
         }
         auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
@@ -1183,6 +1184,8 @@ namespace {
             = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainRed"));
         check(legacyGain && !legacyGain->isEnabled() && legacyGain->value() == 1.0,
             "Legacy RAW must retain its identity rendered-RGB gains.");
+        const auto* legacyCurve = window.findChild<QPushButton*>(QStringLiteral("masterToneCurve"));
+        check(legacyCurve && !legacyCurve->isEnabled(), "The curve could replace a legacy recipe.");
         check(histogram->histogram().totalPixels == 81u * 48u
                 && histogram->histogram().red.nonFinite == 0
                 && histogram->histogram().green.nonFinite == 0
@@ -1460,6 +1463,109 @@ namespace {
         waitFor([&] { return !preview->image().isNull() && preview->image() != neutral; },
             "The new source did not refresh the white-balanced preview.");
         check(red->value() == 2.0 && blue->value() == 0.5, "Refreshing lost saved gains.");
+        window.closeCatalog();
+    }
+
+    void checkMasterToneCurve(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto catalog = root.filePath(QStringLiteral("master-tone-curve.db"));
+        const auto original = root.filePath(QStringLiteral("master-tone-curve.jpg"));
+        const auto exported = root.filePath(QStringLiteral("curved.jpg"));
+        QImage fixture { 80, 40, QImage::Format_RGB32 };
+        fixture.fill(QColor { 128, 128, 128 });
+        check(fixture.save(original, "JPEG", 100), "Could not create the tone-curve fixture.");
+        const auto originalBytes = readFixture(original);
+        const EditRecipe prior { ExposureAdjustment {}, RecipeVersion::RenderedRgbWhiteBalance };
+        const auto id = [&] {
+            const auto library = LibrarySession::create(nativePath(catalog));
+            const auto result
+                = library->importPlan(library->previewImport({ nativePath(original) }));
+            const auto id = result.imported.at(0).result.photoId;
+            library->setPhotoRecipe(id, prior);
+            return id;
+        }();
+        check(renderPhoto(fixture, false, prior) == renderPhoto(fixture, false, {})
+                && renderPhoto(fixture, false, { ExposureAdjustment {}, RecipeVersion::LinearRgb })
+                    == renderPhoto(fixture, false, {}),
+            "The default tone curve changed a pre-curve linear rendition.");
+
+        checkSuccess(window.openCatalog(catalog), "Opening the tone-curve catalog");
+        auto* preview = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* histogram = dynamic_cast<PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        auto* button = window.findChild<QPushButton*>(QStringLiteral("masterToneCurve"));
+        auto* exposure = window.findChild<QDoubleSpinBox*>(QStringLiteral("photoExposure"));
+        auto* redGain = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainRed"));
+        check(preview && histogram && button && exposure && redGain && button->isEnabled(),
+            "The master tone curve could not edit recipe 3.");
+        waitFor([&] { return !preview->image().isNull(); }, "The tone-curve source did not render.");
+        const auto baseline = preview->image();
+        constexpr unsigned pixels = 80u * 40u;
+        check(histogram->histogram().red.bins[55] == pixels, "The baseline histogram was wrong.");
+        const auto edit = [&](const QString& text) {
+            QTimer poll;
+            bool submitted = false;
+            QObject::connect(&poll, &QTimer::timeout, &poll, [&] {
+                if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                    poll.stop();
+                    dialog->setTextValue(text);
+                    dialog->accept();
+                    submitted = true;
+                }
+            });
+            poll.start(5);
+            button->click();
+            check(submitted, "The tone-curve dialog did not accept its point list.");
+        };
+        const auto darkCurve = QStringLiteral("0,0;0.5,0.25;1,1");
+        edit(darkCurve);
+        const auto pixel = [&] { return preview->image().pixelColor(40, 20); };
+        waitFor([&] { return pixel() == QColor { 69, 69, 69 }; },
+            "The authored curve did not map the known source level.");
+        const auto dark = preview->image();
+        check(histogram->histogram().red.bins[15] == pixels
+                && histogram->histogram().green.bins[15] == pixels
+                && histogram->histogram().blue.bins[15] == pixels,
+            "The histogram did not measure the high-precision post-curve values.");
+        edit(QStringLiteral("0,0;0.5,0.2;0.5,0.8;1,1"));
+        check(window.statusBar()->currentMessage().contains(QStringLiteral("Could not apply"))
+                && preview->image() == dark,
+            "An invalid curve was applied or failed silently.");
+        edit(QStringLiteral("0,0;0.5,0.75;1,1"));
+        waitFor([&] { return pixel().red() > 128; }, "The second curve did not brighten the source.");
+        edit(QStringLiteral("0,0;1,1"));
+        waitFor([&] { return preview->image() == baseline; }, "Default curve did not restore the source render.");
+        edit(darkCurve);
+        waitFor([&] { return preview->image() == dark; }, "Repeated curve edits changed the render.");
+
+        exposure->setValue(3.0);
+        waitFor([&] { return histogram->histogram().pixelsWithAnyChannelOverRange == pixels; },
+            "The curve clipped above-white exposure values before histogram analysis.");
+        exposure->setValue(0.0);
+        waitFor([&] { return preview->image() == dark; }, "Resetting exposure changed the saved curve.");
+        redGain->setValue(1.25);
+        waitFor([&] { return pixel().red() > 69 && pixel().blue() == 69; },
+            "Changing white balance discarded the saved master curve.");
+        const auto expected = pixel();
+        exportWithDialog(window, exported, QStringLiteral("JPEG exported"));
+        const QImage jpeg { exported };
+        const auto encoded = jpeg.pixelColor(40, 20);
+        check(jpeg.size() == fixture.size() && std::abs(encoded.red() - expected.red()) <= 2
+                && std::abs(encoded.green() - expected.green()) <= 2
+                && std::abs(encoded.blue() - expected.blue()) <= 2
+                && readFixture(original) == originalBytes,
+            "JPEG export changed the source or disagreed with the curve preview.");
+        window.closeCatalog();
+        const EditRecipe saved { ExposureAdjustment {}, RecipeVersion::MasterPointCurve,
+            RenderedRgbGains { 1250, 1000, 1000 }, MasterToneCurve::fromText(darkCurve.toStdString()) };
+        check(LibrarySession::open(nativePath(catalog))->photoRecipe(id) == saved,
+            "The tone curve or white balance did not persist as recipe 4.");
+        checkSuccess(window.openCatalog(catalog), "Reopening the tone-curve catalog");
+        waitFor([&] { return !preview->image().isNull() && pixel() == expected; },
+            "The reopened curve did not reproduce the preview.");
         window.closeCatalog();
     }
 
@@ -1785,6 +1891,7 @@ int main(int argc, char** argv)
         checkRawPreviews(window, root, first);
         checkExposureAndJpegExport(window, root);
         checkRenderedWhiteBalance(window, root);
+        checkMasterToneCurve(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);

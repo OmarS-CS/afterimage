@@ -1,6 +1,7 @@
 #include "photo_edit.hpp"
 #include "export_file.hpp"
 #include "imaging/linear_rgb.hpp"
+#include "imaging/master_tone_curve_evaluator.hpp"
 
 #include <QColorSpace>
 #include <QFile>
@@ -74,6 +75,10 @@ namespace darkroom::frontend {
             }();
             // One scanline bounds the floating-point storage for full-size x86 exports.
             std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width()));
+            std::optional<imaging::MasterToneCurveEvaluator> curve;
+            if (recipe.version == RecipeVersion::MasterPointCurve) {
+                curve.emplace(recipe.masterCurve);
+            }
             for (int y = 0; y < image.height(); ++y) {
                 if (QThread::currentThread()->isInterruptionRequested()) {
                     return {};
@@ -93,10 +98,14 @@ namespace darkroom::frontend {
                             = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
                     }
                 }
-                if (recipe.version == RecipeVersion::RenderedRgbWhiteBalance) {
+                if (recipe.version == RecipeVersion::RenderedRgbWhiteBalance
+                    || recipe.version == RecipeVersion::MasterPointCurve) {
                     imaging::applyRenderedRgbWhiteBalance(row.data(), row.size(), recipe.whiteBalance);
                 }
                 imaging::applyLinearExposure(row.data(), row.size(), recipe.exposure);
+                if (curve) {
+                    curve->apply(row.data(), row.size());
+                }
                 if (histogram) {
                     histogram->add(row.data(), row.size());
                 }

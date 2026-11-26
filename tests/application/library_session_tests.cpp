@@ -171,7 +171,7 @@ TEST(LibrarySessionTests, SavesAndResetsExposureIndependentlyOfCulling)
     {
         const auto session = LibrarySession::open(catalog);
         EXPECT_EQ(session->photoRecipe(id).exposure.tenths(), -13);
-        EXPECT_EQ(session->photoRecipe(id).version, RecipeVersion::RenderedRgbWhiteBalance);
+        EXPECT_EQ(session->photoRecipe(id).version, RecipeVersion::MasterPointCurve);
         const auto photo = session->listPhotos().at(0).photo;
         EXPECT_EQ(photo.rating(), 3);
         EXPECT_TRUE(photo.favourite());
@@ -250,6 +250,55 @@ TEST(LibrarySessionTests, SchemaSixKeepsRecipeTwoAndWhiteBalancePersistsWithReci
         session->setPhotoRecipe(id, corrected);
     }
     EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), corrected);
+}
+
+TEST(LibrarySessionTests, SchemaSevenPreservesRecipeThreeAndValidatesSavedCurves)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    const auto jpeg = root.path / "scene.jpg";
+    writeFile(jpeg, "photo contents");
+    const auto id = [&] {
+        const auto session = LibrarySession::create(catalog);
+        return session->importPlan(session->previewImport({ jpeg })).imported.at(0).result.photoId;
+    }();
+    {
+        SqliteDatabase database { catalog };
+        database.execute(R"sql(
+            DROP TABLE photo_edits;
+            CREATE TABLE "photo_edits" (
+                photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50),
+                recipe_version INTEGER NOT NULL CHECK(recipe_version IN (1, 2, 3)),
+                rendered_red_thousandths INTEGER NOT NULL DEFAULT 1000
+                    CHECK(rendered_red_thousandths BETWEEN 250 AND 4000),
+                rendered_green_thousandths INTEGER NOT NULL DEFAULT 1000
+                    CHECK(rendered_green_thousandths BETWEEN 250 AND 4000),
+                rendered_blue_thousandths INTEGER NOT NULL DEFAULT 1000
+                    CHECK(rendered_blue_thousandths BETWEEN 250 AND 4000),
+                CHECK(recipe_version = 3 OR (rendered_red_thousandths = 1000
+                    AND rendered_green_thousandths = 1000 AND rendered_blue_thousandths = 1000))
+            ) STRICT;
+            INSERT INTO photo_edits SELECT id, 17, 3, 1250, 1000, 750 FROM photos;
+            PRAGMA user_version = 7;
+        )sql");
+    }
+    const EditRecipe old { ExposureAdjustment { 17 }, RecipeVersion::RenderedRgbWhiteBalance,
+        RenderedRgbGains { 1250, 1000, 750 } };
+    auto curved = old;
+    curved.version = RecipeVersion::MasterPointCurve;
+    curved.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.25;1,1");
+    {
+        const auto session = LibrarySession::open(catalog);
+        EXPECT_EQ(session->photoRecipe(id), old);
+        session->setPhotoRecipe(id, curved);
+    }
+    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), curved);
+    {
+        SqliteDatabase database { catalog };
+        database.execute("UPDATE photo_edits SET master_curve_points = '0,0;0.5,0.4;0.5,0.6;1,1';");
+    }
+    EXPECT_THROW((void)LibrarySession::open(catalog)->photoRecipe(id), std::invalid_argument);
 }
 
 TEST(LibrarySessionTests, RelinkChecksContentsAndPreservesIdentity)

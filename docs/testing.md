@@ -15,6 +15,8 @@ The histogram tests cover bin boundaries, separate range and non-finite counts, 
 
 The rendered-RGB white-balance checks cover exact identity, independent gains, neutral-target correction, headroom, schema migration and persistence, RAW rendition parity, and the white-balanced preview and histogram after repeated edits. The offscreen lifecycle compares preview and JPEG output and verifies export rejection after a source replacement with the same timestamp.
 
+The master point curve checks cover exact identity, knots and tangents, shape preservation, bounded extrapolation, malformed points, and saved recipe replay. The offscreen lifecycle checks repeated edits, high-precision post-curve bins and highlight counts, compatibility with white-balance edits, and preview-to-JPEG parity.
+
 Use these configurations when validating platform-sensitive changes:
 
 | Host | Configurations |
@@ -59,3 +61,14 @@ The November 26, 2026 validation started from commit `394193d` and used Qt 5.15.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 155 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 152 tests passed |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 152 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Master point tone-curve validation
+
+The November 26, 2026 validation started from commit `692d0ef` and used Qt 5.15.19 and LibRaw 0.22.3 for desktop builds.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x86 and x64, Debug and Release | 161 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 162 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 159 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 159 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |

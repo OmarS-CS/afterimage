@@ -75,6 +75,7 @@ add_library(darkroom-core
     src/core/file_hash.cpp
     src/core/file_hasher.cpp
     src/core/file_inspector.cpp
+    src/core/master_tone_curve.cpp
     src/core/file_publication.cpp
     src/core/photo_file_type.cpp
     src/core/asset.cpp
@@ -137,7 +138,11 @@ endif()
 # Qt desktop application
 # ---------------------------------------------------------
 
-add_library(darkroom-render STATIC src/imaging/linear_rgb.cpp src/imaging/rgb_histogram.cpp)
+add_library(darkroom-render STATIC
+    src/imaging/linear_rgb.cpp
+    src/imaging/master_tone_curve_evaluator.cpp
+    src/imaging/rgb_histogram.cpp
+)
 target_include_directories(darkroom-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 if(DARKROOM_BUILD_DESKTOP)
@@ -266,6 +271,7 @@ if(DARKROOM_BUILD_TESTS)
         tests/core/photo_tests.cpp
         tests/core/photo_file_type_tests.cpp
         tests/imaging/linear_rgb_tests.cpp
+        tests/imaging/master_tone_curve_tests.cpp
         tests/imaging/rgb_histogram_tests.cpp
 
         tests/application/managed_copy_import_tests.cpp

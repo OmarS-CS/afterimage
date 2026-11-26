@@ -167,6 +167,36 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion7To8(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE photo_edits_new (
+                    photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50),
+                    recipe_version INTEGER NOT NULL CHECK(recipe_version IN (1, 2, 3, 4)),
+                    rendered_red_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_red_thousandths BETWEEN 250 AND 4000),
+                    rendered_green_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_green_thousandths BETWEEN 250 AND 4000),
+                    rendered_blue_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_blue_thousandths BETWEEN 250 AND 4000),
+                    master_curve_points TEXT NOT NULL DEFAULT '0,0;1,1'
+                        CHECK(length(master_curve_points) BETWEEN 7 AND 191),
+                    CHECK(recipe_version >= 3 OR (rendered_red_thousandths = 1000
+                        AND rendered_green_thousandths = 1000 AND rendered_blue_thousandths = 1000)),
+                    CHECK(recipe_version = 4 OR master_curve_points = '0,0;1,1')
+                ) STRICT;
+
+                INSERT INTO photo_edits_new(photo_id, exposure_tenths, recipe_version,
+                    rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths)
+                    SELECT photo_id, exposure_tenths, recipe_version, rendered_red_thousandths,
+                        rendered_green_thousandths, rendered_blue_thousandths FROM photo_edits;
+                DROP TABLE photo_edits;
+                ALTER TABLE photo_edits_new RENAME TO photo_edits;
+                PRAGMA user_version = 8;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -179,7 +209,7 @@ namespace darkroom {
             std::vector<SchemaObject> schema;
             while (query.step()) {
                 auto sql = query.columnText(1);
-                // Catalog definitions contain no quoted literals. Ignore only source whitespace.
+                // Catalog definitions have no whitespace inside quoted SQL values.
                 sql.erase(std::remove_if(sql.begin(), sql.end(),
                               [](char character) {
                                   return std::string_view { " \t\r\n\f\v" }.find(character)
@@ -197,7 +227,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 6> schemas;
+                std::array<std::vector<SchemaObject>, 7> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -210,6 +240,8 @@ namespace darkroom {
                 schemas[4] = readSchema(reference);
                 migrateVersion6To7(reference);
                 schemas[5] = readSchema(reference);
+                migrateVersion7To8(reference);
+                schemas[6] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -303,6 +335,9 @@ namespace darkroom {
             }
             if (version < 7) {
                 migrateVersion6To7(database);
+            }
+            if (version < 8) {
+                migrateVersion7To8(database);
             }
             transaction.commit();
         }

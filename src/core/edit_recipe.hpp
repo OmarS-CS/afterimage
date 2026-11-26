@@ -1,24 +1,31 @@
 #pragma once
 
 #include "exposure_adjustment.hpp"
+#include "master_tone_curve.hpp"
 #include "rendered_rgb_gains.hpp"
 
 namespace darkroom {
 
-    enum class RecipeVersion { Legacy = 1, LinearRgb = 2, RenderedRgbWhiteBalance = 3 };
+    enum class RecipeVersion {
+        Legacy = 1, LinearRgb = 2, RenderedRgbWhiteBalance = 3, MasterPointCurve = 4
+    };
 
     struct EditRecipe final {
         ExposureAdjustment exposure {};
-        RecipeVersion version { RecipeVersion::RenderedRgbWhiteBalance };
+        RecipeVersion version { RecipeVersion::MasterPointCurve };
         RenderedRgbGains whiteBalance {};
+        MasterToneCurve masterCurve {};
 
-        friend bool operator==(EditRecipe lhs, EditRecipe rhs) noexcept
+        friend bool operator==(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
         {
             return lhs.version == rhs.version && lhs.exposure.tenths() == rhs.exposure.tenths()
-                && lhs.whiteBalance == rhs.whiteBalance;
+                && lhs.whiteBalance == rhs.whiteBalance && lhs.masterCurve == rhs.masterCurve;
         }
 
-        friend bool operator!=(EditRecipe lhs, EditRecipe rhs) noexcept { return !(lhs == rhs); }
+        friend bool operator!=(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
+        {
+            return !(lhs == rhs);
+        }
     };
 
 } // namespace darkroom

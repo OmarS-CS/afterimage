@@ -152,19 +152,27 @@ TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndEdits)
     EXPECT_THROW(
         database.execute(
             "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) "
-            "VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 4);"),
+            "VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 5);"),
         SqliteError);
     EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 2, 1250, 1000, 1000);"),
+        "INSERT INTO photo_edits VALUES "
+        "('550e8400-e29b-41d4-a716-446655440000', 0, 2, 1250, 1000, 1000, '0,0;1,1');"),
         SqliteError);
     EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 3, 249, 1000, 1000);"),
+        "INSERT INTO photo_edits VALUES "
+        "('550e8400-e29b-41d4-a716-446655440000', 0, 3, 249, 1000, 1000, '0,0;1,1');"),
         SqliteError);
     EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 3, 1000, 4001, 1000);"),
+        "INSERT INTO photo_edits VALUES "
+        "('550e8400-e29b-41d4-a716-446655440000', 0, 3, 1000, 4001, 1000, '0,0;1,1');"),
+        SqliteError);
+    EXPECT_THROW(database.execute(
+        "INSERT INTO photo_edits VALUES "
+        "('550e8400-e29b-41d4-a716-446655440000', 0, 3, 1000, 1000, 1000, '0,0;1,0.500');"),
         SqliteError);
     database.execute(
-        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 50, 3, 1000, 900, 1250);");
+        "INSERT INTO photo_edits VALUES "
+        "('550e8400-e29b-41d4-a716-446655440000', 50, 4, 1000, 900, 1250, '0,0;1,0.500');");
     database.execute("DELETE FROM photos WHERE id = "
                      "'550e8400-e29b-41d4-a716-446655440000';");
 
