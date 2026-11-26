@@ -221,13 +221,17 @@ configure() {
     fi
     verify_build || return
     cmake -S "$source" -B "$build" -G Ninja "-DCMAKE_BUILD_TYPE:STRING=$mode" \
-        "-DQt5_DIR:PATH=$qt/lib/cmake/Qt5" -DDARKROOM_BUILD_TESTS:BOOL=ON
+        "-DQt5_DIR:PATH=$qt/lib/cmake/Qt5" -DDARKROOM_BUILD_DESKTOP:BOOL=ON +        -DDARKROOM_BUILD_TESTS:BOOL=ON
 }
 
 verify_cache() {
     verify_build
     if [[ ! -f $build/build.ninja || ! -f $build/CMakeCache.txt ]]; then
         printf 'Build files missing. Reconfigure Linux-x64-%s.\n' "$mode" >&2
+        return 1
+    fi
+    if grep -Fxq 'DARKROOM_BUILD_DESKTOP:BOOL=OFF' "$build/CMakeCache.txt"; then
+        printf 'Linux-x64-%s requires a desktop build. Reconfigure it.\n' "$mode" >&2
         return 1
     fi
     local setting

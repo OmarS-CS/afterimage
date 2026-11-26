@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/edit_recipe.hpp"
+#include "core/file_hash.hpp"
+
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -23,16 +26,18 @@ namespace darkroom::imaging {
         int height;
         int bytesPerLine;
         std::vector<unsigned char> rgb;
+        std::vector<std::uint16_t> linearRgb;
     };
 
     struct RawInspection final {
         RawStatus status;
         std::optional<RawMetadata> metadata;
         std::optional<RawBitmap> image;
+        std::optional<FileHash> contentHash;
     };
 
     // Cancellation is polled during reads and at the decoder's progress boundaries.
     [[nodiscard]] RawInspection inspectRaw(const std::filesystem::path& path, RawRequest request,
-        std::function<bool()> cancelled = { });
+        std::function<bool()> cancelled = {}, RecipeVersion version = RecipeVersion::LinearRgb);
 
 } // namespace darkroom::imaging

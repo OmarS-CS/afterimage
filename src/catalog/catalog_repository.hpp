@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/asset.hpp"
-#include "core/exposure_adjustment.hpp"
+#include "core/edit_recipe.hpp"
 #include "core/photo.hpp"
 
 #include <optional>
@@ -74,12 +74,12 @@ namespace darkroom {
 
         [[nodiscard]] virtual std::optional<Photo> findPhoto(const PhotoId& id) = 0;
 
-        [[nodiscard]] virtual std::optional<ExposureAdjustment> findPhotoExposure(const PhotoId&)
+        [[nodiscard]] virtual std::optional<EditRecipe> findPhotoRecipe(const PhotoId&)
         {
             throw std::logic_error("This catalog does not support photo edits.");
         }
 
-        [[nodiscard]] virtual bool setPhotoExposure(const PhotoId&, ExposureAdjustment)
+        [[nodiscard]] virtual bool setPhotoRecipe(const PhotoId&, EditRecipe)
         {
             throw std::logic_error("This catalog does not support photo edits.");
         }

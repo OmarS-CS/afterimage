@@ -17,10 +17,8 @@ namespace darkroom {
             const Photo& photo, const std::vector<Asset>& assets) override;
 
         [[nodiscard]] std::optional<Photo> findPhoto(const PhotoId& id) override;
-        [[nodiscard]] std::optional<ExposureAdjustment> findPhotoExposure(
-            const PhotoId& id) override;
-        [[nodiscard]] bool setPhotoExposure(
-            const PhotoId& id, ExposureAdjustment exposure) override;
+        [[nodiscard]] std::optional<EditRecipe> findPhotoRecipe(const PhotoId& id) override;
+        [[nodiscard]] bool setPhotoRecipe(const PhotoId& id, EditRecipe recipe) override;
         [[nodiscard]] std::optional<Photo> updatePhotoCulling(
             const PhotoId& id, const PhotoCullingChange& change) override;
 

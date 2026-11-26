@@ -1,19 +1,25 @@
 #pragma once
 
-#include "core/asset.hpp"
-#include "core/exposure_adjustment.hpp"
-
-#include <QImage>
+#include "photo_preview.hpp"
 
 #include <filesystem>
 #include <vector>
 
 namespace darkroom::frontend {
 
-    [[nodiscard]] QImage applyExposure(QImage image, ExposureAdjustment exposure);
+    struct JpegExportOptions final {
+        static constexpr int maxEdge = 16'384;
+        int quality { 92 };
+        int resizeEdge { 0 };
+    };
+
+    enum class JpegExportResult { Published, SourceChanged, CompanionChanged, SourceUnavailable };
+
+    [[nodiscard]] QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe);
 
     // Encode a sibling staging file and publish it only when the destination is vacant.
-    void exportPhotoJpeg(const std::vector<Asset>& assets, ExposureAdjustment exposure,
-        const std::filesystem::path& path);
+    [[nodiscard]] JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets,
+        EditRecipe recipe, const SourceRevision& previewSource, const std::filesystem::path& path,
+        JpegExportOptions options = {});
 
 } // namespace darkroom::frontend

@@ -213,7 +213,7 @@ function Initialize-WindowsBuild($Config, [string]$Build, [string]$Qt) {
     }
     Invoke-Tool $cmake @('-S',$repoRoot,'-B',$Build,'-G','Ninja',"-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninja",
         "-DCMAKE_BUILD_TYPE:STRING=$($Config.Mode)","-DQt5_DIR:PATH=$Qt/lib/cmake/Qt5",
-        '-DDARKROOM_BUILD_TESTS:BOOL=ON')
+        '-DDARKROOM_BUILD_DESKTOP:BOOL=ON','-DDARKROOM_BUILD_TESTS:BOOL=ON')
     Assert-WindowsCache $Config $Build $Qt
 }
 
@@ -221,6 +221,9 @@ function Assert-WindowsCache($Config, [string]$Build, [string]$Qt) {
     $cacheFile = Require-File (Join-Path $Build 'CMakeCache.txt') 'Configured build'
     Assert-PlainPath $cacheFile
     $cache = Get-Content -LiteralPath $cacheFile
+    if ($cache -contains 'DARKROOM_BUILD_DESKTOP:BOOL=OFF') {
+        throw "A backend-only build cannot use the desktop configuration $($Config.Name). Reconfigure it."
+    }
     foreach ($value in "CMAKE_BUILD_TYPE:STRING=$($Config.Mode)",'CMAKE_GENERATOR:INTERNAL=Ninja',
         'DARKROOM_BUILD_TESTS:BOOL=ON','CMAKE_PROJECT_NAME:STATIC=Darkroom') {
         if ($cache -notcontains $value) { throw "Build settings differ. Reconfigure $($Config.Name)." }

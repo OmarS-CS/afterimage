@@ -1,62 +1,143 @@
 #include "photo_edit.hpp"
-#include "photo_preview.hpp"
-#include "qt_path.hpp"
-#include "core/file_publication.hpp"
-#include "core/uuid.hpp"
+#include "export_file.hpp"
+#include "imaging/linear_rgb.hpp"
 
 #include <QColorSpace>
 #include <QFile>
+#include <QImageReader>
 #include <QImageWriter>
+#include <QRgba64>
+#include <QThread>
 
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
 namespace darkroom::frontend {
 
-    QImage applyExposure(QImage image, ExposureAdjustment exposure)
-    {
-        if (image.isNull()) {
-            return { };
-        }
+    namespace {
         const QColorSpace srgb { QColorSpace::SRgb };
-        if (image.colorSpace().isValid() && image.colorSpace() != srgb) {
-            image = image.convertedToColorSpace(srgb);
-        }
-        if (exposure.tenths() == 0) {
+
+        QImage legacyRender(QImage image, ExposureAdjustment exposure)
+        {
+            if (exposure.tenths() == 0) {
+                return image;
+            }
+            const auto levels = imaging::legacyExposureLevels(exposure);
+            image = std::move(image).convertToFormat(QImage::Format_RGB888);
+            for (int y = 0; y < image.height(); ++y) {
+                if (QThread::currentThread()->isInterruptionRequested()) {
+                    return {};
+                }
+                auto* row = image.scanLine(y);
+                for (int x = 0; x < image.width() * 3; ++x) {
+                    row[x] = levels[row[x]];
+                }
+            }
             return image;
         }
-        // Change exposure in linear light and convert back to the 8-bit sRGB display range.
-        const auto gain = std::exp2(exposure.tenths() / 10.0);
-        std::array<uchar, 256> levels { };
-        for (std::size_t i = 0; i < levels.size(); ++i) {
-            const auto encoded = static_cast<double>(i) / 255.0;
-            const auto linear
-                = encoded <= 0.04045 ? encoded / 12.92 : std::pow((encoded + 0.055) / 1.055, 2.4);
-            const auto adjusted = std::min(1.0, linear * gain);
-            const auto srgbValue = adjusted <= 0.0031308
-                ? adjusted * 12.92
-                : 1.055 * std::pow(adjusted, 1.0 / 2.4) - 0.055;
-            levels[i] = static_cast<uchar>(std::lround(srgbValue * 255.0));
+
+        QImage linearRender(QImage image, bool linearInput, ExposureAdjustment exposure)
+        {
+            if (!linearInput) {
+                image = std::move(image).convertToFormat(QImage::Format_RGB888);
+            }
+            QImage output { image.size(), QImage::Format_RGB888 };
+            if (output.isNull()) {
+                return {};
+            }
+            static const auto jpegLevels = [] {
+                std::array<float, 256> levels {};
+                for (std::size_t i = 0; i < levels.size(); ++i) {
+                    levels[i] = imaging::decodeSrgb(static_cast<float>(i) / 255.0f);
+                }
+                return levels;
+            }();
+            // One scanline bounds the floating-point storage for full-size x86 exports.
+            std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width()));
+            for (int y = 0; y < image.height(); ++y) {
+                if (QThread::currentThread()->isInterruptionRequested()) {
+                    return {};
+                }
+                const auto* input = image.constScanLine(y);
+                if (linearInput) {
+                    const auto* pixels = reinterpret_cast<const QRgba64*>(input);
+                    for (int x = 0; x < image.width(); ++x) {
+                        const auto pixel = pixels[x];
+                        row[x] = { pixel.red() / 65535.0f, pixel.green() / 65535.0f,
+                            pixel.blue() / 65535.0f };
+                    }
+                }
+                else {
+                    for (int x = 0; x < image.width(); ++x, input += 3) {
+                        row[x]
+                            = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
+                    }
+                }
+                imaging::applyLinearExposure(row.data(), row.size(), exposure);
+                auto* bytes = output.scanLine(y);
+                for (const auto& pixel : row) {
+                    *bytes++ = imaging::encodeSrgb8(pixel.red);
+                    *bytes++ = imaging::encodeSrgb8(pixel.green);
+                    *bytes++ = imaging::encodeSrgb8(pixel.blue);
+                }
+            }
+            output.setColorSpace(srgb);
+            return output;
         }
-        image = std::move(image).convertToFormat(QImage::Format_RGB888);
-        for (int y = 0; y < image.height(); ++y) {
-            auto* row = image.scanLine(y);
-            for (int x = 0; x < image.width() * 3; ++x) {
-                row[x] = levels[row[x]];
+
+        void encodeJpeg(QFile& file, const QImage& image, int quality)
+        {
+            // Wrap only the pixels, dropping source text and other image attributes.
+            QImage output { image.constBits(), image.width(), image.height(), image.bytesPerLine(),
+                image.format() };
+            output.setColorSpace(srgb);
+            QImageWriter writer { &file, "jpeg" };
+            writer.setQuality(quality);
+            if (!writer.write(output)) {
+                throw std::runtime_error(writer.errorString().toUtf8().constData());
             }
         }
-        return image;
+
+        void validateStagedJpeg(const QString& path, QSize dimensions)
+        {
+            QFile staged { path };
+            if (!staged.open(QIODevice::ReadOnly)) {
+                throw std::runtime_error(staged.errorString().toUtf8().constData());
+            }
+            QImageReader reader { &staged, "jpeg" };
+            if (reader.size() != dimensions || staged.size() < 2 || !staged.seek(staged.size() - 2)
+                || staged.read(2) != QByteArray("\xff\xd9", 2)) {
+                throw std::runtime_error(
+                    "The staged JPEG is incomplete or has unexpected dimensions.");
+            }
+        }
+    } // namespace
+
+    QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe)
+    {
+        if (image.isNull()) {
+            return {};
+        }
+        if (!linearInput && image.colorSpace().isValid() && image.colorSpace() != srgb) {
+            image = image.convertedToColorSpace(srgb);
+        }
+        return recipe.version == RecipeVersion::Legacy
+            ? legacyRender(std::move(image), recipe.exposure)
+            : linearRender(std::move(image), linearInput, recipe.exposure);
     }
 
-    void exportPhotoJpeg(const std::vector<Asset>& assets, ExposureAdjustment exposure,
-        const std::filesystem::path& path)
+    JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets, EditRecipe recipe,
+        const SourceRevision& previewSource, const std::filesystem::path& path,
+        JpegExportOptions options)
     {
         if (classifyPhotoFile(path) != PhotoFileType::Jpeg) {
             throw std::invalid_argument("Choose a filename ending in .jpg, .jpeg, or .jpe.");
+        }
+        if (options.quality < 0 || options.quality > 100 || options.resizeEdge < 0
+            || options.resizeEdge > JpegExportOptions::maxEdge) {
+            throw std::invalid_argument("Invalid JPEG quality or resize limit.");
         }
         const auto destination = std::filesystem::absolute(path);
         std::error_code error;
@@ -69,34 +150,31 @@ namespace darkroom::frontend {
             throw std::filesystem::filesystem_error("Export destination is occupied", destination,
                 std::make_error_code(std::errc::file_exists));
         }
-
-        auto image = applyExposure(readPhotoForExport(assets), exposure);
+        auto decoded = readPhotoForExport(assets, recipe);
+        if (!decoded.source) {
+            return JpegExportResult::SourceUnavailable;
+        }
+        if (decoded.source->asset != previewSource.asset) {
+            return JpegExportResult::CompanionChanged;
+        }
+        if (*decoded.source != previewSource) {
+            return JpegExportResult::SourceChanged;
+        }
+        auto image = renderPhoto(std::move(decoded.raster), decoded.linearInput, recipe);
+        if (options.resizeEdge && std::max(image.width(), image.height()) > options.resizeEdge) {
+            const auto size
+                = image.size().scaled(options.resizeEdge, options.resizeEdge, Qt::KeepAspectRatio);
+            image = image.scaled(std::max(1, size.width()), std::max(1, size.height()),
+                Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
         if (image.isNull()) {
-            throw std::runtime_error("Could not decode the selected photo for export.");
+            throw std::runtime_error("Could not render the selected photo for export.");
         }
-        image.setColorSpace(QColorSpace { QColorSpace::SRgb });
-        const ScopedStagedFile staging { destination.parent_path()
-            / (".darkroom-export-" + Uuid::generate().toString()) / "image.jpg" };
-        QFile file { displayPath(staging.file()) };
-        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-            throw std::runtime_error(file.errorString().toUtf8().constData());
-        }
-        {
-            QImageWriter writer { &file, "jpeg" };
-            writer.setQuality(92);
-            if (!writer.write(image)) {
-                throw std::runtime_error(writer.errorString().toUtf8().constData());
-            }
-        }
-        if (!file.flush()) {
-            throw std::runtime_error(file.errorString().toUtf8().constData());
-        }
-        file.close();
-        if (file.error() != QFileDevice::NoError) {
-            throw std::runtime_error(file.errorString().toUtf8().constData());
-        }
-        // The destination can become occupied while the encoder is running.
-        publishFileNoReplace(staging.file(), destination);
+
+        publishExportFile(
+            destination, [&](QFile& file) { encodeJpeg(file, image, options.quality); },
+            [&](const QString& temporary) { validateStagedJpeg(temporary, image.size()); });
+        return JpegExportResult::Published;
     }
 
 } // namespace darkroom::frontend

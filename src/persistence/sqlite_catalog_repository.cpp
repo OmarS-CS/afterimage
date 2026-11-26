@@ -527,27 +527,34 @@ namespace darkroom {
         return deserializePhoto(statement);
     }
 
-    std::optional<ExposureAdjustment> SqliteCatalogRepository::findPhotoExposure(const PhotoId& id)
+    std::optional<EditRecipe> SqliteCatalogRepository::findPhotoRecipe(const PhotoId& id)
     {
-        auto statement
-            = database_.prepare("SELECT COALESCE(e.exposure_tenths, 0) FROM photos p "
-                                "LEFT JOIN photo_edits e ON e.photo_id = p.id WHERE p.id = ?1;");
+        auto statement = database_.prepare(
+            "SELECT COALESCE(e.exposure_tenths, 0), COALESCE(e.recipe_version, ?2) FROM photos p "
+            "LEFT JOIN photo_edits e ON e.photo_id = p.id WHERE p.id = ?1;");
         statement.bindText(1, id.toString());
+        statement.bindInt(2, static_cast<int>(EditRecipe { }.version));
         if (!statement.step()) {
             return std::nullopt;
         }
-        return ExposureAdjustment { statement.columnInt(0) };
+        const auto version = static_cast<RecipeVersion>(statement.columnInt(1));
+        if (version != RecipeVersion::Legacy && version != RecipeVersion::LinearRgb) {
+            throw std::runtime_error("The photo has an unsupported render recipe version.");
+        }
+        return EditRecipe { ExposureAdjustment { statement.columnInt(0) }, version };
     }
 
-    bool SqliteCatalogRepository::setPhotoExposure(const PhotoId& id, ExposureAdjustment exposure)
+    bool SqliteCatalogRepository::setPhotoRecipe(const PhotoId& id, EditRecipe recipe)
     {
         auto statement = database_.prepare(
-            "INSERT INTO photo_edits(photo_id, exposure_tenths) "
-            "SELECT id, ?2 FROM photos WHERE id = ?1 "
-            "ON CONFLICT(photo_id) DO UPDATE SET exposure_tenths = excluded.exposure_tenths "
+            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) "
+            "SELECT id, ?2, ?3 FROM photos WHERE id = ?1 "
+            "ON CONFLICT(photo_id) DO UPDATE SET exposure_tenths = excluded.exposure_tenths, "
+            "recipe_version = excluded.recipe_version "
             "RETURNING photo_id;");
         statement.bindText(1, id.toString());
-        statement.bindInt(2, exposure.tenths());
+        statement.bindInt(2, recipe.exposure.tenths());
+        statement.bindInt(3, static_cast<int>(recipe.version));
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.

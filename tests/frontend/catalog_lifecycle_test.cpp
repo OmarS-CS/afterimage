@@ -1,5 +1,7 @@
 #include "frontend/main_window.hpp"
+#include "frontend/export_file.hpp"
 #include "frontend/photo_preview.hpp"
+#include "frontend/photo_edit.hpp"
 #include "frontend/thumbnail_delegate.hpp"
 #include "frontend/qt_path.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
@@ -17,6 +19,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -24,6 +27,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
@@ -1097,6 +1101,10 @@ namespace {
             add(4, unsupported);
             add(5, oversized);
             add(6, missing);
+            add(7, raw);
+            check(repository.setPhotoRecipe(PhotoId::parse(idText(7)).value(),
+                      { ExposureAdjustment { 13 }, RecipeVersion::Legacy }),
+                "Could not save the legacy RAW recipe fixture.");
         }
 
         checkSuccess(window.openCatalog(catalog), "Opening the RAW preview catalog");
@@ -1104,7 +1112,7 @@ namespace {
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
         auto* metadata = window.findChild<QLabel*>(QStringLiteral("rawMetadata"));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
-        check(preview && metadata && list && list->model()->rowCount() == 6,
+        check(preview && metadata && list && list->model()->rowCount() == 7,
             "RAW preview controls are missing.");
         const auto select = [&](int row) { list->setCurrentIndex(list->model()->index(row, 0)); };
         const auto expectRawImage = [&] {
@@ -1129,6 +1137,19 @@ namespace {
             "RAW decoding displaced the readable JPEG companion.");
         select(2);
         expectRawImage();
+        check(blue.save(brokenJpeg, "JPEG"), "Cannot restore the RAW JPEG companion.");
+        const auto changedExport = file("changed-companion.jpg");
+        exportWithDialog(window, changedExport, QStringLiteral("selected source asset changed"));
+        check(
+            !QFileInfo::exists(changedExport), "Export used a companion the preview never showed.");
+        waitFor(
+            [&] {
+                return preview->image().size() == QSize { 20, 30 };
+            },
+            "A newly available companion did not refresh the preview.");
+        exportWithDialog(window, changedExport, QStringLiteral("JPEG exported"));
+        check(QImage { changedExport }.size() == QSize { 20, 30 },
+            "Export did not use the refreshed companion.");
 
         const auto expectFailure = [&](int row, const QString& reason) {
             select(row);
@@ -1141,6 +1162,10 @@ namespace {
         expectFailure(3, QStringLiteral("not supported"));
         expectFailure(4, QStringLiteral("too large"));
         expectFailure(5, QStringLiteral("missing"));
+        select(6);
+        expectRawImage();
+        check(preview->image().pixelColor(17, 11) == QColor { 213, 196, 191 },
+            "The saved legacy RAW recipe changed its fixed reference pixel.");
         select(0);
         checkSuccess(window.openCatalog(nextCatalog), "Switching catalogs while decoding RAW");
         QApplication::processEvents();
@@ -1188,17 +1213,38 @@ namespace {
         // For an sRGB sample of 64, multiplying linear light by 4, 0.5, and 2
         // gives rounded sRGB levels of 125, 44, and 90 respectively.
         exposure->setValue(2.0);
-        check(previewLevel() == 125, "Two stops did not quadruple linear intensity.");
+        waitFor(
+            [&] { return previewLevel() == 125; }, "Two stops did not quadruple linear intensity.");
         exposure->setValue(-1.0);
-        check(previewLevel() == 44, "Minus one stop did not halve linear intensity.");
+        waitFor(
+            [&] { return previewLevel() == 44; }, "Minus one stop did not halve linear intensity.");
         exposure->setValue(0.0);
-        check(preview->image() == base, "Resetting exposure did not reproduce the neutral preview.");
+        waitFor([&] { return preview->image() == base; },
+            "Resetting exposure did not reproduce the neutral preview.");
         exposure->setValue(5.0);
-        check(previewLevel() == 255, "The display preview did not clip an over-range value.");
+        waitFor([&] { return previewLevel() == 255; },
+            "The display preview did not clip an over-range value.");
         exposure->setValue(1.0);
+        waitFor([&] { return previewLevel() == 90; },
+            "One stop did not double the original linear intensity.");
         const auto bright = previewLevel();
-        check(bright == 90, "One stop did not double the original linear intensity.");
         check(readFixture(original) == originalBytes, "Exposure changed the source JPEG bytes.");
+
+        {
+            SqliteDatabase blocker { nativePath(catalog) };
+            SqliteTransaction lock { blocker };
+            exposure->setValue(2.0);
+            exposure->setValue(-1.0);
+            waitFor([&] { return previewLevel() == 44; },
+                "A pending catalog write blocked the latest exposure preview.");
+            const auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+            check(exportButton && !exportButton->isEnabled(),
+                "Export was enabled while exposure was still saving.");
+            exposure->setValue(1.0);
+            waitFor([&] { return previewLevel() == bright; },
+                "A superseded exposure replaced the latest preview.");
+            lock.commit();
+        }
 
         exportWithDialog(window, first, QStringLiteral("JPEG exported"));
         const QImage decoded { first };
@@ -1222,17 +1268,189 @@ namespace {
                 && readFixture(original) == originalBytes,
             "An export collision changed an existing destination or original.");
 
+        const auto resized = root.filePath(QStringLiteral("export-resized.jpg"));
+        auto* quality = window.findChild<QSpinBox*>(QStringLiteral("jpegQuality"));
+        auto* resize = window.findChild<QSpinBox*>(QStringLiteral("jpegResizeEdge"));
+        check(quality && resize && quality->value() == 92 && resize->value() == 0,
+            "JPEG export defaults were incorrect.");
+        quality->setValue(75);
+        resize->setValue(320);
+        exportWithDialog(window, resized, QStringLiteral("JPEG exported"));
+        check(QImage { resized }.size() == QSize { 320, 160 },
+            "JPEG resize changed the aspect ratio.");
+        quality->setValue(92);
+        resize->setValue(0);
+
+        const auto changed = root.filePath(QStringLiteral("export-changed.jpg"));
+        const auto stamp = std::filesystem::last_write_time(nativePath(original));
+        grey.fill(QColor { 96, 96, 96 });
+        check(grey.save(original, "JPEG"), "Cannot replace the temporary JPEG source fixture.");
+        std::filesystem::last_write_time(nativePath(original), stamp);
+        exportWithDialog(window, changed, QStringLiteral("Source changed on disk"));
+        check(!QFileInfo::exists(changed), "Export published bytes the user had not previewed.");
+        waitFor([&] { return !preview->image().isNull() && previewLevel() > bright; },
+            "The replaced JPEG did not refresh the preview.");
+        exportWithDialog(window, changed, QStringLiteral("JPEG exported"));
+        check(QImage { changed }.pixelColor(0, 0).red() > bright,
+            "Export after refresh did not use the new source.");
+
         const auto unavailable = root.filePath(QStringLiteral("exposure-unavailable.jpg"));
+        const auto changedBytes = readFixture(original);
         check(QFile::rename(original, unavailable), "Could not move the temporary source fixture.");
         exportWithDialog(window, failed, QStringLiteral("Could not decode"));
-        check(!QFile::exists(failed) && readFixture(unavailable) == originalBytes
+        check(!QFile::exists(failed) && readFixture(unavailable) == changedBytes
                 && QDir { root.path() }
-                    .entryList({ QStringLiteral(".darkroom-export-*") }, QDir::Dirs | QDir::Hidden)
-                    .isEmpty(),
+                       .entryList({ QStringLiteral(".darkroom-export-*") },
+                           QDir::Files | QDir::Dirs | QDir::Hidden)
+                       .isEmpty(),
             "A failed export left an incomplete output, staging directory, or changed source.");
         check(QFile::rename(unavailable, original),
             "Could not restore the temporary source fixture.");
+        waitFor(
+            [&] { return preview->image().isNull(); }, "A missing source left a stale preview.");
+        auto* refresh = window.findChild<QPushButton*>(QStringLiteral("refreshPreview"));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        waitFor([&] { return refresh && refresh->isEnabled(); },
+            "Missing-source refresh was unavailable.");
+        check(exportButton && !exportButton->isEnabled(),
+            "The invalid preview still allowed exporting.");
+        refresh->click();
+        exportWithDialog(window, failed, QStringLiteral("JPEG exported"));
         window.closeCatalog();
+    }
+
+    void checkJpegExportPublication(const QTemporaryDir& root)
+    {
+        using namespace darkroom::frontend;
+        const auto output = root.filePath(QStringLiteral("export-publication.jpg"));
+        const auto destination = nativePath(output);
+        QString temporary;
+        const auto writePartial = [&](QFile& file) {
+            temporary = file.fileName();
+            check(QFileInfo { temporary }.absolutePath() == root.path(),
+                "The export staging file was outside the destination directory.");
+            check(file.write("partial") == 7, "Could not write the simulated export.");
+        };
+        try {
+            publishExportFile(
+                destination,
+                [&](QFile& file) {
+                    writePartial(file);
+                    throw std::runtime_error("simulated encoder failure");
+                },
+                [](const QString&) {});
+            check(false, "An incomplete export was published.");
+        }
+        catch (const std::runtime_error& failure) {
+            check(std::string { failure.what() } == "simulated encoder failure",
+                "The staged encoder failure was reported incorrectly.");
+        }
+        check(!temporary.isEmpty() && !QFileInfo::exists(temporary) && !QFileInfo::exists(output),
+            "Encoder failure left a partial file.");
+
+        try {
+            publishExportFile(
+                destination,
+                [&](QFile& file) {
+                    writePartial(file);
+                    writeFixture(output, "occupied during encode");
+                },
+                [](const QString&) {});
+            check(false, "A late destination collision was accepted.");
+        }
+        catch (const std::filesystem::filesystem_error& failure) {
+            check(failure.code() == std::errc::file_exists,
+                "The late destination collision was reported incorrectly.");
+        }
+        check(!QFileInfo::exists(temporary) && readFixture(output) == "occupied during encode",
+            "Publication changed an occupied destination or left a staging file.");
+
+        const auto blocked = nativePath(root.filePath(QStringLiteral("export-cleanup-failure.jpg")));
+        try {
+            publishExportFile(blocked, writePartial, [&](const QString& file) {
+                check(QFile::remove(file) && QDir { }.mkdir(file),
+                    "Could not simulate a staging cleanup failure.");
+                writeFixture(QDir { file }.filePath(QStringLiteral("retained")));
+                throw std::runtime_error("simulated validation failure");
+            });
+            check(false, "A failed validation was accepted.");
+        }
+        catch (const std::runtime_error& failure) {
+            const auto message = QString::fromUtf8(failure.what());
+            check(message.contains(QStringLiteral("Temporary export cleanup failed"))
+                    && message.contains(temporary) && message.contains(QStringLiteral("validation failure")),
+                "The cleanup failure did not identify the retained path and original error.");
+        }
+        check(QFileInfo::exists(temporary) && !std::filesystem::exists(blocked),
+            "The simulated cleanup failure did not preserve the recoverable staging path.");
+    }
+
+    void checkOrientedJpegExport(const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto original = root.filePath(QStringLiteral("oriented-source.jpg"));
+        const auto output = root.filePath(QStringLiteral("oriented-export.jpg"));
+        QImage fixture { 37, 23, QImage::Format_RGB32 };
+        for (int y = 0; y < fixture.height(); ++y) {
+            for (int x = 0; x < fixture.width(); ++x) {
+                fixture.setPixelColor(x, y, x < 18 ? Qt::red : Qt::blue);
+            }
+        }
+        fixture.setText(QStringLiteral("Description"), QStringLiteral("private-source-comment"));
+        check(fixture.save(original, "JPEG"), "Could not encode the orientation fixture.");
+        auto bytes = readFixture(original);
+        // APP1 contains one little-endian EXIF Orientation entry with value 6.
+        bytes.insert(2,
+            QByteArray::fromHex(
+                "ffe1002245786966000049492a0008000000010012010300010000000600000000000000"));
+        writeFixture(original, bytes);
+
+        auto library
+            = LibrarySession::create(nativePath(root.filePath(QStringLiteral("oriented.db"))));
+        const auto imported = library->importPlan(library->previewImport({ nativePath(original) }));
+        const auto assets = library->assetsForPhoto(imported.imported.at(0).result.photoId);
+        const auto decoded = readPhotoForExport(assets, {});
+        check(decoded.source && decoded.raster.size() == QSize { 23, 37 },
+            "The EXIF orientation fixture did not rotate.");
+        check(exportPhotoJpeg(assets, {}, *decoded.source, nativePath(output))
+                == JpegExportResult::Published,
+            "The upright JPEG could not be exported.");
+        const QImage exported { output };
+        const auto exportBytes = readFixture(output);
+        check(exported.size() == QSize { 23, 37 } && exported.pixelColor(10, 4).red() > 240
+                && exported.pixelColor(10, 32).blue() > 240
+                && exported.colorSpace() == QColorSpace { QColorSpace::SRgb },
+            "Export did not bake orientation into profiled pixels.");
+        check(bytes.contains("private-source-comment")
+                && !exportBytes.contains("private-source-comment")
+                && !exportBytes.contains(QByteArray("Exif\0\0", 6))
+                && readFixture(original) == bytes,
+            "Export retained private metadata or modified the oriented source.");
+    }
+
+    void checkMaximumJpegExport(const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto original = root.filePath(QStringLiteral("maximum-size.jpg"));
+        const auto output = root.filePath(QStringLiteral("maximum-size-export.jpg"));
+        const QSize dimensions { 8000, 4000 };
+        {
+            QImage fixture { dimensions, QImage::Format_RGB888 };
+            fixture.fill(QColor { 64, 64, 64 });
+            check(fixture.save(original, "JPEG"), "Could not encode the maximum-size fixture.");
+        }
+        auto library
+            = LibrarySession::create(nativePath(root.filePath(QStringLiteral("maximum-size.db"))));
+        const auto imported = library->importPlan(library->previewImport({ nativePath(original) }));
+        const auto assets = library->assetsForPhoto(imported.imported.at(0).result.photoId);
+        const auto revision = SourceRevision {
+            assets.front().id(), assets.front().fingerprint().contentHash, PhotoFileType::Jpeg };
+        check(exportPhotoJpeg(assets, { ExposureAdjustment { 10 } }, revision, nativePath(output))
+                    == JpegExportResult::Published
+                && QImageReader { output }.size() == dimensions,
+            "A maximum-size JPEG did not export at its full dimensions.");
     }
 
     void checkPhotoCulling(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
@@ -1400,6 +1618,9 @@ int main(int argc, char** argv)
         checkJpegPreviews(window, root, first);
         checkRawPreviews(window, root, first);
         checkExposureAndJpegExport(window, root);
+        checkJpegExportPublication(root);
+        checkOrientedJpegExport(root);
+        checkMaximumJpegExport(root);
         checkPhotoCulling(window, root);
         return 0;
     }

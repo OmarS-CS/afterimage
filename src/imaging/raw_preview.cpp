@@ -1,4 +1,5 @@
 #include "raw_preview.hpp"
+#include "core/file_hasher.hpp"
 
 #ifdef _MSC_VER
 // The shared LibRaw header exposes datastream members which this adapter does
@@ -73,7 +74,7 @@ namespace darkroom::imaging {
             int colors = 0;
             int bits = 0;
             decoder.get_mem_image_format(&width, &height, &colors, &bits);
-            if (width <= 0 || height <= 0 || colors != 3 || bits != 8) {
+            if (width <= 0 || height <= 0 || colors != 3 || (bits != 8 && bits != 16)) {
                 return RawStatus::Unreadable;
             }
             if (!fits(
@@ -81,10 +82,19 @@ namespace darkroom::imaging {
                 return RawStatus::TooLarge;
             }
             // Align each RGB scanline so the frontend can read it without repacking.
-            const int stride = (width * 3 + 3) & ~3;
-            RawBitmap bitmap { width, height, stride, { } };
-            bitmap.rgb.resize(static_cast<std::size_t>(stride) * height);
-            const auto status = decoderStatus(decoder.copy_mem_image(bitmap.rgb.data(), stride, 0));
+            const int stride = (width * 3 * (bits / 8) + 3) & ~3;
+            RawBitmap bitmap { width, height, stride, {}, {} };
+            const auto bytes = static_cast<std::size_t>(stride) * height;
+            void* pixels;
+            if (bits == 16) {
+                bitmap.linearRgb.resize(bytes / sizeof(std::uint16_t));
+                pixels = bitmap.linearRgb.data();
+            }
+            else {
+                bitmap.rgb.resize(bytes);
+                pixels = bitmap.rgb.data();
+            }
+            const auto status = decoderStatus(decoder.copy_mem_image(pixels, stride, 0));
             if (status == RawStatus::Ready) {
                 result.image = std::move(bitmap);
             }
@@ -92,28 +102,28 @@ namespace darkroom::imaging {
         }
     } // namespace
 
-    RawInspection inspectRaw(
-        const std::filesystem::path& path, RawRequest request, std::function<bool()> cancelled)
+    RawInspection inspectRaw(const std::filesystem::path& path, RawRequest request,
+        std::function<bool()> cancelled, RecipeVersion version)
     {
-        RawInspection result { RawStatus::Unreadable, { }, { } };
+        RawInspection result { RawStatus::Unreadable, {}, {}, {} };
         try {
             if (isCancelled(cancelled)) {
-                return { RawStatus::Cancelled, { }, { } };
+                return { RawStatus::Cancelled, {}, {}, {} };
             }
             std::error_code error;
             if (!std::filesystem::is_regular_file(path, error)) {
-                return { RawStatus::Unavailable, { }, { } };
+                return { RawStatus::Unavailable, {}, {}, {} };
             }
             std::ifstream input { path, std::ios::binary | std::ios::ate };
             const std::streamoff size = input.tellg();
             if (size < 0) {
-                return { RawStatus::Unavailable, { }, { } };
+                return { RawStatus::Unavailable, {}, {}, {} };
             }
             if (static_cast<std::uint64_t>(size) > maxEncodedBytes) {
-                return { RawStatus::TooLarge, { }, { } };
+                return { RawStatus::TooLarge, {}, {}, {} };
             }
             if (size == 0) {
-                return { RawStatus::Unsupported, { }, { } };
+                return { RawStatus::Unsupported, {}, {}, {} };
             }
 
             // LibRaw's memory stream borrows this buffer until it is destroyed.
@@ -121,7 +131,7 @@ namespace darkroom::imaging {
             input.seekg(0);
             for (std::size_t offset = 0; offset < encoded.size();) {
                 if (isCancelled(cancelled)) {
-                    return { RawStatus::Cancelled, { }, { } };
+                    return { RawStatus::Cancelled, {}, {}, {} };
                 }
                 const auto count = std::min(readChunk, encoded.size() - offset);
                 if (!input.read(reinterpret_cast<char*>(encoded.data() + offset),
@@ -131,6 +141,13 @@ namespace darkroom::imaging {
                 offset += count;
             }
 
+            // Hash the exact bytes before handing their storage to the decoder.
+            const auto contentHash = request == RawRequest::Preview
+                ? std::optional<FileHash> { hashBytes(encoded.data(), encoded.size()) }
+                : std::nullopt;
+            if (isCancelled(cancelled)) {
+                return { RawStatus::Cancelled, {}, {}, {} };
+            }
             auto decoder = std::make_unique<LibRaw>();
             decoder->set_progress_handler(checkProgress, &cancelled);
             // Preview failures are returned to the caller for display.
@@ -139,10 +156,16 @@ namespace darkroom::imaging {
             decoder->imgdata.params.half_size = 1;
             decoder->imgdata.params.output_bps = 8;
             decoder->imgdata.params.output_color = 1;
+            if (version == RecipeVersion::LinearRgb) {
+                decoder->imgdata.params.output_bps = 16;
+                decoder->imgdata.params.gamm[0] = 1.0;
+                decoder->imgdata.params.gamm[1] = 1.0;
+                decoder->imgdata.params.no_auto_bright = 1;
+            }
             result.status
                 = decoderStatus(decoder->open_buffer(encoded.data(), encoded.size()), true);
             if (isCancelled(cancelled)) {
-                return { RawStatus::Cancelled, { }, { } };
+                return { RawStatus::Cancelled, {}, {}, {} };
             }
             if (result.status != RawStatus::Ready) {
                 return result;
@@ -166,9 +189,12 @@ namespace darkroom::imaging {
             }
             if (result.status == RawStatus::Ready && !isCancelled(cancelled)) {
                 result.status = makeBitmap(*decoder, result);
+                if (result.status == RawStatus::Ready) {
+                    result.contentHash = contentHash;
+                }
             }
             if (isCancelled(cancelled) || result.status == RawStatus::Cancelled) {
-                return { RawStatus::Cancelled, { }, { } };
+                return { RawStatus::Cancelled, {}, {}, {} };
             }
             return result;
         }

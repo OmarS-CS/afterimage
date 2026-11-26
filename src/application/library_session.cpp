@@ -52,18 +52,18 @@ namespace darkroom {
         return *updated;
     }
 
-    ExposureAdjustment LibrarySession::photoExposure(const PhotoId& id) const
+    EditRecipe LibrarySession::photoRecipe(const PhotoId& id) const
     {
-        const auto exposure = repository_->findPhotoExposure(id);
-        if (!exposure) {
+        const auto recipe = repository_->findPhotoRecipe(id);
+        if (!recipe) {
             throw std::runtime_error("The selected photo is no longer in the catalog.");
         }
-        return *exposure;
+        return *recipe;
     }
 
-    void LibrarySession::setPhotoExposure(const PhotoId& id, ExposureAdjustment exposure) const
+    void LibrarySession::setPhotoRecipe(const PhotoId& id, EditRecipe recipe) const
     {
-        if (!repository_->setPhotoExposure(id, exposure)) {
+        if (!repository_->setPhotoRecipe(id, recipe)) {
             throw std::runtime_error("The selected photo is no longer in the catalog.");
         }
     }

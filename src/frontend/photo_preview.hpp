@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/asset.hpp"
+#include "core/edit_recipe.hpp"
 #include "core/photo_file_type.hpp"
 #include "imaging/raw_preview.hpp"
 
@@ -22,15 +23,38 @@ namespace darkroom::frontend {
         PhotoFileType primaryType, AssetRole role, const std::filesystem::path& path);
     [[nodiscard]] QImage readBoundedJpeg(
         const std::filesystem::path& path, int maxEdge, PreviewStatus& status);
-    [[nodiscard]] QImage readPhotoForExport(const std::vector<Asset>& assets);
+    struct SourceRevision final {
+        AssetId asset;
+        FileHash contentHash;
+        PhotoFileType decoder;
+
+        friend bool operator==(const SourceRevision& lhs, const SourceRevision& rhs) noexcept
+        {
+            return lhs.asset == rhs.asset && lhs.contentHash == rhs.contentHash
+                && lhs.decoder == rhs.decoder;
+        }
+
+        friend bool operator!=(const SourceRevision& lhs, const SourceRevision& rhs) noexcept
+        {
+            return !(lhs == rhs);
+        }
+    };
 
     struct PhotoPreviewResult final {
         std::vector<PreviewFileState> files;
+        QImage raster;
+        std::optional<SourceRevision> source;
+        bool linearInput { false };
+        bool complete { true };
         QImage image;
+        EditRecipe recipe;
         PreviewStatus status { PreviewStatus::NoJpeg };
         std::optional<imaging::RawStatus> rawStatus;
         std::optional<imaging::RawMetadata> rawMetadata;
     };
+
+    [[nodiscard]] PhotoPreviewResult readPhotoForExport(
+        const std::vector<Asset>& assets, EditRecipe recipe);
 
     class PhotoPreviewLoader final : public QObject {
     public:
@@ -38,15 +62,21 @@ namespace darkroom::frontend {
         PhotoPreviewLoader(Completion completion, QObject* parent);
         ~PhotoPreviewLoader() override;
 
-        void request(std::vector<Asset> assets);
+        void request(std::vector<Asset> assets, EditRecipe recipe);
+        void render(PhotoPreviewResult decoded, EditRecipe recipe);
         void clear();
         [[nodiscard]] bool loading() const noexcept { return active_ || pending_.has_value(); }
 
     private:
+        struct Request final {
+            std::vector<Asset> assets;
+            PhotoPreviewResult decoded;
+        };
+
         void startPending();
 
         Completion completion_;
-        std::optional<std::vector<Asset>> pending_;
+        std::optional<Request> pending_;
         QThread* active_ { nullptr };
         bool discardActive_ { false };
     };

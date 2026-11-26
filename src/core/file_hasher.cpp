@@ -8,6 +8,24 @@
 
 namespace darkroom {
 
+    namespace {
+        FileHash finishHash(SHA256& hasher)
+        {
+            FileHash::Digest digest {};
+            hasher.getHash(digest.data());
+            return FileHash { HashAlgorithm::Sha256, digest };
+        }
+    } // namespace
+
+    FileHash hashBytes(const void* bytes, std::size_t count)
+    {
+        SHA256 hasher;
+        if (count != 0) {
+            hasher.add(bytes, count);
+        }
+        return finishHash(hasher);
+    }
+
     FileHash Sha256FileHasher::hashFile(const std::filesystem::path& path) const
     {
         std::ifstream file { path, std::ios::binary };
@@ -38,11 +56,7 @@ namespace darkroom {
             throw std::runtime_error("Failed while reading file for hashing.");
         }
 
-        FileHash::Digest digest { };
-
-        hasher.getHash(reinterpret_cast<unsigned char*>(digest.data()));
-
-        return FileHash { HashAlgorithm::Sha256, digest };
+        return finishHash(hasher);
     }
 
 } // namespace darkroom

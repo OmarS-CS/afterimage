@@ -10,8 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(DARKROOM_BUILD_TESTS "Build Darkroom tests" ON)
-
-find_package(Qt5 5.15.19 EXACT CONFIG REQUIRED COMPONENTS Widgets)
+option(DARKROOM_BUILD_DESKTOP "Build the Qt desktop application" ON)
 
 include(FetchContent)
 if(POLICY CMP0135)
@@ -138,49 +137,56 @@ endif()
 # Qt desktop application
 # ---------------------------------------------------------
 
-FetchContent_Declare(
-    libraw
-    URL https://www.libraw.org/data/LibRaw-0.22.3.tar.gz
-    URL_HASH SHA256=789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
-)
+add_library(darkroom-render STATIC src/imaging/linear_rgb.cpp)
+target_include_directories(darkroom-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-FetchContent_GetProperties(libraw)
-if(NOT libraw_POPULATED)
-    FetchContent_Populate(libraw)
-endif()
+if(DARKROOM_BUILD_DESKTOP)
+    find_package(Qt5 5.15.19 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 
-# Use the qualified upstream source list and built-in decoders. Keep the
-# replaceable runtime separate from Darkroom and retain upstream notices.
-file(READ "${libraw_SOURCE_DIR}/Makefile.am" libraw_makefile)
-string(REGEX MATCH "lib_libraw_a_SOURCES = [^=]*lib_libraw_r_a_CXXFLAGS"
-    libraw_source_block "${libraw_makefile}")
-string(REGEX MATCHALL "src/[a-zA-Z0-9_/]+[.]cpp" libraw_sources "${libraw_source_block}")
-list(TRANSFORM libraw_sources PREPEND "${libraw_SOURCE_DIR}/")
+    FetchContent_Declare(
+        libraw
+        URL https://www.libraw.org/data/LibRaw-0.22.3.tar.gz
+        URL_HASH SHA256=789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
+    )
 
-# Apply the small 0.22.3 fixes in the build tree, including when the source
-# tree is provided by a cache. Resolve quoted includes from the original file.
-function(libraw_build_copy path before after)
-    set(original "${libraw_SOURCE_DIR}/${path}")
-    set(generated "${CMAKE_CURRENT_BINARY_DIR}/libraw-compat/${path}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
-    file(READ "${original}" contents)
-    string(FIND "${contents}" "${before}" replacement_offset)
-    if(replacement_offset EQUAL -1)
-        message(FATAL_ERROR "The LibRaw 0.22.3 compatibility fix no longer matches ${path}")
+    FetchContent_GetProperties(libraw)
+    if(NOT libraw_POPULATED)
+        FetchContent_Populate(libraw)
     endif()
-    string(REPLACE "${before}" "${after}" contents "${contents}")
-    file(GENERATE OUTPUT "${generated}" CONTENT
-        "// Modified by the Untitled Digital Darkroom project. See THIRD_PARTY_NOTICES.md.\n${contents}")
-    get_filename_component(original_dir "${original}" DIRECTORY)
-    set_source_files_properties("${generated}" PROPERTIES INCLUDE_DIRECTORIES "${original_dir}")
-    list(REMOVE_ITEM libraw_sources "${original}")
-    list(APPEND libraw_sources "${generated}")
-    set(libraw_sources "${libraw_sources}" PARENT_SCOPE)
-endfunction()
 
-libraw_build_copy(src/decompressors/losslessjpeg.cpp
-    "#define ZERO(a)" "#undef ZERO\n#define ZERO(a)")
-libraw_build_copy(src/write/file_write.cpp [=[
+    # Use the qualified upstream source list and built-in decoders. Keep the
+    # replaceable runtime separate from Darkroom and retain upstream notices.
+    file(READ "${libraw_SOURCE_DIR}/Makefile.am" libraw_makefile)
+    string(REGEX MATCH "lib_libraw_a_SOURCES = [^=]*lib_libraw_r_a_CXXFLAGS"
+        libraw_source_block "${libraw_makefile}")
+    string(REGEX MATCHALL "src/[a-zA-Z0-9_/]+[.]cpp" libraw_sources "${libraw_source_block}")
+    list(TRANSFORM libraw_sources PREPEND "${libraw_SOURCE_DIR}/")
+
+    # Apply the small 0.22.3 fixes in the build tree, including when the source
+    # tree is provided by a cache. Resolve quoted includes from the original file.
+    function(libraw_build_copy path before after)
+        set(original "${libraw_SOURCE_DIR}/${path}")
+        set(generated "${CMAKE_CURRENT_BINARY_DIR}/libraw-compat/${path}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+        file(READ "${original}" contents)
+        string(FIND "${contents}" "${before}" replacement_offset)
+        if(replacement_offset EQUAL -1)
+            message(FATAL_ERROR "The LibRaw 0.22.3 compatibility fix no longer matches ${path}")
+        endif()
+        string(REPLACE "${before}" "${after}" contents "${contents}")
+        file(GENERATE OUTPUT "${generated}" CONTENT
+            "// Modified by the Untitled Digital Darkroom project. See THIRD_PARTY_NOTICES.md.\n${contents}")
+        get_filename_component(original_dir "${original}" DIRECTORY)
+        set_source_files_properties("${generated}" PROPERTIES INCLUDE_DIRECTORIES "${original_dir}")
+        list(REMOVE_ITEM libraw_sources "${original}")
+        list(APPEND libraw_sources "${generated}")
+        set(libraw_sources "${libraw_sources}" PARENT_SCOPE)
+    endfunction()
+
+    libraw_build_copy(src/decompressors/losslessjpeg.cpp
+        "#define ZERO(a)" "#undef ZERO\n#define ZERO(a)")
+    # Keep the literal indentation to match the pinned source.
+    libraw_build_copy(src/write/file_write.cpp [=[
   sprintf(th->date, "%04d:%02d:%02d %02d:%02d:%02d", t->tm_year + 1900,
           t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min, t->tm_sec);
 ]=] [=[
@@ -188,45 +194,48 @@ libraw_build_copy(src/write/file_write.cpp [=[
     th->date[0] = '\0';
 ]=])
 
-add_library(darkroom-libraw SHARED ${libraw_sources})
-target_include_directories(darkroom-libraw SYSTEM PUBLIC "${libraw_SOURCE_DIR}")
-target_compile_definitions(darkroom-libraw PRIVATE LIBRAW_BUILDLIB LIBRAW_CALLOC_RAWSTORE)
-if(MSVC)
-    target_compile_definitions(darkroom-libraw
-        PRIVATE WIN32 WINVER=0x0601 _WIN32_WINNT=0x0601 NOMINMAX _CRT_SECURE_NO_WARNINGS)
-    target_compile_options(darkroom-libraw PRIVATE /utf-8)
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    # Fuji serial strings deliberately use bounded snprintf and can be clipped.
-    set_source_files_properties("${libraw_SOURCE_DIR}/src/metadata/fuji.cpp"
-        PROPERTIES COMPILE_OPTIONS -Wno-format-truncation)
+    add_library(darkroom-libraw SHARED ${libraw_sources})
+    target_include_directories(darkroom-libraw SYSTEM PUBLIC "${libraw_SOURCE_DIR}")
+    target_compile_definitions(darkroom-libraw PRIVATE LIBRAW_BUILDLIB LIBRAW_CALLOC_RAWSTORE)
+    if(MSVC)
+        target_compile_definitions(darkroom-libraw
+            PRIVATE WIN32 WINVER=0x0601 _WIN32_WINNT=0x0601 NOMINMAX _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(darkroom-libraw PRIVATE /utf-8)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # Fuji serial strings deliberately use bounded snprintf and can be clipped.
+        set_source_files_properties("${libraw_SOURCE_DIR}/src/metadata/fuji.cpp"
+            PROPERTIES COMPILE_OPTIONS -Wno-format-truncation)
+    endif()
+    foreach(notice IN ITEMS COPYRIGHT LICENSE.LGPL LICENSE.CDDL)
+        configure_file("${libraw_SOURCE_DIR}/${notice}" "libraw-notices/${notice}" COPYONLY)
+    endforeach()
+
+    add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp)
+    target_include_directories(darkroom-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw darkroom-core)
+    if(MSVC)
+        target_compile_options(darkroom-imaging PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(darkroom-imaging PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_library(darkroom-qt-shell STATIC
+        src/frontend/catalog_photo_model.cpp
+        src/frontend/export_file.cpp
+        src/frontend/import_preview_dialog.cpp
+        src/frontend/import_recovery_dialog.cpp
+        src/frontend/import_worker.cpp
+        src/frontend/main_window.cpp
+        src/frontend/photo_edit.cpp
+        src/frontend/photo_preview.cpp
+        src/frontend/thumbnail_delegate.cpp
+    )
+    target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets
+        PRIVATE darkroom-imaging darkroom-render)
+
+    add_executable(darkroom WIN32 src/frontend/main.cpp)
+    target_link_libraries(darkroom PRIVATE darkroom-qt-shell)
 endif()
-foreach(notice IN ITEMS COPYRIGHT LICENSE.LGPL LICENSE.CDDL)
-    configure_file("${libraw_SOURCE_DIR}/${notice}" "libraw-notices/${notice}" COPYONLY)
-endforeach()
-
-add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp)
-target_include_directories(darkroom-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw)
-if(MSVC)
-    target_compile_options(darkroom-imaging PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(darkroom-imaging PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-add_library(darkroom-qt-shell STATIC
-    src/frontend/catalog_photo_model.cpp
-    src/frontend/import_preview_dialog.cpp
-    src/frontend/import_recovery_dialog.cpp
-    src/frontend/import_worker.cpp
-    src/frontend/main_window.cpp
-    src/frontend/photo_edit.cpp
-    src/frontend/photo_preview.cpp
-    src/frontend/thumbnail_delegate.cpp
-)
-target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets PRIVATE darkroom-imaging)
-
-add_executable(darkroom WIN32 src/frontend/main.cpp)
-target_link_libraries(darkroom PRIVATE darkroom-qt-shell)
 
 # ---------------------------------------------------------
 # Tests
@@ -255,6 +264,7 @@ if(DARKROOM_BUILD_TESTS)
         tests/core/asset_tests.cpp
         tests/core/photo_tests.cpp
         tests/core/photo_file_type_tests.cpp
+        tests/imaging/linear_rgb_tests.cpp
 
         tests/application/managed_copy_import_tests.cpp
         tests/application/managed_move_import_tests.cpp
@@ -278,30 +288,33 @@ if(DARKROOM_BUILD_TESTS)
     target_link_libraries(darkroom-tests
         PRIVATE
             darkroom-core
+            darkroom-render
             GTest::gtest_main
     )
 
     include(GoogleTest)
     gtest_discover_tests(darkroom-tests)
 
-    add_executable(darkroom-qt-probe tests/frontend/qt_compatibility_probe.cpp)
-    target_link_libraries(darkroom-qt-probe PRIVATE darkroom-core Qt5::Widgets)
+    if(DARKROOM_BUILD_DESKTOP)
+        add_executable(darkroom-qt-probe tests/frontend/qt_compatibility_probe.cpp)
+        target_link_libraries(darkroom-qt-probe PRIVATE darkroom-core Qt5::Widgets)
 
-    add_executable(darkroom-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
-    target_link_libraries(darkroom-qt-shell-test PRIVATE darkroom-qt-shell)
+        add_executable(darkroom-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
+        target_link_libraries(darkroom-qt-shell-test PRIVATE darkroom-qt-shell)
 
-    set(qt_test_runner "${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend/run_offscreen_test.cmake")
-    add_test(NAME DarkroomQt.OffscreenSmoke COMMAND "${CMAKE_COMMAND}"
-        "-Dtest_executable=$<TARGET_FILE:darkroom-qt-probe>"
-        "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
-        -Dtest_timeout=20
-        -P "${qt_test_runner}")
-    add_test(NAME DarkroomQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
-        "-Dtest_executable=$<TARGET_FILE:darkroom-qt-shell-test>"
-        "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
-        -Dtest_timeout=90
-        -P "${qt_test_runner}")
-    # Let the runner stop its child and report the error before CTest stops the runner.
-    set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
-    set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 105)
+        set(qt_test_runner "${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend/run_offscreen_test.cmake")
+        add_test(NAME DarkroomQt.OffscreenSmoke COMMAND "${CMAKE_COMMAND}"
+            "-Dtest_executable=$<TARGET_FILE:darkroom-qt-probe>"
+            "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
+            -Dtest_timeout=20
+            -P "${qt_test_runner}")
+        add_test(NAME DarkroomQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
+            "-Dtest_executable=$<TARGET_FILE:darkroom-qt-shell-test>"
+            "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
+            -Dtest_timeout=90
+            -P "${qt_test_runner}")
+        # Let the runner stop its child and report the error before CTest stops the runner.
+        set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
+        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 105)
+    endif()
 endif()

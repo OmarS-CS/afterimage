@@ -147,7 +147,7 @@ TEST(LibrarySessionTests, OpensUnstampedCatalogsAndPreservesPhotosAndAssets)
         EXPECT_EQ(photos.front().primaryAsset->id(), priorAsset.id());
         EXPECT_EQ(photos.front().primaryAsset->fingerprint(), priorAsset.fingerprint());
         EXPECT_EQ(photos.front().primaryAsset->path(), jpeg);
-        EXPECT_EQ(library->photoExposure(photoId).tenths(), 0);
+        EXPECT_EQ(library->photoRecipe(photoId), EditRecipe {});
         SqliteDatabase reopened { catalog };
         EXPECT_EQ(catalogSchemaVersion(reopened), CATALOG_SCHEMA_VERSION);
     }
@@ -163,22 +163,55 @@ TEST(LibrarySessionTests, SavesAndResetsExposureIndependentlyOfCulling)
         const auto session = LibrarySession::create(catalog);
         const auto id
             = session->importPlan(session->previewImport({ jpeg })).imported.at(0).result.photoId;
-        EXPECT_EQ(session->photoExposure(id).tenths(), 0);
+        EXPECT_EQ(session->photoRecipe(id), EditRecipe {});
         (void)session->updatePhotoCulling(id, { 3, true, PickState::Picked });
-        session->setPhotoExposure(id, ExposureAdjustment { -13 });
+        session->setPhotoRecipe(id, { ExposureAdjustment { -13 } });
         return id;
     }();
     {
         const auto session = LibrarySession::open(catalog);
-        EXPECT_EQ(session->photoExposure(id).tenths(), -13);
+        EXPECT_EQ(session->photoRecipe(id).exposure.tenths(), -13);
+        EXPECT_EQ(session->photoRecipe(id).version, RecipeVersion::LinearRgb);
         const auto photo = session->listPhotos().at(0).photo;
         EXPECT_EQ(photo.rating(), 3);
         EXPECT_TRUE(photo.favourite());
         EXPECT_EQ(photo.pickState(), PickState::Picked);
         EXPECT_THROW((void)ExposureAdjustment { 51 }, std::invalid_argument);
-        session->setPhotoExposure(id, ExposureAdjustment { });
+        session->setPhotoRecipe(id, EditRecipe {});
     }
-    EXPECT_EQ(LibrarySession::open(catalog)->photoExposure(id).tenths(), 0);
+    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), EditRecipe {});
+}
+
+TEST(LibrarySessionTests, MigratesSavedRecipesFromSchemaFive)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    const auto jpeg = root.path / "scene.jpg";
+    writeFile(jpeg, "photo contents");
+    const auto id = [&] {
+        const auto session = LibrarySession::create(catalog);
+        return session->importPlan(session->previewImport({ jpeg })).imported.at(0).result.photoId;
+    }();
+    {
+        SqliteDatabase database { catalog };
+        database.execute(R"sql(
+            DROP TABLE photo_edits;
+            CREATE TABLE photo_edits (
+                photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50)
+            ) STRICT;
+            INSERT INTO photo_edits SELECT id, -13 FROM photos;
+            PRAGMA user_version = 5;
+        )sql");
+    }
+    auto session = LibrarySession::open(catalog);
+    auto recipe = session->photoRecipe(id);
+    EXPECT_EQ(recipe.version, RecipeVersion::Legacy);
+    EXPECT_EQ(recipe.exposure.tenths(), -13);
+    recipe.exposure = ExposureAdjustment { 10 };
+    session->setPhotoRecipe(id, recipe);
+    session.reset();
+    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), recipe);
 }
 
 TEST(LibrarySessionTests, RelinkChecksContentsAndPreservesIdentity)

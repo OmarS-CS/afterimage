@@ -146,10 +146,14 @@ TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndEdits)
 
     EXPECT_THROW(
         database.execute(
-            "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 51);"),
+            "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 51, 2);"),
+        SqliteError);
+    EXPECT_THROW(
+        database.execute(
+            "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 3);"),
         SqliteError);
     database.execute(
-        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 50);");
+        "INSERT INTO photo_edits VALUES ('550e8400-e29b-41d4-a716-446655440000', 50, 2);");
     database.execute("DELETE FROM photos WHERE id = "
                      "'550e8400-e29b-41d4-a716-446655440000';");
 

@@ -30,8 +30,8 @@ namespace darkroom {
             const PhotoId& id, const CatalogPhotoFilter& filter) const;
         [[nodiscard]] Photo updatePhotoCulling(
             const PhotoId& id, const PhotoCullingChange& change) const;
-        [[nodiscard]] ExposureAdjustment photoExposure(const PhotoId& id) const;
-        void setPhotoExposure(const PhotoId& id, ExposureAdjustment exposure) const;
+        [[nodiscard]] EditRecipe photoRecipe(const PhotoId& id) const;
+        void setPhotoRecipe(const PhotoId& id, EditRecipe recipe) const;
         [[nodiscard]] std::vector<Asset> assetsForPhoto(const PhotoId& id) const;
         [[nodiscard]] Asset relinkMissingAsset(
             const Asset& expected, const std::filesystem::path& replacement) const;

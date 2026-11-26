@@ -42,6 +42,8 @@ QT_PLUGIN_PATH="$qt/plugins" ./out/build/linux/darkroom
 ```
 
 To build without the test executables, add `-DDARKROOM_BUILD_TESTS=OFF` at configure time.
+For a backend-only build without Qt or LibRaw, use a separate build directory and add
+`-DDARKROOM_BUILD_DESKTOP=OFF`.
 
 ## Contributing
 

@@ -31,6 +31,7 @@
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QStatusBar>
+#include <QSpinBox>
 #include <QThread>
 #include <QSplitter>
 #include <QTimer>
@@ -47,6 +48,11 @@ namespace darkroom::frontend {
     namespace {
         struct RelinkOutcome final {
             std::optional<Asset> asset;
+            QString error;
+        };
+
+        struct ExportOutcome final {
+            std::optional<JpegExportResult> result;
             QString error;
         };
     } // namespace
@@ -70,6 +76,9 @@ namespace darkroom::frontend {
               [this](PhotoPreviewResult result) { showPhotoPreview(std::move(result)); }, this } },
           exposureInput_ { new QDoubleSpinBox { browser_ } },
           exportJpegButton_ { new QPushButton { tr("Export JPEG..."), browser_ } },
+          refreshPreviewButton_ { new QPushButton { tr("Refresh Preview"), browser_ } },
+          jpegQuality_ { new QSpinBox { browser_ } },
+          jpegResizeEdge_ { new QSpinBox { browser_ } },
           assetList_ { new QTreeWidget { browser_ } },
           relinkAssetButton_ { new QPushButton { tr("Relink Missing Asset..."), browser_ } },
           showAllPhotos_ { new QPushButton { tr("Show all photos"), browser_ } },
@@ -232,14 +241,36 @@ namespace darkroom::frontend {
         exposureInput_->setSuffix(tr(" EV"));
         exposureInput_->setKeyboardTracking(false);
         exportJpegButton_->setObjectName(QStringLiteral("exportJpeg"));
+        refreshPreviewButton_->setObjectName(QStringLiteral("refreshPreview"));
         editing->addWidget(exposureLabel);
         editing->addWidget(exposureInput_);
         editing->addStretch(1);
+        editing->addWidget(refreshPreviewButton_);
         editing->addWidget(exportJpegButton_);
         assetLayout->addLayout(editing);
+        auto* exportOptions = new QHBoxLayout;
+        auto* qualityLabel = new QLabel { tr("JPEG &quality"), assetPane };
+        qualityLabel->setBuddy(jpegQuality_);
+        jpegQuality_->setObjectName(QStringLiteral("jpegQuality"));
+        jpegQuality_->setRange(0, 100);
+        jpegQuality_->setValue(JpegExportOptions { }.quality);
+        auto* resizeLabel = new QLabel { tr("Maximum &edge"), assetPane };
+        resizeLabel->setBuddy(jpegResizeEdge_);
+        jpegResizeEdge_->setObjectName(QStringLiteral("jpegResizeEdge"));
+        jpegResizeEdge_->setRange(0, JpegExportOptions::maxEdge);
+        jpegResizeEdge_->setSpecialValueText(tr("Native size"));
+        jpegResizeEdge_->setSuffix(tr(" px"));
+        exportOptions->addWidget(qualityLabel);
+        exportOptions->addWidget(jpegQuality_);
+        exportOptions->addWidget(resizeLabel);
+        exportOptions->addWidget(jpegResizeEdge_);
+        exportOptions->addStretch(1);
+        assetLayout->addLayout(exportOptions);
         connect(exposureInput_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             &MainWindow::changeExposure);
         connect(exportJpegButton_, &QPushButton::clicked, this, &MainWindow::chooseJpegExport);
+        connect(refreshPreviewButton_, &QPushButton::clicked, this,
+            [this] { showPhotoDetails(photoList_->currentIndex()); });
         assetLayout->addWidget(detailsMessage_);
         assetList_->setObjectName(QStringLiteral("photoAssets"));
         assetList_->setAccessibleName(tr("Selected photo assets"));
@@ -285,13 +316,17 @@ namespace darkroom::frontend {
             relinkWorker_->wait();
         }
         if (exportWorker_) {
+            exportWorker_->requestInterruption();
             exportWorker_->wait();
+        }
+        if (editSaveWorker_) {
+            editSaveWorker_->wait();
         }
     }
 
     void MainWindow::closeEvent(QCloseEvent* event)
     {
-        if (reviewingRecovery_ || relinkWorker_ || exportWorker_) {
+        if (reviewingRecovery_ || relinkWorker_) {
             event->ignore();
             return;
         }
@@ -300,7 +335,23 @@ namespace darkroom::frontend {
             event->ignore();
             return;
         }
+        if (exportWorker_ || editSaveWorker_) {
+            closeWhenIdle_ = true;
+            if (exportWorker_) {
+                exportWorker_->requestInterruption();
+            }
+            event->ignore();
+            return;
+        }
         QMainWindow::closeEvent(event);
+    }
+
+    void MainWindow::closeIfReady()
+    {
+        if (closeWhenIdle_ && !editSaveWorker_ && !exportWorker_) {
+            closeWhenIdle_ = false;
+            close();
+        }
     }
 
     QString MainWindow::catalogPath() const
@@ -345,8 +396,8 @@ namespace darkroom::frontend {
         if (relinkWorker_) {
             return tr("Wait for asset verification to finish before changing catalogs.");
         }
-        if (exportWorker_) {
-            return tr("Wait for the JPEG export to finish before changing catalogs.");
+        if (editSaveWorker_) {
+            return tr("Wait for exposure to finish saving before changing catalogs.");
         }
         const auto explainFailure = [&](const QString& detail) {
             if (operation == CatalogOperation::Create) {
@@ -862,12 +913,14 @@ namespace darkroom::frontend {
 
     void MainWindow::showPhotoDetails(const QModelIndex& selected)
     {
-        if (importWorker_ || relinkWorker_ || exportWorker_) {
+        if (importWorker_ || relinkWorker_ || editSaveWorker_) {
             return;
         }
         previewLoader_->clear();
-        selectedExposure_.reset();
-        basePreview_ = { };
+        refreshAfterSave_ = false;
+        selectedRecipe_.reset();
+        editPhoto_.reset();
+        preview_.reset();
         photoPreview_->showPreview({ }, tr("Select a photo to preview."));
         rawMetadata_->clear();
         rawMetadata_->hide();
@@ -885,7 +938,9 @@ namespace darkroom::frontend {
 
         try {
             displayedAssets_ = library_->assetsForPhoto(summary->photo.id());
-            selectedExposure_ = library_->photoExposure(summary->photo.id());
+            savedRecipe_ = library_->photoRecipe(summary->photo.id());
+            selectedRecipe_ = savedRecipe_;
+            editPhoto_ = summary->photo.id();
             updateEditControls();
             bool hasPrimary = false;
             for (const auto& asset : displayedAssets_) {
@@ -903,11 +958,12 @@ namespace darkroom::frontend {
             }
             else {
                 photoPreview_->showPreview({ }, tr("Loading preview..."));
-                previewLoader_->request(displayedAssets_);
+                previewLoader_->request(displayedAssets_, *selectedRecipe_);
             }
         }
         catch (const std::exception& error) {
-            selectedExposure_.reset();
+            selectedRecipe_.reset();
+            editPhoto_.reset();
             updateEditControls();
             displayedAssets_.clear();
             assetList_->clear();
@@ -959,14 +1015,24 @@ namespace darkroom::frontend {
             row->setData(0, Qt::UserRole, state == PreviewFileState::Missing);
         }
         updateRelinkControl();
-        basePreview_ = std::move(result.image);
-        updateEditControls();
-        if (!basePreview_.isNull()) {
-            showEditedPreview();
+        preview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
+        if (!preview_->image.isNull()) {
+            if (selectedRecipe_ && preview_->recipe == *selectedRecipe_) {
+                photoPreview_->showPreview(preview_->image, {});
+            }
+            else if (!previewLoader_->loading()) {
+                showEditedPreview();
+            }
+            updateEditControls();
             return;
         }
-        if (result.rawStatus) {
-            switch (*result.rawStatus) {
+        updateEditControls();
+        if (!preview_->raster.isNull()) {
+            photoPreview_->showPreview({}, tr("Could not render the preview."));
+            return;
+        }
+        if (preview_->rawStatus) {
+            switch (*preview_->rawStatus) {
             case imaging::RawStatus::Unavailable:
                 photoPreview_->showPreview({ }, tr("The RAW file is missing or unavailable."));
                 return;
@@ -985,7 +1051,7 @@ namespace darkroom::frontend {
                 break;
             }
         }
-        switch (result.status) {
+        switch (preview_->status) {
         case PreviewStatus::NoJpeg:
             photoPreview_->showPreview({ }, tr("No JPEG preview is available for this photo."));
             break;
@@ -1003,102 +1069,185 @@ namespace darkroom::frontend {
 
     bool MainWindow::catalogBusy() const noexcept
     {
-        return importWorker_ || relinkWorker_ || exportWorker_ || reviewingRecovery_;
+        return importWorker_ || relinkWorker_ || editSaveWorker_ || reviewingRecovery_;
     }
 
     void MainWindow::updateEditControls()
     {
         const QSignalBlocker block { exposureInput_ };
-        const double stops = selectedExposure_ ? selectedExposure_->tenths() / 10.0 : 0.0;
+        const double stops = selectedRecipe_ ? selectedRecipe_->exposure.tenths() / 10.0 : 0.0;
         if (exposureInput_->value() != stops) {
             exposureInput_->setValue(stops);
         }
-        const bool editable = selectedExposure_.has_value() && !catalogBusy();
+        const bool editable
+            = selectedRecipe_ && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
-        exportJpegButton_->setEnabled(
-            editable && !previewLoader_->loading() && !basePreview_.isNull());
+        refreshPreviewButton_->setEnabled(
+            editable && !editSaveWorker_ && !previewLoader_->loading());
+        jpegQuality_->setEnabled(editable);
+        jpegResizeEdge_->setEnabled(editable);
+        exportJpegButton_->setEnabled(editable && !editSaveWorker_ && !exportWorker_
+            && !previewLoader_->loading() && preview_ && preview_->source
+            && preview_->recipe == *selectedRecipe_ && !preview_->image.isNull());
     }
 
     void MainWindow::changeExposure(double stops)
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
-        if (!photo || !library_ || !selectedExposure_ || catalogBusy()) {
+        if (!photo || !library_ || !selectedRecipe_ || editPhoto_ != photo->photo.id()
+            || importWorker_ || relinkWorker_ || reviewingRecovery_) {
             return;
         }
-        try {
-            const ExposureAdjustment exposure { qRound(stops * 10.0) };
-            library_->setPhotoExposure(photo->photo.id(), exposure);
-            selectedExposure_ = exposure;
-            if (!basePreview_.isNull()) {
-                showEditedPreview();
+        selectedRecipe_->exposure = ExposureAdjustment { qRound(stops * 10.0) };
+        showEditedPreview();
+        saveExposure();
+        updateEditControls();
+    }
+
+    void MainWindow::saveExposure()
+    {
+        if (editSaveWorker_ || *selectedRecipe_ == savedRecipe_) {
+            return;
+        }
+        const auto recipe = *selectedRecipe_;
+        const auto error = std::make_shared<QString>();
+        auto* worker = QThread::create([session = library_.get(), id = *editPhoto_, recipe, error] {
+            try {
+                session->setPhotoRecipe(id, recipe);
             }
-        }
-        catch (const std::exception& error) {
-            updateEditControls();
-            statusBar()->showMessage(
-                tr("Could not save exposure. %1").arg(QString::fromUtf8(error.what())), 8000);
-        }
+            catch (const std::exception& failure) {
+                *error = QString::fromUtf8(failure.what());
+            }
+        });
+        worker->setParent(this);
+        editSaveWorker_ = worker;
+        connect(worker, &QThread::finished, this, [this, worker, recipe, error] {
+            worker->wait();
+            editSaveWorker_ = nullptr;
+            worker->deleteLater();
+            if (error->isEmpty()) {
+                savedRecipe_ = recipe;
+                saveExposure();
+            }
+            else {
+                closeWhenIdle_ = false;
+                selectedRecipe_ = savedRecipe_;
+                showEditedPreview();
+                statusBar()->showMessage(tr("Could not save exposure. %1").arg(*error), 8000);
+            }
+            const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
+            if (!editSaveWorker_
+                && (refreshAfterSave_ || !photo || editPhoto_ != photo->photo.id())) {
+                showPhotoDetails(photoList_->currentIndex());
+            }
+            updateImportControls();
+            closeIfReady();
+        });
+        updateImportControls();
+        worker->start();
     }
 
     void MainWindow::showEditedPreview()
     {
-        photoPreview_->showPreview(
-            applyExposure(basePreview_, selectedExposure_.value_or(ExposureAdjustment { })),
-            tr("Could not render the preview."));
+        if (preview_ && preview_->complete && !preview_->raster.isNull()) {
+            previewLoader_->render(*preview_, *selectedRecipe_);
+        }
     }
 
     void MainWindow::chooseJpegExport()
     {
-        if (!exportJpegButton_->isEnabled() || !selectedExposure_) {
+        if (!exportJpegButton_->isEnabled()) {
             return;
         }
         const auto* session = library_.get();
         const QPersistentModelIndex selected { photoList_->currentIndex() };
         QFileDialog dialog { this, tr("Export JPEG"), QFileInfo(catalogPath()).absolutePath(),
-            tr("JPEG images (*.jpg *.jpeg)") };
+            tr("JPEG images (*.jpg *.jpeg *.jpe)") };
         dialog.setAcceptMode(QFileDialog::AcceptSave);
         dialog.setFileMode(QFileDialog::AnyFile);
         dialog.setDefaultSuffix(QStringLiteral("jpg"));
         dialog.setOption(QFileDialog::DontConfirmOverwrite);
         if (dialog.exec() != QDialog::Accepted || library_.get() != session
-            || selected != photoList_->currentIndex() || !exportJpegButton_->isEnabled()
-            || !selectedExposure_) {
+            || selected != photoList_->currentIndex() || !exportJpegButton_->isEnabled()) {
             return;
         }
         const auto chosen = dialog.selectedFiles().value(0);
         if (chosen.isEmpty()) {
             return;
         }
-        const auto error = std::make_shared<QString>();
-        auto* worker = QThread::create(
-            [assets = displayedAssets_, exposure = *selectedExposure_, chosen, error] {
-                try {
-                    exportPhotoJpeg(assets, exposure, nativePath(chosen));
-                }
-                catch (const std::filesystem::filesystem_error& failure) {
-                    *error = failure.code() == std::errc::file_exists
-                        ? tr("An entry already exists at that location. Choose a new filename.")
-                        : QString::fromLocal8Bit(failure.what());
-                }
-                catch (const std::exception& failure) {
-                    *error = QString::fromUtf8(failure.what());
-                }
-            });
+        std::vector<Asset> assets;
+        try {
+            assets = library_->assetsForPhoto(*editPhoto_);
+        }
+        catch (const std::exception& failure) {
+            statusBar()->showMessage(
+                tr("Could not load the export source. %1").arg(QString::fromUtf8(failure.what())),
+                8000);
+            return;
+        }
+        const auto outcome = std::make_shared<ExportOutcome>();
+        const JpegExportOptions options { jpegQuality_->value(), jpegResizeEdge_->value() };
+        auto* worker = QThread::create([assets = std::move(assets), recipe = preview_->recipe,
+                                           revision = *preview_->source, chosen, options, outcome] {
+            try {
+                outcome->result
+                    = exportPhotoJpeg(assets, recipe, revision, nativePath(chosen), options);
+            }
+            catch (const std::filesystem::filesystem_error& failure) {
+                outcome->error = failure.code() == std::errc::file_exists
+                    ? tr("An entry already exists at that location. Choose a new filename.")
+                    : QString::fromLocal8Bit(failure.what());
+            }
+            catch (const std::exception& failure) {
+                outcome->error = QString::fromUtf8(failure.what());
+            }
+        });
         worker->setParent(this);
         exportWorker_ = worker;
-        connect(worker, &QThread::finished, this, [this, worker, selected, chosen, error] {
+        connect(worker, &QThread::finished, this, [this, worker, selected, chosen, outcome] {
             worker->wait();
             exportWorker_ = nullptr;
             worker->deleteLater();
-            if (selected != photoList_->currentIndex()) {
-                showPhotoDetails(photoList_->currentIndex());
+            QString message;
+            if (outcome->result == JpegExportResult::Published) {
+                message = tr("JPEG exported to %1").arg(chosen);
             }
-            updateImportControls();
-            statusBar()->showMessage(error->isEmpty() ? tr("JPEG exported to %1").arg(chosen)
-                                                      : tr("Could not export JPEG. %1").arg(*error),
-                8000);
+            else if (outcome->result) {
+                if (selected.isValid() && selected == photoList_->currentIndex()) {
+                    // A pending save owns the session. Its completion will refresh this selection.
+                    if (editSaveWorker_) {
+                        refreshAfterSave_ = true;
+                        previewLoader_->clear();
+                        preview_.reset();
+                    }
+                    else {
+                        showPhotoDetails(photoList_->currentIndex());
+                    }
+                }
+                switch (*outcome->result) {
+                case JpegExportResult::SourceChanged:
+                    message = tr("Source changed on disk. The preview must refresh before export.");
+                    break;
+                case JpegExportResult::CompanionChanged:
+                    message = tr("The selected source asset changed. The preview must refresh "
+                                 "before export.");
+                    break;
+                case JpegExportResult::SourceUnavailable:
+                    message = tr("Could not decode the export source. Refresh the preview when it "
+                                 "is available.");
+                    break;
+                case JpegExportResult::Published:
+                    break;
+                }
+            }
+            else {
+                message = tr("Could not export JPEG. %1").arg(outcome->error);
+            }
+            updateEditControls();
+            statusBar()->showMessage(message, 8000);
+            closeIfReady();
         });
-        updateImportControls();
+        updateEditControls();
         statusBar()->showMessage(tr("Exporting JPEG..."));
         worker->start();
     }

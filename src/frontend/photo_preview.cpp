@@ -1,11 +1,14 @@
 #include "photo_preview.hpp"
+#include "photo_edit.hpp"
 #include "qt_path.hpp"
+#include "core/file_hasher.hpp"
 
 #include <QBuffer>
 #include <QFile>
 #include <QImageIOHandler>
 #include <QImageReader>
 #include <QPainter>
+#include <QRgba64>
 #include <QThread>
 
 #include <algorithm>
@@ -45,65 +48,101 @@ namespace darkroom::frontend {
                 && classifyPhotoFile(path) == PhotoFileType::Jpeg);
     }
 
+    namespace {
+        QImage decodeJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status,
+            std::optional<FileHash>* contentHash)
+        {
+            QFile file { displayPath(path) };
+            status = PreviewStatus::Unreadable;
+            if (!file.open(QIODevice::ReadOnly)) {
+                return {};
+            }
+            if (file.size() > maxEncodedBytes) {
+                status = PreviewStatus::TooLarge;
+                return {};
+            }
+
+            // Limit the actual read too, in case the file grows after the size check.
+            const auto encoded = file.read(maxEncodedBytes + 1);
+            if (encoded.size() > maxEncodedBytes) {
+                status = PreviewStatus::TooLarge;
+                return {};
+            }
+            if (file.error() != QFileDevice::NoError || interrupted()) {
+                return {};
+            }
+            QBuffer buffer;
+            buffer.setData(encoded);
+            buffer.open(QIODevice::ReadOnly);
+            QImageReader reader { &buffer, "jpeg" };
+            reader.setAutoDetectImageFormat(false);
+            reader.setAutoTransform(true);
+            const auto source = reader.size();
+            if (!source.isValid() || source.isEmpty()) {
+                return {};
+            }
+            if (source.width() > maxSourceEdge || source.height() > maxSourceEdge
+                || static_cast<qint64>(source.width()) * source.height() > maxSourcePixels) {
+                status = PreviewStatus::TooLarge;
+                return {};
+            }
+            if (source.width() > maxEdge || source.height() > maxEdge) {
+                if (!reader.supportsOption(QImageIOHandler::ScaledSize)) {
+                    return {};
+                }
+                const auto scaled = source.scaled(maxEdge, maxEdge, Qt::KeepAspectRatio);
+                reader.setScaledSize({ std::max(1, scaled.width()), std::max(1, scaled.height()) });
+            }
+            auto image = interrupted() ? QImage {} : reader.read();
+            if (image.width() > maxEdge || image.height() > maxEdge) {
+                return {};
+            }
+            if (contentHash && !image.isNull()) {
+                *contentHash
+                    = hashBytes(encoded.constData(), static_cast<std::size_t>(encoded.size()));
+            }
+            return image;
+        }
+    } // namespace
+
     QImage readBoundedJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status)
     {
-        QFile file { displayPath(path) };
-        status = PreviewStatus::Unreadable;
-        if (!file.open(QIODevice::ReadOnly)) {
-            return { };
-        }
-        if (file.size() > maxEncodedBytes) {
-            status = PreviewStatus::TooLarge;
-            return { };
-        }
-
-        // Limit the actual read too, in case the file grows after the size check.
-        const auto encoded = file.read(maxEncodedBytes + 1);
-        if (encoded.size() > maxEncodedBytes) {
-            status = PreviewStatus::TooLarge;
-            return { };
-        }
-        if (file.error() != QFileDevice::NoError || interrupted()) {
-            return { };
-        }
-        QBuffer buffer;
-        buffer.setData(encoded);
-        buffer.open(QIODevice::ReadOnly);
-        QImageReader reader { &buffer, "jpeg" };
-        reader.setAutoDetectImageFormat(false);
-        reader.setAutoTransform(true);
-        const auto source = reader.size();
-        if (!source.isValid() || source.isEmpty()) {
-            return { };
-        }
-        if (source.width() > maxSourceEdge || source.height() > maxSourceEdge
-            || static_cast<qint64>(source.width()) * source.height() > maxSourcePixels) {
-            status = PreviewStatus::TooLarge;
-            return { };
-        }
-        if (source.width() > maxEdge || source.height() > maxEdge) {
-            if (!reader.supportsOption(QImageIOHandler::ScaledSize)) {
-                return { };
-            }
-            const auto scaled = source.scaled(maxEdge, maxEdge, Qt::KeepAspectRatio);
-            reader.setScaledSize({ std::max(1, scaled.width()), std::max(1, scaled.height()) });
-        }
-        auto image = interrupted() ? QImage { } : reader.read();
-        return image.width() <= maxEdge && image.height() <= maxEdge ? image : QImage { };
+        return decodeJpeg(path, maxEdge, status, nullptr);
     }
 
     namespace {
         QImage toPhotoImage(const imaging::RawBitmap& bitmap, int maxEdge)
         {
-            const QImage image { bitmap.rgb.data(), bitmap.width, bitmap.height,
-                bitmap.bytesPerLine, QImage::Format_RGB888 };
-            // Own the final pixels before releasing the decoder's RGB buffer.
+            QImage image;
+            if (bitmap.linearRgb.empty()) {
+                image = QImage { bitmap.rgb.data(), bitmap.width, bitmap.height,
+                    bitmap.bytesPerLine, QImage::Format_RGB888 };
+            }
+            else {
+                image = QImage { bitmap.width, bitmap.height, QImage::Format_RGBX64 };
+                if (image.isNull()) {
+                    return {};
+                }
+                for (int y = 0; y < bitmap.height && !interrupted(); ++y) {
+                    const auto* input = bitmap.linearRgb.data()
+                        + static_cast<std::size_t>(y) * bitmap.bytesPerLine / sizeof(std::uint16_t);
+                    auto* row = reinterpret_cast<QRgba64*>(image.scanLine(y));
+                    for (int x = 0; x < bitmap.width; ++x, input += 3) {
+                        row[x] = QRgba64::fromRgba64(input[0], input[1], input[2], 65535);
+                    }
+                }
+                if (interrupted()) {
+                    return {};
+                }
+            }
             if (image.width() <= maxEdge && image.height() <= maxEdge) {
-                return image.copy();
+                return bitmap.linearRgb.empty() ? image.copy() : image;
             }
             const auto scaled = image.size().scaled(maxEdge, maxEdge, Qt::KeepAspectRatio);
-            return image.scaled(std::max(1, scaled.width()), std::max(1, scaled.height()),
+            auto result = image.scaled(std::max(1, scaled.width()), std::max(1, scaled.height()),
                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            return bitmap.linearRgb.empty() ? result
+                                            : result.convertToFormat(QImage::Format_RGBX64);
         }
 
         void loadPhoto(const std::vector<Asset>& assets, PhotoPreviewResult& result, int maxEdge,
@@ -134,15 +173,18 @@ namespace darkroom::frontend {
                     }
                     continue;
                 }
-                result.image = readBoundedJpeg(candidate.path(), maxEdge, result.status);
-                if (!result.image.isNull()) {
+                std::optional<FileHash> hash;
+                result.raster = decodeJpeg(candidate.path(), maxEdge, result.status, &hash);
+                if (hash) {
+                    result.source.emplace(
+                        SourceRevision { candidate.id(), *hash, PhotoFileType::Jpeg });
                     break;
                 }
             }
             if (type != PhotoFileType::Raw || interrupted()) {
                 return;
             }
-            const bool hasJpeg = !result.image.isNull();
+            const bool hasJpeg = !result.raster.isNull();
             // Export needs only the source raster. A preview may also inspect the RAW metadata.
             if (hasJpeg && !publish) {
                 return;
@@ -159,26 +201,32 @@ namespace darkroom::frontend {
                 publish(result);
             }
             auto raw = imaging::inspectRaw(primary->path(),
-                hasJpeg ? imaging::RawRequest::Metadata : imaging::RawRequest::Preview,
-                interrupted);
+                hasJpeg ? imaging::RawRequest::Metadata : imaging::RawRequest::Preview, interrupted,
+                result.recipe.version);
             result.rawMetadata = std::move(raw.metadata);
             if (!hasJpeg) {
                 result.rawStatus = raw.status;
                 if (raw.image) {
-                    result.image = toPhotoImage(*raw.image, maxEdge);
+                    result.linearInput = !raw.image->linearRgb.empty();
+                    result.raster = toPhotoImage(*raw.image, maxEdge);
+                    if (!result.raster.isNull() && raw.contentHash) {
+                        result.source.emplace(
+                            SourceRevision { primary->id(), *raw.contentHash, PhotoFileType::Raw });
+                    }
                 }
-                if (raw.status == imaging::RawStatus::Ready && result.image.isNull()) {
+                if (raw.status == imaging::RawStatus::Ready && result.raster.isNull()) {
                     result.rawStatus = imaging::RawStatus::Unreadable;
                 }
             }
         }
     } // namespace
 
-    QImage readPhotoForExport(const std::vector<Asset>& assets)
+    PhotoPreviewResult readPhotoForExport(const std::vector<Asset>& assets, EditRecipe recipe)
     {
         PhotoPreviewResult source;
+        source.recipe = recipe;
         loadPhoto(assets, source, maxSourceEdge, { });
-        return source.image;
+        return source;
     }
 
     PhotoPreviewLoader::PhotoPreviewLoader(Completion completion, QObject* parent)
@@ -194,10 +242,20 @@ namespace darkroom::frontend {
         }
     }
 
-    void PhotoPreviewLoader::request(std::vector<Asset> assets)
+    void PhotoPreviewLoader::request(std::vector<Asset> assets, EditRecipe recipe)
     {
         clear();
-        pending_ = std::move(assets);
+        pending_.emplace(Request { std::move(assets), {} });
+        pending_->decoded.recipe = recipe;
+        startPending();
+    }
+
+    void PhotoPreviewLoader::render(PhotoPreviewResult decoded, EditRecipe recipe)
+    {
+        clear();
+        decoded.recipe = recipe;
+        decoded.image = {};
+        pending_.emplace(Request { {}, std::move(decoded) });
         startPending();
     }
 
@@ -215,24 +273,31 @@ namespace darkroom::frontend {
         if (active_ || !pending_) {
             return;
         }
-        const auto result = std::make_shared<PhotoPreviewResult>();
-        auto* worker = QThread::create([this, assets = std::move(*pending_), result] {
+        const auto result = std::make_shared<PhotoPreviewResult>(std::move(pending_->decoded));
+        auto* worker = QThread::create([this, assets = std::move(pending_->assets), result] {
             try {
                 auto* source = QThread::currentThread();
-                loadPhoto(assets, *result, maxPreviewEdge,
-                    [this, source](const PhotoPreviewResult& partial) {
-                        QMetaObject::invokeMethod(
-                            this,
-                            [this, source, partial]() mutable {
-                                if (active_ == source && !discardActive_) {
-                                    completion_(std::move(partial));
-                                }
-                            },
-                            Qt::QueuedConnection);
-                    });
+                if (!assets.empty()) {
+                    loadPhoto(assets, *result, maxPreviewEdge,
+                        [this, source](PhotoPreviewResult partial) {
+                            partial.complete = false;
+                            partial.image
+                                = renderPhoto(partial.raster, partial.linearInput, partial.recipe);
+                            QMetaObject::invokeMethod(
+                                this,
+                                [this, source, partial = std::move(partial)]() mutable {
+                                    if (active_ == source && !discardActive_) {
+                                        completion_(std::move(partial));
+                                    }
+                                },
+                                Qt::QueuedConnection);
+                        });
+                }
+                result->image = renderPhoto(result->raster, result->linearInput, result->recipe);
             }
             catch (const std::exception&) {
                 result->status = PreviewStatus::Unreadable;
+                result->image = {};
             }
         });
         pending_.reset();

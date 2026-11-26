@@ -21,6 +21,7 @@ class QMenu;
 class QModelIndex;
 class QPushButton;
 class QProgressBar;
+class QSpinBox;
 class QTimer;
 class QThread;
 class QTreeWidget;
@@ -83,6 +84,8 @@ namespace darkroom::frontend {
         void showPhotoPreview(PhotoPreviewResult result);
         void updateEditControls();
         void changeExposure(double stops);
+        void saveExposure();
+        void closeIfReady();
         void showEditedPreview();
         void chooseJpegExport();
         void updatePageControls();
@@ -95,9 +98,12 @@ namespace darkroom::frontend {
         ImportWorker* importWorker_ { nullptr };
         QThread* relinkWorker_ { nullptr };
         QThread* exportWorker_ { nullptr };
+        QThread* editSaveWorker_ { nullptr };
         std::vector<Asset> displayedAssets_;
-        std::optional<ExposureAdjustment> selectedExposure_;
-        QImage basePreview_;
+        std::optional<PhotoId> editPhoto_;
+        std::optional<EditRecipe> selectedRecipe_;
+        EditRecipe savedRecipe_;
+        std::unique_ptr<PhotoPreviewResult> preview_;
         CatalogPhotoFilter photoFilter_;
         QAction* newCatalogAction_;
         QAction* openCatalogAction_;
@@ -120,6 +126,9 @@ namespace darkroom::frontend {
         PhotoPreviewLoader* previewLoader_;
         QDoubleSpinBox* exposureInput_;
         QPushButton* exportJpegButton_;
+        QPushButton* refreshPreviewButton_;
+        QSpinBox* jpegQuality_;
+        QSpinBox* jpegResizeEdge_;
         QTreeWidget* assetList_;
         QPushButton* relinkAssetButton_;
         QPushButton* showAllPhotos_;
@@ -140,6 +149,8 @@ namespace darkroom::frontend {
         bool morePhotos_ { false };
         bool showingImported_ { false };
         bool reviewingRecovery_ { false };
+        bool refreshAfterSave_ { false };
+        bool closeWhenIdle_ { false };
     };
 
 } // namespace darkroom::frontend
