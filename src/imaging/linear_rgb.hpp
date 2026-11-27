@@ -15,7 +15,7 @@ namespace darkroom::imaging {
         float blue;
     };
 
-    // Process one bounded span of linear sRGB pixels without clipping.
+    // Process one span in its existing linear RGB color space without clipping.
     void applyRenderedRgbWhiteBalance(
         LinearRgb* pixels, std::size_t count, RenderedRgbGains gains);
     void applyLinearExposure(LinearRgb* pixels, std::size_t count, ExposureAdjustment exposure);

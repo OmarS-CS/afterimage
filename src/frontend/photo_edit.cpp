@@ -2,6 +2,8 @@
 #include "export_file.hpp"
 #include "imaging/linear_rgb.hpp"
 #include "imaging/master_tone_curve_evaluator.hpp"
+#include "imaging/romm_rgb.hpp"
+#include "core/file_hasher.hpp"
 
 #include <QColorSpace>
 #include <QFile>
@@ -56,6 +58,31 @@ namespace darkroom::frontend {
             return preserveOriginal ? image : rgb;
         }
 
+        class ScanlineEdits final {
+        public:
+            explicit ScanlineEdits(EditRecipe recipe) : recipe_ { std::move(recipe) }
+            {
+                if (recipe_.version == RecipeVersion::MasterPointCurve) {
+                    curve_.emplace(recipe_.masterCurve);
+                }
+            }
+
+            void apply(std::vector<imaging::LinearRgb>& row, imaging::RgbHistogram* histogram) const
+            {
+                if (recipe_.version == RecipeVersion::RenderedRgbWhiteBalance
+                    || recipe_.version == RecipeVersion::MasterPointCurve) {
+                    imaging::applyRenderedRgbWhiteBalance(row.data(), row.size(), recipe_.whiteBalance);
+                }
+                imaging::applyLinearExposure(row.data(), row.size(), recipe_.exposure);
+                if (curve_) curve_->apply(row.data(), row.size());
+                if (histogram) histogram->add(row.data(), row.size());
+            }
+
+        private:
+            EditRecipe recipe_;
+            std::optional<imaging::MasterToneCurveEvaluator> curve_;
+        };
+
         QImage linearRender(QImage image, bool linearInput, EditRecipe recipe,
             imaging::RgbHistogram* histogram)
         {
@@ -75,10 +102,7 @@ namespace darkroom::frontend {
             }();
             // One scanline bounds the floating-point storage for full-size x86 exports.
             std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width()));
-            std::optional<imaging::MasterToneCurveEvaluator> curve;
-            if (recipe.version == RecipeVersion::MasterPointCurve) {
-                curve.emplace(recipe.masterCurve);
-            }
+            const ScanlineEdits edits { std::move(recipe) };
             for (int y = 0; y < image.height(); ++y) {
                 if (QThread::currentThread()->isInterruptionRequested()) {
                     return {};
@@ -98,17 +122,7 @@ namespace darkroom::frontend {
                             = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
                     }
                 }
-                if (recipe.version == RecipeVersion::RenderedRgbWhiteBalance
-                    || recipe.version == RecipeVersion::MasterPointCurve) {
-                    imaging::applyRenderedRgbWhiteBalance(row.data(), row.size(), recipe.whiteBalance);
-                }
-                imaging::applyLinearExposure(row.data(), row.size(), recipe.exposure);
-                if (curve) {
-                    curve->apply(row.data(), row.size());
-                }
-                if (histogram) {
-                    histogram->add(row.data(), row.size());
-                }
+                edits.apply(row, histogram);
                 auto* bytes = output.scanLine(y);
                 for (const auto& pixel : row) {
                     *bytes++ = imaging::encodeSrgb8(pixel.red);
@@ -162,9 +176,38 @@ namespace darkroom::frontend {
             : linearRender(std::move(image), linearInput, recipe, histogram);
     }
 
+    QImage renderRawPhoto(const imaging::RawLinearImage& image, EditRecipe recipe,
+        imaging::RgbHistogram* histogram)
+    {
+        if (image.width <= 0 || image.height <= 0
+            || static_cast<std::uint64_t>(image.width) * image.height != image.pixels.size()) {
+            return {};
+        }
+        QImage output { image.width, image.height, QImage::Format_RGB888 };
+        if (output.isNull()) return {};
+        std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width));
+        const ScanlineEdits edits { std::move(recipe) };
+        for (int y = 0; y < image.height; ++y) {
+            if (QThread::currentThread()->isInterruptionRequested()) return {};
+            std::copy_n(image.pixels.data() + static_cast<std::size_t>(y) * row.size(),
+                row.size(), row.data());
+            edits.apply(row, histogram);
+            auto* bytes = output.scanLine(y);
+            for (auto pixel : row) {
+                pixel = imaging::linearRommToSrgb(pixel);
+                *bytes++ = imaging::encodeSrgb8(pixel.red);
+                *bytes++ = imaging::encodeSrgb8(pixel.green);
+                *bytes++ = imaging::encodeSrgb8(pixel.blue);
+            }
+        }
+        output.setColorSpace(srgb);
+        return output;
+    }
+
     JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets, EditRecipe recipe,
         const SourceRevision& previewSource, const std::filesystem::path& path,
-        JpegExportOptions options)
+        JpegExportOptions options,
+        const std::shared_ptr<const imaging::RawLinearImage>& approvedRaw)
     {
         if (classifyPhotoFile(path) != PhotoFileType::Jpeg) {
             throw std::invalid_argument("Choose a filename ending in .jpg, .jpeg, or .jpe.");
@@ -184,17 +227,32 @@ namespace darkroom::frontend {
             throw std::filesystem::filesystem_error("Export destination is occupied", destination,
                 std::make_error_code(std::errc::file_exists));
         }
-        auto decoded = readPhotoForExport(assets, recipe);
-        if (!decoded.source) {
-            return JpegExportResult::SourceUnavailable;
+        QImage image;
+        if (approvedRaw && previewSource.decoder == PhotoFileType::Raw
+            && previewSource.interpretation == SourceInterpretation {}) {
+            const auto primary = std::find_if(assets.begin(), assets.end(),
+                [](const Asset& asset) { return asset.role() == AssetRole::Primary; });
+            if (primary == assets.end()) return JpegExportResult::SourceUnavailable;
+            if (primary->id() != previewSource.asset) return JpegExportResult::CompanionChanged;
+            try {
+                if (std::filesystem::file_size(primary->path()) > imaging::maxRawFileBytes
+                    || Sha256FileHasher {}.hashFile(primary->path()) != previewSource.contentHash) {
+                    return JpegExportResult::SourceChanged;
+                }
+            }
+            catch (const std::exception&) {
+                return JpegExportResult::SourceUnavailable;
+            }
+            image = renderRawPhoto(*approvedRaw, recipe);
         }
-        if (decoded.source->asset != previewSource.asset) {
-            return JpegExportResult::CompanionChanged;
+        else {
+            auto decoded = readPhotoForExport(assets, recipe, previewSource.interpretation);
+            if (!decoded.source) return JpegExportResult::SourceUnavailable;
+            if (decoded.source->asset != previewSource.asset) return JpegExportResult::CompanionChanged;
+            if (*decoded.source != previewSource) return JpegExportResult::SourceChanged;
+            image = decoded.rawRaster ? renderRawPhoto(*decoded.rawRaster, recipe)
+                : renderPhoto(std::move(decoded.raster), decoded.linearInput, recipe);
         }
-        if (*decoded.source != previewSource) {
-            return JpegExportResult::SourceChanged;
-        }
-        auto image = renderPhoto(std::move(decoded.raster), decoded.linearInput, recipe);
         if (options.resizeEdge && std::max(image.width(), image.height()) > options.resizeEdge) {
             const auto size
                 = image.size().scaled(options.resizeEdge, options.resizeEdge, Qt::KeepAspectRatio);

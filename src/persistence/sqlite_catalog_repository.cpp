@@ -310,7 +310,7 @@ namespace darkroom {
         constexpr std::string_view variantColumns =
             "id, photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points";
+            "master_curve_points, source_version, raw_source_mode";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -329,7 +329,9 @@ namespace darkroom {
                 EditRecipe { ExposureAdjustment { statement.columnInt(3) }, version,
                     RenderedRgbGains { statement.columnInt(5), statement.columnInt(6),
                         statement.columnInt(7) },
-                    MasterToneCurve::fromText(statement.columnText(8)) } };
+                    MasterToneCurve::fromText(statement.columnText(8)) },
+                { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
+                    static_cast<RawSourceMode>(statement.columnInt(10)) } };
         }
     } // namespace
 
@@ -583,10 +585,11 @@ namespace darkroom {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points) SELECT source.photo_id, "
+            "master_curve_points, source_version, raw_source_mode) SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
-            "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points "
+            "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
+            "source_version, raw_source_mode "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());
@@ -615,6 +618,19 @@ namespace darkroom {
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.
+            (void)statement.step();
+        }
+        return updated;
+    }
+
+    bool SqliteCatalogRepository::setVariantRawSourceMode(const VariantId& id, RawSourceMode mode)
+    {
+        auto statement = database_.prepare("UPDATE photo_variants SET raw_source_mode = ?2 "
+                                           "WHERE id = ?1 AND source_version = 3 RETURNING id;");
+        statement.bindText(1, id.toString());
+        statement.bindInt(2, static_cast<int>(mode));
+        const auto updated = statement.step();
+        if (updated) {
             (void)statement.step();
         }
         return updated;

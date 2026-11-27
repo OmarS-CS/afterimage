@@ -5,10 +5,12 @@
 #include "frontend/photo_histogram_view.hpp"
 #include "frontend/thumbnail_delegate.hpp"
 #include "frontend/qt_path.hpp"
+#include "imaging/romm_rgb.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
 
 #include <QAction>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QColorSpace>
 #include <QComboBox>
@@ -35,6 +37,7 @@
 #include <QTreeWidget>
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <functional>
@@ -89,6 +92,14 @@ namespace {
             loop.exec();
         }
         check(ready(), message);
+    }
+
+    void makeSchemaNineFixture(const QString& catalog)
+    {
+        darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
+        legacy.execute("ALTER TABLE photo_variants DROP COLUMN raw_source_mode;"
+                       "ALTER TABLE photo_variants DROP COLUMN source_version;"
+                       "PRAGMA user_version = 9;");
     }
 
     void checkBrowser(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
@@ -863,6 +874,7 @@ namespace {
             }
         }
 
+        makeSchemaNineFixture(catalog);
         checkSuccess(window.openCatalog(catalog), "Opening the JPEG preview catalog");
         auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
@@ -953,7 +965,9 @@ namespace {
         window.closeCatalog();
     }
 
-    QByteArray makeRawPreviewFixture()
+    QByteArray makeRawPreviewFixture(bool calibrated = false, quint32 cfa = 0x02010100,
+        quint16 orientation = 1, const std::function<quint16(int, int)>& sample = {},
+        quint32 white = 4095, const QByteArray& embedded = {})
     {
         constexpr quint16 width = 162;
         constexpr quint16 height = 96;
@@ -970,21 +984,31 @@ namespace {
         // A little-endian TIFF IFD describes a single uncompressed Bayer DNG strip.
         const auto matrixOffset
             = static_cast<quint32>(make.size() + model.size() + uniqueModel.size());
-        const auto fields = std::array { Field { 256, 3, 1, width }, Field { 257, 3, 1, height },
+        const auto blackOffset = matrixOffset + 9 * 8;
+        const auto neutralOffset = blackOffset + 4 * 8;
+        auto fields = std::vector { Field { 256, 3, 1, width }, Field { 257, 3, 1, height },
             Field { 258, 3, 1, 16 }, Field { 259, 3, 1, 1 }, Field { 262, 3, 1, 32803 },
             Field { 271, 2, static_cast<quint32>(make.size()), 0, true },
             Field { 272, 2, static_cast<quint32>(model.size()), static_cast<quint32>(make.size()),
                 true },
-            Field { 273, 4, 1, matrixOffset + 9 * 8, true }, Field { 274, 3, 1, 1 },
+            Field { 273, 4, 1, calibrated ? neutralOffset + 3 * 8 : blackOffset, true },
+            Field { 274, 3, 1, orientation },
             Field { 277, 3, 1, 1 }, Field { 278, 4, 1, height },
             Field { 279, 4, 1, width * height * 2 }, Field { 284, 3, 1, 1 },
-            Field { 33421, 3, 2, 0x00020002 }, Field { 33422, 1, 4, 0x02010100 },
+            Field { 33421, 3, 2, 0x00020002 }, Field { 33422, 1, 4, cfa },
             Field { 50706, 1, 4, 0x00000401 }, Field { 50707, 1, 4, 0x00000101 },
             Field { 50708, 2, static_cast<quint32>(uniqueModel.size()),
                 static_cast<quint32>(make.size() + model.size()), true },
             Field { 50710, 1, 3, 0x00020100 }, Field { 50711, 3, 1, 1 },
-            Field { 50717, 4, 1, 4095 }, Field { 50721, 10, 9, matrixOffset, true },
+            Field { 50717, 4, 1, white }, Field { 50721, 10, 9, matrixOffset, true },
             Field { 50778, 3, 1, 21 } };
+        if (calibrated) {
+            fields.push_back({ 50713, 3, 2, 0x00020002 });
+            fields.push_back({ 50714, 5, 4, blackOffset, true });
+            fields.push_back({ 50728, 5, 3, neutralOffset, true });
+            std::sort(fields.begin(), fields.end(),
+                [](const Field& a, const Field& b) { return a.tag < b.tag; });
+        }
         const auto dataOffset = static_cast<quint32>(8 + 2 + fields.size() * 12 + 4);
         QByteArray bytes;
         QDataStream stream { &bytes, QIODevice::WriteOnly };
@@ -995,17 +1019,43 @@ namespace {
             stream << field.tag << field.type << field.count
                    << (field.offset ? dataOffset + field.value : field.value);
         }
-        stream << quint32 { 0 };
+        const quint32 thumbnailIfd = dataOffset + (calibrated ? neutralOffset + 3 * 8 : blackOffset)
+            + width * height * 2;
+        stream << (embedded.isEmpty() ? quint32 { 0 } : thumbnailIfd);
         stream.writeRawData(make.constData(), make.size());
         stream.writeRawData(model.constData(), model.size());
         stream.writeRawData(uniqueModel.constData(), uniqueModel.size());
         for (int entry = 0; entry < 9; ++entry) {
             stream << qint32 { entry % 4 == 0 ? 1 : 0 } << qint32 { 1 };
         }
+        if (calibrated) {
+            for (quint32 black = 64; black <= 112; black += 16) {
+                stream << black << quint32 { 1 };
+            }
+            stream << quint32 { 1 } << quint32 { 2 } << quint32 { 1 } << quint32 { 1 }
+                   << quint32 { 1 } << quint32 { 4 };
+        }
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
-                stream << static_cast<quint16>(128 + 10 * x + 17 * y);
+                stream << (sample ? sample(x, y) : static_cast<quint16>(128 + 10 * x + 17 * y));
             }
+        }
+        if (!embedded.isEmpty()) {
+            const auto dimensions = QImage::fromData(embedded, "jpeg").size();
+            constexpr quint32 count = 9;
+            const auto payload = thumbnailIfd + 2 + 12 * count + 4;
+            const auto previewFields = std::array { Field { 254, 4, 1, 1 },
+                Field { 256, 3, 1, static_cast<quint32>(dimensions.width()) },
+                Field { 257, 3, 1, static_cast<quint32>(dimensions.height()) },
+                Field { 259, 3, 1, 6 }, Field { 262, 3, 1, 6 }, Field { 274, 3, 1, 1 },
+                Field { 277, 3, 1, 3 }, Field { 513, 4, 1, payload },
+                Field { 514, 4, 1, static_cast<quint32>(embedded.size()) } };
+            stream << static_cast<quint16>(count);
+            for (const auto& field : previewFields) {
+                stream << field.tag << field.type << field.count << field.value;
+            }
+            stream << quint32 { 0 };
+            stream.writeRawData(embedded.constData(), embedded.size());
         }
         check(stream.status() == QDataStream::Ok, "Cannot encode the synthetic RAW fixture.");
         return bytes;
@@ -1113,14 +1163,16 @@ namespace {
                       { ExposureAdjustment { 13 }, RecipeVersion::Legacy }),
                 "Could not save the legacy RAW recipe fixture.");
         }
+        makeSchemaNineFixture(catalog);
 
         checkSuccess(window.openCatalog(catalog), "Opening the RAW preview catalog");
         {
             const auto library = LibrarySession::open(nativePath(catalog));
             const auto assets = library->assetsForPhoto(library->listPhotos().front().photo.id());
             const EditRecipe old { ExposureAdjustment {}, RecipeVersion::LinearRgb };
-            const auto oldSource = frontend::readPhotoForExport(assets, old);
-            const auto newSource = frontend::readPhotoForExport(assets, {});
+            const SourceInterpretation interpretation { SourceInterpretationVersion::LegacyLinearRgb };
+            const auto oldSource = frontend::readPhotoForExport(assets, old, interpretation);
+            const auto newSource = frontend::readPhotoForExport(assets, {}, interpretation);
             check(oldSource.linearInput && newSource.linearInput && oldSource.source
                     && oldSource.source == newSource.source && oldSource.raster == newSource.raster,
                 "Recipe 4 changed the decoded RAW raster or source revision.");
@@ -1678,6 +1730,293 @@ namespace {
         window.closeCatalog();
     }
 
+    quint16 calibratedSample(quint32 pattern, int x, int y, double value)
+    {
+        const int site = 2 * (y % 2) + x % 2;
+        const auto channel = (pattern >> (8 * site)) & 255;
+        constexpr std::array<double, 3> gain { 2, 1, 4 };
+        const int black = 64 + 16 * site;
+        return static_cast<quint16>(std::lround(black + value * (4095 - black) / gain.at(channel)));
+    }
+
+    double qualityTarget(int x, int y)
+    {
+        if (y < 32) return x < 48 ? (x % 4 < 2 ? 0.08 : 0.24)
+                                 : (x - y * 2 < 62 ? 0.20 : 0.72);
+        if (y < 64) return x < 78 ? 0.012 + (x % 5) * 0.003
+                                 : (x + y) % 7 < 3 ? 0.45 : 0.7;
+        return x < 70 ? 0.04 + 0.005 * x : 1.15;
+    }
+
+    int qualifyRaw(const QString& corpus, const QString& output, bool compare)
+    {
+        using namespace darkroom::frontend;
+        using namespace darkroom::imaging;
+        const QDir images { corpus };
+        const QDir results { output };
+        check(images.exists() && results.exists(), "Qualification needs corpus and output folders.");
+        QTemporaryDir temp;
+        check(temp.isValid(), "Could not create a synthetic fixture folder.");
+        constexpr auto pattern = 0x02010100u;
+        const auto synthetic = temp.filePath(QStringLiteral("synthetic-quality.dng"));
+        writeFixture(synthetic, makeRawPreviewFixture(true, pattern, 1,
+            [pattern](int x, int y) { return calibratedSample(pattern, x, y, qualityTarget(x, y)); }));
+        const std::array names { "AHD", "Modified-AHD", "DCB", "DCB-enhanced" };
+        const std::array algorithms { RawDemosaic::Ahd, RawDemosaic::ModifiedAhd,
+            RawDemosaic::Dcb, RawDemosaic::DcbEnhanced };
+        auto files = images.entryInfoList({ QStringLiteral("*.CR2"), QStringLiteral("*.CR3"),
+            QStringLiteral("*.DNG"), QStringLiteral("*.NEF"), QStringLiteral("*.ARW"),
+            QStringLiteral("*.RAF"), QStringLiteral("*.MRW") }, QDir::Files);
+        files.push_front(QFileInfo { synthetic });
+        for (const auto& file : files) {
+            const auto path = nativePath(file.absoluteFilePath());
+            const auto meta = processRawSource(path, RawSourceRequest::Identify);
+            const auto embedded = processRawSource(path, RawSourceRequest::Embedded);
+            std::cout << file.fileName().toStdString() << " probe=" << static_cast<int>(meta.status)
+                      << " JPEG bytes=" << embedded.embeddedJpeg.size();
+            if (meta.metadata) {
+                const auto& m = *meta.metadata;
+                std::cout << " CFA=" << static_cast<int>(m.cfa) << " raw=" << m.rawWidth << 'x'
+                          << m.rawHeight << " visible=" << m.camera.width << 'x' << m.camera.height
+                          << " ISO=" << m.iso;
+            }
+            std::cout << std::endl;
+            const bool xtrans = meta.metadata && meta.metadata->cfa == RawCfa::XTrans;
+            const auto count = xtrans || !compare ? 1u : names.size();
+            for (std::size_t trial = 0; trial < count; ++trial) {
+                const auto result = processRawSource(path, RawSourceRequest::Native, {}, algorithms[trial]);
+                const auto* name = xtrans ? "XTrans-3" : names[trial];
+                std::cout << "  " << name << " status=" << static_cast<int>(result.status);
+                if (result.image) {
+                    const auto& image = *result.image;
+                    double chroma = 0;
+                    std::array<double, 3> sqError {};
+                    std::array<std::uint64_t, 3> counts {};
+                    std::uint64_t nonFinite = 0;
+                    std::uint64_t hot = 0;
+                    for (int y = 0; y < image.height; ++y) {
+                        for (int x = 0; x < image.width; ++x) {
+                            const auto p = image.pixels[static_cast<std::size_t>(y) * image.width + x];
+                            nonFinite += !std::isfinite(p.red) || !std::isfinite(p.green)
+                                || !std::isfinite(p.blue);
+                            hot += std::max({p.red, p.green, p.blue}) > 1;
+                            if (file.absoluteFilePath() != synthetic || x < 8 || y < 8
+                                || x >= image.width - 8 || y >= image.height - 8) continue;
+                            const auto expected = qualityTarget(x, y);
+                            const auto mean = (p.red + p.green + p.blue) / 3.0;
+                            const std::size_t region = y < 32 ? 0 : y < 64 ? 1 : 2;
+                            sqError[region] += (mean - expected) * (mean - expected);
+                            ++counts[region];
+                            chroma += std::max({p.red, p.green, p.blue})
+                                - std::min({p.red, p.green, p.blue});
+                        }
+                    }
+                    std::cout << " output=" << image.width << 'x' << image.height << " WB="
+                              << static_cast<int>(image.balance) << " headroom=" << hot
+                              << " nonfinite=" << nonFinite;
+                    if (file.absoluteFilePath() == synthetic) {
+                        std::cout << " region RMSE=" << std::sqrt(sqError[0] / counts[0]) << ','
+                                  << std::sqrt(sqError[1] / counts[1]) << ','
+                                  << std::sqrt(sqError[2] / counts[2]) << " chroma="
+                                  << chroma / (counts[0] + counts[1] + counts[2]);
+                    }
+                    const auto rendition = renderRawPhoto(image, {});
+                    const auto outputPath = results.filePath(file.completeBaseName()
+                        + QStringLiteral("-") + QString::fromLatin1(name));
+                    check(!rendition.isNull()
+                            && rendition.scaled(800, 600, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                   .save(outputPath + QStringLiteral("-overview.png"), "PNG")
+                            && rendition.copy(rendition.width() / 2 - 96, rendition.height() / 2 - 48,
+                                   192, 96).save(outputPath + QStringLiteral("-detail.png"), "PNG"),
+                        "Could not record the RAW demosaic comparison.");
+                }
+                std::cout << std::endl;
+            }
+        }
+        return 0;
+    }
+
+    void checkNativeRaw(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        using namespace darkroom::imaging;
+        const auto file = [&](const char* name) { return root.filePath(QString::fromLatin1(name)); };
+        constexpr auto rggb = 0x02010100u;
+        constexpr auto bggr = 0x00010102u;
+        const auto raw = file("native-raw.dng");
+        const auto rotated = file("native-rotated.dng");
+        const auto invalid = file("native-invalid.dng");
+        const auto daylight = file("native-daylight.dng");
+        const auto catalog = file("native-raw.db");
+        const auto companion = file("native-raw.jpg");
+        const auto jpeg = file("native-export.jpg");
+        const auto stale = file("native-stale.jpg");
+        const auto sample = [](quint32 pattern) {
+            return [pattern](int x, int y) {
+                return calibratedSample(pattern, x, y, x < 80 ? 0.20 : 1.2);
+            };
+        };
+        const auto sourceBytes = makeRawPreviewFixture(true, rggb, 1, sample(rggb));
+        writeFixture(raw, sourceBytes);
+        writeFixture(rotated, makeRawPreviewFixture(true, bggr, 6, sample(bggr)));
+        writeFixture(invalid, makeRawPreviewFixture(true, rggb, 1, sample(rggb), 64));
+        writeFixture(daylight, makeRawPreviewFixture());
+        QImage proxy { 36, 24, QImage::Format_RGB32 };
+        proxy.fill(Qt::blue);
+        check(proxy.save(companion, "JPEG"), "Could not write the RAW companion fixture.");
+        const auto metadata = processRawSource(nativePath(raw), RawSourceRequest::Identify);
+        check(metadata.status == RawStatus::Ready && metadata.metadata && !metadata.image
+                && metadata.metadata->rawWidth == 162 && metadata.metadata->rawHeight == 96
+                && metadata.metadata->cfa == RawCfa::Bayer && metadata.metadata->pattern[0] == 0
+                && metadata.metadata->bits == 16 && metadata.metadata->white[0] == 4095,
+            "Native RAW identification did not preserve CFA geometry and levels.");
+        const auto decoded = processRawSource(nativePath(raw), RawSourceRequest::Native);
+        const auto repeat = processRawSource(nativePath(raw), RawSourceRequest::Native);
+        const auto turned = processRawSource(nativePath(rotated), RawSourceRequest::Native);
+        check(decoded.image && repeat.image && turned.image
+                && decoded.image->balance == RawCameraBalance::AsShot
+                && turned.image->width == 96 && turned.image->height == 162
+                && turned.metadata->pattern[0] == 2,
+            "Native RAW did not decode both CFA arrangements with the requested orientation.");
+        const auto& box = decoded.image->pixels;
+        const auto dark = box.at(42 * 162 + 40);
+        const auto bright = box.at(42 * 162 + 120);
+        const auto rotatedDark = turned.image->pixels.at(40 * 96 + 53);
+        const auto close = [](LinearRgb p, double value) {
+            return std::abs(p.red - value) < 0.002 && std::abs(p.green - value) < 0.002
+                && std::abs(p.blue - value) < 0.002;
+        };
+        check(close(dark, 0.20) && close(bright, 1.2) && close(rotatedDark, 0.20),
+            "RAW black levels, camera WB, orientation or highlight headroom were incorrect.");
+        check(std::equal(box.begin(), box.end(), repeat.image->pixels.begin(),
+                  [](LinearRgb a, LinearRgb b) {
+                      return a.red == b.red && a.green == b.green && a.blue == b.blue
+                          && std::isfinite(a.red) && std::isfinite(a.green) && std::isfinite(a.blue);
+                  }), "Native RAW was non-finite or changed between repeated evaluations.");
+        check(!processRawSource(nativePath(invalid), RawSourceRequest::Native).image,
+            "A malformed black and white span was rendered.");
+        const auto daylightRender = processRawSource(nativePath(daylight), RawSourceRequest::Native);
+        check(daylightRender.image && daylightRender.image->balance == RawCameraBalance::Daylight,
+            "Missing as-shot RAW white balance did not use the fixed daylight coefficients.");
+        check(!rawMemoryFits(6000, 4000, 6000, 4000, 24 * 1024 * 1024, true)
+                && rawMemoryFits(6000, 4000, 6000, 4000, 24 * 1024 * 1024, false)
+                && !rawMemoryFits(0, 4000, 6000, 4000, 10, true)
+                && !rawMemoryFits(0xffffffffu, 0xffffffffu, 1, 1, 10, false),
+            "RAW peak planning did not enforce x86 and invalid-dimension limits.");
+
+        const auto id = [&] {
+            const auto library = LibrarySession::create(nativePath(catalog));
+            const auto plan = library->previewImport({ nativePath(raw), nativePath(companion) });
+            const auto result = library->importPlan(plan);
+            check(result.imported.size() == 1, "Could not import the new RAW and its companion.");
+            const auto photo = result.imported.at(0).result.photoId;
+            const auto variant = library->variantsForPhoto(photo).front();
+            bool sawProxy = false;
+            bool canonicalReady = false;
+            PhotoPreviewLoader loader { [&](PhotoPreviewResult result) {
+                if (result.proxy) sawProxy = !result.source && !result.complete;
+                if (result.complete) canonicalReady = result.source && result.rawRaster;
+            }, nullptr };
+            loader.request(library->assetsForPhoto(photo), variant);
+            waitFor([&] { return canonicalReady; }, "The native RAW preview loader did not finish.");
+            check(sawProxy, "A temporary companion preview carried export authorization.");
+            return variant.key.id;
+        }();
+        checkSuccess(window.openCatalog(catalog), "Opening native RAW catalog");
+        auto* status = window.findChild<QLabel*>(QStringLiteral("rawSourceStatus"));
+        auto* preview = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* histogram = dynamic_cast<PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        auto* fallback = window.findChild<QPushButton*>(QStringLiteral("companionFallback"));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        auto* userGain = window.findChild<QDoubleSpinBox*>(QStringLiteral("renderedRgbGainRed"));
+        check(status && preview && fallback && exportButton && histogram && userGain,
+            "RAW controls are missing.");
+        waitFor([&] { return exportButton->isEnabled(); }, "Native RAW did not authorize export.");
+        check(status->text().contains(QStringLiteral("RAW sensor render"))
+                && preview->image().size() == QSize { 162, 96 }
+                && histogram->histogram().totalPixels == 162 * 96
+                && histogram->histogram().pixelsWithAnyChannelOverRange > 0,
+            "A companion displaced native RAW, or analysis lost full-resolution headroom.");
+        const auto previewPixel = preview->image().pixelColor(40, 42);
+        userGain->setValue(1.5);
+        check(!exportButton->isEnabled(), "Old RAW edits authorized export after a user gain change.");
+        waitFor([&] { return exportButton->isEnabled()
+                && preview->image().pixelColor(40, 42).red() > previewPixel.red(); },
+            "Rendered-RGB white balance did not edit the RAW working pixels.");
+        userGain->setValue(1.0);
+        waitFor([&] { return exportButton->isEnabled()
+                && preview->image().pixelColor(40, 42) == previewPixel; },
+            "Repeated RAW edits accumulated or changed camera white balance.");
+        exportWithDialog(window, jpeg, QStringLiteral("JPEG exported"));
+        const QImage exported { jpeg };
+        check(exported.size() == preview->image().size()
+                && std::abs(exported.pixelColor(40, 42).red() - previewPixel.red()) <= 2
+                && readFixture(raw) == sourceBytes,
+            "RAW preview and export disagreed or export changed its source.");
+
+        writeFixture(raw, QByteArray(8192, '\0'));
+        exportWithDialog(window, stale, QStringLiteral("Source changed on disk"));
+        check(!QFileInfo::exists(stale), "RAW export published after a source revision changed.");
+        waitFor([&] { return !fallback->isHidden(); }, "No explicit companion fallback was offered.");
+        check(!exportButton->isEnabled(), "Failed RAW silently authorized a companion export.");
+        fallback->click();
+        check(!exportButton->isEnabled(), "Switching source mode reused an earlier preview.");
+        waitFor([&] { return exportButton->isEnabled(); }, "Explicit companion did not render.");
+        check(preview->image().size() == proxy.size()
+                && status->text() == QStringLiteral("Companion file fallback")
+                && LibrarySession::open(nativePath(catalog))->variant(id).source.mode
+                    == RawSourceMode::Companion,
+            "The fallback was not identified and persisted independently of RAW-native rendering.");
+        exportWithDialog(window, stale, QStringLiteral("JPEG exported"));
+        check(QImage { stale }.size() == proxy.size(), "Explicit companion export was not eligible.");
+        window.closeCatalog();
+
+        QByteArray embedded;
+        QBuffer thumb { &embedded };
+        QImage thumbImage { 80, 60, QImage::Format_RGB32 };
+        thumbImage.fill(Qt::red);
+        check(thumb.open(QIODevice::WriteOnly) && thumbImage.save(&thumb, "JPEG"),
+            "Could not encode the embedded preview fixture.");
+        const auto embeddedRaw = file("embedded-only.dng");
+        writeFixture(embeddedRaw, makeRawPreviewFixture(true, rggb, 1, sample(rggb), 64, embedded));
+        const auto embeddedResult
+            = processRawSource(nativePath(embeddedRaw), RawSourceRequest::Embedded);
+        check(embeddedResult.contentHash && !embeddedResult.embeddedJpeg.empty()
+                && !embeddedResult.image,
+            "Could not extract the DNG's JPEG from its linked preview IFD.");
+        const auto embeddedCatalog = file("native-embedded.db");
+        {
+            auto library = LibrarySession::create(nativePath(embeddedCatalog));
+            const auto plan = library->previewImport({ nativePath(embeddedRaw) });
+            check(library->importPlan(plan).imported.size() == 1, "Could not catalog embedded fixture.");
+        }
+        checkSuccess(window.openCatalog(embeddedCatalog), "Opening embedded-fallback catalog");
+        auto* embeddedButton = window.findChild<QPushButton*>(QStringLiteral("embeddedFallback"));
+        waitFor([&] { return embeddedButton && !embeddedButton->isHidden(); },
+            "Failed RAW did not surface its separate embedded preview fallback.");
+        check(!exportButton->isEnabled(), "An embedded proxy authorized export.");
+        embeddedButton->click();
+        waitFor([&] { return exportButton->isEnabled(); }, "The selected embedded fallback did not render.");
+        const auto embeddedExport = file("embedded-export.jpg");
+        exportWithDialog(window, embeddedExport, QStringLiteral("JPEG exported"));
+        const QImage embeddedJpeg { embeddedExport };
+        check(embeddedJpeg.size() == thumbImage.size() && embeddedJpeg.pixelColor(20, 20).red() > 240
+                && status->text() == QStringLiteral("Embedded JPEG fallback"),
+            "Embedded fallback was not identified and exported with its own dimensions.");
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* grid = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
+        const auto* thumbnails = list ? dynamic_cast<const ThumbnailDelegate*>(list->itemDelegate()) : nullptr;
+        check(grid && thumbnails, "RAW thumbnail controls are missing.");
+        grid->click();
+        waitFor([&] { return !thumbnails->cachedThumbnail(0).isNull(); },
+            "The grid did not show the RAW embedded JPEG.");
+        grid->click();
+        window.closeCatalog();
+    }
+
     void checkLegacyHistogram()
     {
         using namespace darkroom;
@@ -1944,6 +2283,13 @@ int main(int argc, char** argv)
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication application { argc, argv };
     try {
+        if (argc == 4) {
+            const auto action = QString::fromLocal8Bit(argv[1]);
+            if (action == QStringLiteral("--qualify-raw") || action == QStringLiteral("--verify-raw")) {
+                return qualifyRaw(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]),
+                    action == QStringLiteral("--qualify-raw"));
+            }
+        }
         QTemporaryDir root { QDir::tempPath() + QStringLiteral("/dd-shell-XXXXXX") };
         check(root.isValid(), "Cannot create the test directory.");
         darkroom::frontend::MainWindow window;
@@ -2002,6 +2348,7 @@ int main(int argc, char** argv)
         checkRenderedWhiteBalance(window, root);
         checkMasterToneCurve(window, root);
         checkEditVariants(window, root);
+        checkNativeRaw(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);

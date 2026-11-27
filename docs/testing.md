@@ -19,6 +19,8 @@ The master point curve checks cover exact identity, knots and tangents, shape pr
 
 The edit-variant tests cover exact recipe migration, rollback of a failed migration or default creation, protection of the default identity, independent copies, shared assets, and reopen behavior. The offscreen lifecycle verifies export after selecting and previewing each variant and checks stale previews after a switch, a recipe change, or a source revision change.
 
+The RAW-native tests exercise independently persisted source versions and modes, the legacy companion-first resolver and fixed legacy pixel, two Bayer arrangements, per-site black subtraction, white levels, as-shot and daylight balance, orientation, signed ROMM conversion, full-resolution histogram headroom, malformed calibration, and size budgets. The offscreen lifecycle also exercises temporary proxies, explicit companion and embedded fallback export, embedded thumbnails, repeated edit rendering, stale source rejection, native JPEG parity, and original-file preservation. The optional CC0 corpus and demosaic comparison command are documented in [RAW support](raw-support.md).
+
 Use these configurations when validating platform-sensitive changes:
 
 | Host | Configurations |
@@ -85,3 +87,14 @@ The November 26, 2026 validation started from commit `1f3ec43` and used Qt 5.15.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 167 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 164 tests passed |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 164 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## First-class RAW processing validation
+
+The November 27, 2026 validation started from commit `504793a`. The desktop builds used Qt 5.15.19 and the pinned shared LibRaw 0.22.3 build. The final Windows x64 and x86 Release binaries also ran the eight-camera [qualification corpus](raw-support.md#reproducible-camera-corpus). The four camera files admitted on both architectures matched dimensions and over-white counts. All successful corpus renders had finite working values. The other four returned the x86 size-limit status. The regression suite replayed the schema-9 companion resolver and the fixed legacy RAW pixel, and exercised explicit companion and embedded export, rotation, and original-file safety.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x86 and x64, Debug and Release | 167 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 168 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 165 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 165 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |

@@ -87,6 +87,7 @@ namespace darkroom::frontend {
         void selectVariant();
         void createVirtualCopy();
         void showPhotoPreview(PhotoPreviewResult result);
+        void changeRawSource(RawSourceMode mode);
         void updateEditControls();
         void changeExposure(double stops);
         void changeRenderedRgbWhiteBalance();
@@ -112,6 +113,7 @@ namespace darkroom::frontend {
         std::optional<VariantKey> editVariant_;
         std::optional<EditRecipe> selectedRecipe_;
         EditRecipe savedRecipe_;
+        SourceInterpretation selectedInterpretation_;
         std::unique_ptr<PhotoPreviewResult> preview_;
         CatalogPhotoFilter photoFilter_;
         QAction* newCatalogAction_;
@@ -131,6 +133,10 @@ namespace darkroom::frontend {
         QLabel* browserMessage_;
         QLabel* detailsMessage_;
         QLabel* rawMetadata_;
+        QLabel* rawSourceStatus_;
+        QPushButton* companionFallback_;
+        QPushButton* embeddedFallback_;
+        QPushButton* retryNativeRaw_;
         PhotoPreviewView* photoPreview_;
         PhotoHistogramView* photoHistogram_;
         PhotoPreviewLoader* previewLoader_;

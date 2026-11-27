@@ -74,6 +74,10 @@ namespace darkroom::frontend {
           loadMore_ { new QPushButton { tr("Load more photos"), browser_ } },
           browserMessage_ { new QLabel { browser_ } }, detailsMessage_ { new QLabel { browser_ } },
           rawMetadata_ { new QLabel { browser_ } },
+          rawSourceStatus_ { new QLabel { browser_ } },
+          companionFallback_ { new QPushButton { tr("Use companion fallback"), browser_ } },
+          embeddedFallback_ { new QPushButton { tr("Use embedded fallback"), browser_ } },
+          retryNativeRaw_ { new QPushButton { tr("Use RAW sensor"), browser_ } },
           photoPreview_ { new PhotoPreviewView { browser_ } },
           photoHistogram_ { new PhotoHistogramView { browser_ } },
           previewLoader_ { new PhotoPreviewLoader {
@@ -250,6 +254,25 @@ namespace darkroom::frontend {
         rawMetadata_->setWordWrap(true);
         rawMetadata_->hide();
         assetLayout->addWidget(rawMetadata_);
+        rawSourceStatus_->setObjectName(QStringLiteral("rawSourceStatus"));
+        rawSourceStatus_->setWordWrap(true);
+        rawSourceStatus_->hide();
+        assetLayout->addWidget(rawSourceStatus_);
+        auto* rawSources = new QHBoxLayout;
+        companionFallback_->setObjectName(QStringLiteral("companionFallback"));
+        embeddedFallback_->setObjectName(QStringLiteral("embeddedFallback"));
+        retryNativeRaw_->setObjectName(QStringLiteral("retryNativeRaw"));
+        rawSources->addWidget(companionFallback_);
+        rawSources->addWidget(embeddedFallback_);
+        rawSources->addWidget(retryNativeRaw_);
+        rawSources->addStretch(1);
+        assetLayout->addLayout(rawSources);
+        connect(companionFallback_, &QPushButton::clicked, this,
+            [this] { changeRawSource(RawSourceMode::Companion); });
+        connect(embeddedFallback_, &QPushButton::clicked, this,
+            [this] { changeRawSource(RawSourceMode::Embedded); });
+        connect(retryNativeRaw_, &QPushButton::clicked, this,
+            [this] { changeRawSource(RawSourceMode::Canonical); });
         auto* editing = new QHBoxLayout;
         auto* exposureLabel = new QLabel { tr("&Exposure"), assetPane };
         exposureLabel->setBuddy(exposureInput_);
@@ -1040,6 +1063,7 @@ namespace darkroom::frontend {
         editVariant_ = variant.key;
         savedRecipe_ = variant.recipe;
         selectedRecipe_ = savedRecipe_;
+        selectedInterpretation_ = variant.source;
         photoHistogram_->showHistogram({});
         rawMetadata_->clear();
         rawMetadata_->hide();
@@ -1048,7 +1072,7 @@ namespace darkroom::frontend {
         }
         else {
             photoPreview_->showPreview({}, tr("Loading preview..."));
-            previewLoader_->request(displayedAssets_, variant.key, variant.recipe);
+            previewLoader_->request(displayedAssets_, variant);
         }
         updateEditControls();
     }
@@ -1097,7 +1121,8 @@ namespace darkroom::frontend {
 
     void MainWindow::showPhotoPreview(PhotoPreviewResult result)
     {
-        if (!editVariant_ || result.variant != editVariant_) {
+        if (!editVariant_ || result.variant != editVariant_
+            || result.interpretation != selectedInterpretation_) {
             return;
         }
         if (result.rawMetadata) {
@@ -1141,7 +1166,7 @@ namespace darkroom::frontend {
         updateRelinkControl();
         preview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
         if (!preview_->image.isNull()) {
-            if (selectedRecipe_ && preview_->recipe == *selectedRecipe_) {
+            if (preview_->proxy || (selectedRecipe_ && preview_->recipe == *selectedRecipe_)) {
                 photoPreview_->showPreview(preview_->image, {});
                 photoHistogram_->showHistogram(preview_->histogram);
             }
@@ -1167,7 +1192,11 @@ namespace darkroom::frontend {
                     { }, tr("This RAW format is not supported for previews."));
                 return;
             case imaging::RawStatus::TooLarge:
-                photoPreview_->showPreview({ }, tr("This RAW file is too large to preview."));
+                photoPreview_->showPreview({ }, sizeof(void*) == 4
+                        && selectedInterpretation_.version == SourceInterpretationVersion::RawNativeV1
+                    ? tr("Full-resolution RAW exceeds the 32-bit build's safe memory budget. "
+                         "Use the 64-bit build or select an available fallback.")
+                    : tr("This RAW file is too large to preview."));
                 return;
             case imaging::RawStatus::Unreadable:
                 photoPreview_->showPreview({ }, tr("Could not read the RAW preview."));
@@ -1198,6 +1227,22 @@ namespace darkroom::frontend {
         return importWorker_ || relinkWorker_ || editSaveWorker_ || reviewingRecovery_;
     }
 
+    void MainWindow::changeRawSource(RawSourceMode mode)
+    {
+        if (!library_ || !editVariant_ || !preview_ || !preview_->complete || catalogBusy()
+            || selectedInterpretation_.version != SourceInterpretationVersion::RawNativeV1) {
+            return;
+        }
+        try {
+            library_->setVariantRawSourceMode(editVariant_->id, mode);
+            beginVariantPreview(library_->variant(editVariant_->id));
+        }
+        catch (const std::exception& failure) {
+            statusBar()->showMessage(tr("Could not select RAW source. %1")
+                                         .arg(QString::fromUtf8(failure.what())), 8000);
+        }
+    }
+
     void MainWindow::updateEditControls()
     {
         const QSignalBlocker block { exposureInput_ };
@@ -1210,6 +1255,42 @@ namespace darkroom::frontend {
         exposureInput_->setEnabled(editable);
         variantSelector_->setEnabled(editVariant_ && !catalogBusy());
         createCopyButton_->setEnabled(editVariant_ && !catalogBusy());
+        const bool rawMode = editVariant_ && preview_
+            && selectedInterpretation_.version == SourceInterpretationVersion::RawNativeV1
+            && (preview_->rawStatus || preview_->proxy
+                || selectedInterpretation_.mode != RawSourceMode::Canonical);
+        const bool nativeFailed = rawMode && preview_->complete && !preview_->rawRaster
+            && selectedInterpretation_.mode == RawSourceMode::Canonical;
+        companionFallback_->setVisible(nativeFailed && preview_->companionAvailable);
+        embeddedFallback_->setVisible(nativeFailed && preview_->embeddedAvailable);
+        retryNativeRaw_->setVisible(rawMode && selectedInterpretation_.mode != RawSourceMode::Canonical);
+        companionFallback_->setEnabled(!catalogBusy());
+        embeddedFallback_->setEnabled(!catalogBusy());
+        retryNativeRaw_->setEnabled(!catalogBusy());
+        rawSourceStatus_->setVisible(rawMode);
+        if (rawMode) {
+            QString source;
+            if (preview_->proxy) {
+                source = *preview_->proxy == RawSourceMode::Embedded
+                    ? tr("Temporary embedded preview. Waiting for the RAW sensor render.")
+                    : tr("Temporary companion preview. Waiting for the RAW sensor render.");
+            }
+            else if (selectedInterpretation_.mode == RawSourceMode::Companion) {
+                source = tr("Companion file fallback");
+            }
+            else if (selectedInterpretation_.mode == RawSourceMode::Embedded) {
+                source = tr("Embedded JPEG fallback");
+            }
+            else if (preview_->rawRaster) {
+                source = preview_->rawRaster->balance == imaging::RawCameraBalance::AsShot
+                    ? tr("RAW sensor render. As-shot camera white balance")
+                    : tr("RAW sensor render. Daylight camera white balance");
+            }
+            else {
+                source = tr("RAW sensor render unavailable");
+            }
+            rawSourceStatus_->setText(source);
+        }
         const auto gains = selectedRecipe_ ? selectedRecipe_->whiteBalance : RenderedRgbGains {};
         const std::array<int, 3> values { gains.red(), gains.green(), gains.blue() };
         const bool legacy = selectedRecipe_ && selectedRecipe_->version == RecipeVersion::Legacy;
@@ -1351,7 +1432,7 @@ namespace darkroom::frontend {
     void MainWindow::showEditedPreview()
     {
         if (preview_ && preview_->variant == editVariant_ && preview_->complete
-            && !preview_->raster.isNull()) {
+            && !preview_->proxy && preview_->hasRaster()) {
             previewLoader_->render(*preview_, *selectedRecipe_);
         }
     }
@@ -1362,7 +1443,9 @@ namespace darkroom::frontend {
         return library_ && photo && editVariant_ && editVariant_->photoId == photo->photo.id()
             && selectedRecipe_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading()
             && preview_ && preview_->complete && preview_->source && !preview_->image.isNull()
-            && preview_->variant == editVariant_ && preview_->recipe == *selectedRecipe_;
+            && !preview_->proxy && preview_->variant == editVariant_
+            && preview_->source->interpretation == selectedInterpretation_
+            && preview_->recipe == *selectedRecipe_;
     }
 
     void MainWindow::chooseJpegExport()
@@ -1393,10 +1476,13 @@ namespace darkroom::frontend {
         std::vector<Asset> assets;
         try {
             const auto saved = library_->variant(variant.id);
-            if (saved.key != variant || saved.recipe != recipe) {
+            const bool changedSource = saved.source != source.interpretation;
+            if (saved.key != variant || saved.recipe != recipe || changedSource) {
                 showPhotoDetails(photoList_->currentIndex());
                 statusBar()->showMessage(
-                    tr("Variant recipe changed. The preview must refresh before export."), 8000);
+                    changedSource ? tr("Variant source changed. The preview must refresh before export.")
+                                  : tr("Variant recipe changed. The preview must refresh before export."),
+                    8000);
                 return;
             }
             assets = library_->assetsForPhoto(variant.photoId);
@@ -1410,10 +1496,10 @@ namespace darkroom::frontend {
         const auto outcome = std::make_shared<ExportOutcome>();
         const JpegExportOptions options { jpegQuality_->value(), jpegResizeEdge_->value() };
         auto* worker = QThread::create([assets = std::move(assets), recipe, source,
-                                           chosen, options, outcome] {
+                                           chosen, options, outcome, raw = preview_->rawRaster] {
             try {
                 outcome->result
-                    = exportPhotoJpeg(assets, recipe, source, nativePath(chosen), options);
+                    = exportPhotoJpeg(assets, recipe, source, nativePath(chosen), options, raw);
             }
             catch (const std::filesystem::filesystem_error& failure) {
                 outcome->error = failure.code() == std::errc::file_exists

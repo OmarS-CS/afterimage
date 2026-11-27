@@ -1,6 +1,7 @@
 #pragma once
 
 #include "edit_recipe.hpp"
+#include "source_interpretation.hpp"
 #include "strong_id.hpp"
 
 #include <cstdint>
@@ -26,6 +27,7 @@ namespace darkroom {
         VariantKey key;
         std::int64_t copyNumber;
         EditRecipe recipe;
+        SourceInterpretation source;
 
         [[nodiscard]] bool isDefault() const noexcept { return copyNumber == 0; }
     };

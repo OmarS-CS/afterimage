@@ -34,6 +34,7 @@ namespace darkroom {
         [[nodiscard]] Variant variant(const VariantId& id) const;
         [[nodiscard]] Variant createVirtualCopy(const VariantId& id) const;
         void setVariantRecipe(const VariantId& id, const EditRecipe& recipe) const;
+        void setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) const;
         [[nodiscard]] std::vector<Asset> assetsForPhoto(const PhotoId& id) const;
         [[nodiscard]] Asset relinkMissingAsset(
             const Asset& expected, const std::filesystem::path& replacement) const;

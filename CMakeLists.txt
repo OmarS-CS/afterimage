@@ -142,6 +142,7 @@ add_library(darkroom-render STATIC
     src/imaging/linear_rgb.cpp
     src/imaging/master_tone_curve_evaluator.cpp
     src/imaging/rgb_histogram.cpp
+    src/imaging/romm_rgb.cpp
 )
 target_include_directories(darkroom-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -215,9 +216,9 @@ if(DARKROOM_BUILD_DESKTOP)
         configure_file("${libraw_SOURCE_DIR}/${notice}" "libraw-notices/${notice}" COPYONLY)
     endforeach()
 
-    add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp)
+    add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp src/imaging/raw_source.cpp)
     target_include_directories(darkroom-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw darkroom-core)
+    target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw darkroom-core darkroom-render)
     if(MSVC)
         target_compile_options(darkroom-imaging PRIVATE /W4 /permissive-)
     else()

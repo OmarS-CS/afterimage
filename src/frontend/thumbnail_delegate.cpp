@@ -97,7 +97,9 @@ namespace darkroom::frontend {
                     continue;
                 }
                 PreviewStatus status { };
-                auto image = readBoundedJpeg(source.resolvedPath, thumbnailEdge, status);
+                auto image = classifyPhotoFile(request.sources[index]) == PhotoFileType::Raw
+                    ? readEmbeddedRawThumbnail(source.resolvedPath, thumbnailEdge)
+                    : readBoundedJpeg(source.resolvedPath, thumbnailEdge, status);
                 if (!image.isNull() && stampSource(request.sources[index]) == source) {
                     result.image = std::move(image);
                     break;
@@ -274,6 +276,7 @@ namespace darkroom::frontend {
                     request.sources.push_back(path);
                 }
             }
+            request.sources.push_back(*photo->primaryPath);
         }
         if (request.sources.empty()) {
             return;

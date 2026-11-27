@@ -17,10 +17,13 @@ namespace darkroom::frontend {
 
     [[nodiscard]] QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe,
         imaging::RgbHistogram* histogram = nullptr);
+    [[nodiscard]] QImage renderRawPhoto(const imaging::RawLinearImage& image, EditRecipe recipe,
+        imaging::RgbHistogram* histogram = nullptr);
 
     // Encode a sibling staging file and publish it only when the destination is vacant.
     [[nodiscard]] JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets,
         EditRecipe recipe, const SourceRevision& previewSource, const std::filesystem::path& path,
-        JpegExportOptions options = {});
+        JpegExportOptions options = {},
+        const std::shared_ptr<const imaging::RawLinearImage>& approvedRaw = {});
 
 } // namespace darkroom::frontend

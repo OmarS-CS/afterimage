@@ -50,3 +50,5 @@ Local recovery copies are stored in `out/dev-tools/recovery`. **Restore a Window
 For automation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/DevTools.ps1 -Action Check` from the repository root after setup. It exits with code 2 for incomplete Windows settings or an enabled SSH target that fails verification. `-Action Build`, `Test`, and `BuildTest` accept `-Configuration Windows-x64-Release` or `all`.
 
 DevTools configurations build and test the desktop. For a backend-only build, use a separate CMake build directory with `-DDARKROOM_BUILD_DESKTOP=OFF`. See [testing](testing.md).
+
+The desktop lifecycle suite includes generated RAW fixtures. For camera qualification, run the tested `darkroom-qt-shell-test` with the configured Qt runtime and the corpus arguments described in [RAW support](raw-support.md). Keep the sample inputs and comparison output in an ignored or external directory.

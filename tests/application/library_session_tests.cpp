@@ -363,6 +363,11 @@ TEST(LibrarySessionTests, SchemaEightMigratesExactlyOneDefaultAndPreservesSavedR
     EXPECT_EQ(old.front().recipe, savedIdentity);
     EXPECT_EQ(newer.front().recipe, savedCurve);
     EXPECT_EQ(untouched.front().recipe, EditRecipe {});
+    EXPECT_EQ(old.front().source.version, SourceInterpretationVersion::LegacyEightBit);
+    EXPECT_EQ(newer.front().source.version, SourceInterpretationVersion::LegacyLinearRgb);
+    EXPECT_EQ(untouched.front().source.version, SourceInterpretationVersion::LegacyLinearRgb);
+    EXPECT_THROW(library->setVariantRawSourceMode(old.front().key.id, RawSourceMode::Embedded),
+        std::runtime_error);
     {
         SqliteDatabase database { catalog };
         auto stored = database.prepare("SELECT master_curve_points FROM photo_variants WHERE id = ?1;");
@@ -376,6 +381,7 @@ TEST(LibrarySessionTests, SchemaEightMigratesExactlyOneDefaultAndPreservesSavedR
         ASSERT_EQ(found.size(), 1u);
         EXPECT_EQ(found.front().key, expected->key);
         EXPECT_EQ(found.front().recipe, expected->recipe);
+        EXPECT_EQ(found.front().source, expected->source);
     }
 }
 
@@ -433,6 +439,7 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     const auto original = variants.front();
     EXPECT_TRUE(original.isDefault());
     EXPECT_EQ(original.recipe, EditRecipe {});
+    EXPECT_EQ(original.source, SourceInterpretation {});
     const auto assets = session->assetsForPhoto(id);
     ASSERT_EQ(assets.size(), 2u);
     const auto fileCount = [&] {
@@ -442,11 +449,15 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     const auto files = fileCount();
     const EditRecipe legacy { ExposureAdjustment { 7 }, RecipeVersion::Legacy };
     session->setVariantRecipe(original.key.id, legacy);
+    session->setVariantRawSourceMode(original.key.id, RawSourceMode::Companion);
     const auto copy = session->createVirtualCopy(original.key.id);
     EXPECT_NE(copy.key.id, original.key.id);
     EXPECT_EQ(copy.key.photoId, id);
     EXPECT_EQ(copy.copyNumber, 1);
     EXPECT_EQ(copy.recipe, legacy);
+    EXPECT_EQ(copy.source.mode, RawSourceMode::Companion);
+    session->setVariantRawSourceMode(copy.key.id, RawSourceMode::Embedded);
+    EXPECT_EQ(session->variant(original.key.id).source.mode, RawSourceMode::Companion);
     const EditRecipe curve { ExposureAdjustment { 13 }, RecipeVersion::MasterPointCurve,
         RenderedRgbGains { 1250, 1000, 875 }, MasterToneCurve::fromText("0,0;0.5,0.3;1,1") };
     session->setVariantRecipe(copy.key.id, curve);
@@ -469,6 +480,7 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     EXPECT_EQ(reopened[0].recipe.exposure.tenths(), -25);
     EXPECT_EQ(reopened[1].key, copy.key);
     EXPECT_EQ(reopened[1].recipe, legacy);
+    EXPECT_EQ(reopened[1].source.mode, RawSourceMode::Embedded);
     EXPECT_EQ(reopened[2].key, second.key);
     EXPECT_EQ(reopened[2].recipe, curve);
     const auto shared = session->assetsForPhoto(id);

@@ -86,6 +86,13 @@ namespace darkroom {
         }
     }
 
+    void LibrarySession::setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) const
+    {
+        if (!repository_->setVariantRawSourceMode(id, mode)) {
+            throw std::runtime_error("This variant does not support RAW source selection.");
+        }
+    }
+
     std::vector<Asset> LibrarySession::assetsForPhoto(const PhotoId& id) const
     {
         return repository_->findAssetsForPhoto(id);

@@ -95,6 +95,11 @@ namespace darkroom {
             throw std::logic_error("This catalog does not support edit variants.");
         }
 
+        [[nodiscard]] virtual bool setVariantRawSourceMode(const VariantId&, RawSourceMode)
+        {
+            throw std::logic_error("This catalog does not support RAW source selection.");
+        }
+
         [[nodiscard]] virtual std::optional<Photo> updatePhotoCulling(
             const PhotoId&, const PhotoCullingChange&)
         {
