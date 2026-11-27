@@ -3,6 +3,7 @@
 #include "core/asset.hpp"
 #include "core/edit_recipe.hpp"
 #include "core/photo_file_type.hpp"
+#include "core/variant.hpp"
 #include "imaging/raw_preview.hpp"
 #include "imaging/rgb_histogram.hpp"
 
@@ -49,6 +50,7 @@ namespace darkroom::frontend {
         bool complete { true };
         QImage image;
         imaging::RgbHistogram histogram;
+        std::optional<VariantKey> variant;
         EditRecipe recipe;
         PreviewStatus status { PreviewStatus::NoJpeg };
         std::optional<imaging::RawStatus> rawStatus;
@@ -64,7 +66,7 @@ namespace darkroom::frontend {
         PhotoPreviewLoader(Completion completion, QObject* parent);
         ~PhotoPreviewLoader() override;
 
-        void request(std::vector<Asset> assets, EditRecipe recipe);
+        void request(std::vector<Asset> assets, VariantKey variant, EditRecipe recipe);
         void render(PhotoPreviewResult decoded, EditRecipe recipe);
         void clear();
         [[nodiscard]] bool loading() const noexcept { return active_ || pending_.has_value(); }

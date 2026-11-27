@@ -41,7 +41,7 @@ Managed move records each source's filesystem identity and metadata before finge
 
 ### Interrupted managed imports
 
-The SQLite journal records a managed group's planned source, final destination, staging, and applicable Linux recovery paths before placement begins. The catalog transaction marks the journal committed along with the photo and assets. A clean completion retires the journal. Failed attempts, interrupted attempts, and post-commit cleanup warnings retain their records for review.
+The SQLite journal records a managed group's planned source, final destination, staging, and applicable Linux recovery paths before placement begins. The catalog transaction marks the journal committed along with the photo, its assets, and its required default variant. A clean completion retires the journal. Failed attempts, interrupted attempts, and post-commit cleanup warnings retain their records for review.
 
 On catalog open and after imports finish, the desktop checks SQLite for pending recovery records and shows a review button when any remain. File > Import Recovery also opens the review directly while the active catalog is idle. The dialog probes the recorded paths on demand and distinguishes present, missing, and unavailable paths. It shows copy or move mode, whether the catalog transaction committed, and any recorded staging or recovery paths. A present path can belong to a different file, including a pre-existing collision.
 

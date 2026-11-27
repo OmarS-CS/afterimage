@@ -197,6 +197,74 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion8To9(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE photo_variants (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 36)
+                        DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) ||
+                            '-4' || substr(hex(randomblob(2)), 2) || '-' ||
+                            substr('89ab', (random() & 3) + 1, 1) ||
+                            substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))),
+                    photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    copy_number INTEGER NOT NULL CHECK(copy_number >= 0),
+                    exposure_tenths INTEGER NOT NULL DEFAULT 0 CHECK(exposure_tenths BETWEEN -50 AND 50),
+                    recipe_version INTEGER NOT NULL DEFAULT 4 CHECK(recipe_version IN (1, 2, 3, 4)),
+                    rendered_red_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_red_thousandths BETWEEN 250 AND 4000),
+                    rendered_green_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_green_thousandths BETWEEN 250 AND 4000),
+                    rendered_blue_thousandths INTEGER NOT NULL DEFAULT 1000
+                        CHECK(rendered_blue_thousandths BETWEEN 250 AND 4000),
+                    master_curve_points TEXT NOT NULL DEFAULT '0,0;1,1'
+                        CHECK(length(master_curve_points) BETWEEN 7 AND 191),
+                    CHECK(recipe_version >= 3 OR (rendered_red_thousandths = 1000
+                        AND rendered_green_thousandths = 1000 AND rendered_blue_thousandths = 1000)),
+                    CHECK(recipe_version = 4 OR master_curve_points = '0,0;1,1'),
+                    UNIQUE(photo_id, copy_number)
+                ) STRICT;
+
+                INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version,
+                    rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths,
+                    master_curve_points)
+                    SELECT photo_id, 0, exposure_tenths, recipe_version, rendered_red_thousandths,
+                        rendered_green_thousandths, rendered_blue_thousandths, master_curve_points
+                    FROM photo_edits;
+                INSERT INTO photo_variants(photo_id, copy_number)
+                    SELECT id, 0 FROM photos WHERE id NOT IN (SELECT photo_id FROM photo_edits);
+                DROP TABLE photo_edits;
+
+                CREATE TRIGGER create_default_variant AFTER INSERT ON photos BEGIN
+                    INSERT INTO photo_variants(photo_id, copy_number) VALUES (NEW.id, 0);
+                    SELECT RAISE(ABORT, 'Missing default variant')
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM photo_variants WHERE photo_id = NEW.id AND copy_number = 0
+                        );
+                END;
+                CREATE TRIGGER protect_default_variant_delete BEFORE DELETE ON photo_variants
+                    WHEN OLD.copy_number = 0 AND EXISTS (SELECT 1 FROM photos WHERE id = OLD.photo_id)
+                BEGIN
+                    SELECT RAISE(ABORT, 'Cannot delete default variant');
+                END;
+                CREATE TRIGGER protect_default_variant_insert BEFORE INSERT ON photo_variants
+                    WHEN EXISTS (SELECT 1 FROM photo_variants WHERE copy_number = 0 AND
+                        (id = NEW.id OR (photo_id = NEW.photo_id AND NEW.copy_number = 0)))
+                BEGIN
+                    SELECT RAISE(ABORT, 'Cannot replace default variant');
+                END;
+                CREATE TRIGGER protect_default_variant_update
+                    BEFORE UPDATE OF id, photo_id, copy_number ON photo_variants
+                    WHEN (OLD.copy_number = 0 AND
+                        (NEW.id <> OLD.id OR NEW.photo_id <> OLD.photo_id OR NEW.copy_number <> 0))
+                        OR EXISTS (SELECT 1 FROM photo_variants WHERE copy_number = 0 AND id <> OLD.id
+                            AND (id = NEW.id OR (photo_id = NEW.photo_id AND NEW.copy_number = 0)))
+                BEGIN
+                    SELECT RAISE(ABORT, 'Cannot change default variant identity');
+                END;
+                PRAGMA user_version = 9;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -227,7 +295,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 7> schemas;
+                std::array<std::vector<SchemaObject>, 8> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -242,6 +310,8 @@ namespace darkroom {
                 schemas[5] = readSchema(reference);
                 migrateVersion7To8(reference);
                 schemas[6] = readSchema(reference);
+                migrateVersion8To9(reference);
+                schemas[7] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -338,6 +408,9 @@ namespace darkroom {
             }
             if (version < 8) {
                 migrateVersion7To8(database);
+            }
+            if (version < 9) {
+                migrateVersion8To9(database);
             }
             transaction.commit();
         }

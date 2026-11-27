@@ -17,6 +17,8 @@ The rendered-RGB white-balance checks cover exact identity, independent gains, n
 
 The master point curve checks cover exact identity, knots and tangents, shape preservation, bounded extrapolation, malformed points, and saved recipe replay. The offscreen lifecycle checks repeated edits, high-precision post-curve bins and highlight counts, compatibility with white-balance edits, and preview-to-JPEG parity.
 
+The edit-variant tests cover exact recipe migration, rollback of a failed migration or default creation, protection of the default identity, independent copies, shared assets, and reopen behavior. The offscreen lifecycle verifies export after selecting and previewing each variant and checks stale previews after a switch, a recipe change, or a source revision change.
+
 Use these configurations when validating platform-sensitive changes:
 
 | Host | Configurations |
@@ -72,3 +74,14 @@ The November 26, 2026 validation started from commit `692d0ef` and used Qt 5.15.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 162 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 159 tests passed |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 159 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Catalog-backed edit-variant validation
+
+The November 26, 2026 validation started from commit `1f3ec43` and used Qt 5.15.19 and LibRaw 0.22.3 for desktop builds. The Windows offscreen fixture waits to rename a temporary JPEG while a thumbnail reader can briefly hold it open.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x86 and x64, Debug and Release | 166 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 167 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 164 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 164 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |

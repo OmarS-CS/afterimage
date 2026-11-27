@@ -37,6 +37,7 @@
 #include <array>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -1010,8 +1011,8 @@ namespace {
         return bytes;
     }
 
-    void exportWithDialog(
-        darkroom::frontend::MainWindow& window, const QString& path, const QString& expectedMessage)
+    void exportWithDialog(darkroom::frontend::MainWindow& window, const QString& path,
+        const QString& expectedMessage, const std::function<void()>& beforeAccept = {})
     {
         auto* button = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
         check(button, "The export button is missing.");
@@ -1024,6 +1025,9 @@ namespace {
                 const QFileInfo file { path };
                 dialog->setDirectory(file.absolutePath());
                 dialog->selectFile(file.fileName());
+                if (beforeAccept) {
+                    beforeAccept();
+                }
                 static_cast<QDialog*>(dialog)->accept();
                 submitted = !dialog->isVisible();
                 if (!submitted) {
@@ -1104,7 +1108,8 @@ namespace {
             add(5, oversized);
             add(6, missing);
             add(7, raw);
-            check(repository.setPhotoRecipe(PhotoId::parse(idText(7)).value(),
+            const auto variants = repository.findVariantsForPhoto(PhotoId::parse(idText(7)).value());
+            check(repository.setVariantRecipe(variants.at(0).key.id,
                       { ExposureAdjustment { 13 }, RecipeVersion::Legacy }),
                 "Could not save the legacy RAW recipe fixture.");
         }
@@ -1337,7 +1342,12 @@ namespace {
 
         const auto unavailable = root.filePath(QStringLiteral("exposure-unavailable.jpg"));
         const auto changedBytes = readFixture(original);
-        check(QFile::rename(original, unavailable), "Could not move the temporary source fixture.");
+        // A thumbnail refresh can briefly hold the changed fixture open on Windows.
+        bool moved = false;
+        waitFor([&] {
+            moved = moved || QFile::rename(original, unavailable);
+            return moved;
+        }, "Could not move the temporary source fixture.");
         exportWithDialog(window, failed, QStringLiteral("Could not decode"));
         check(!QFile::exists(failed) && readFixture(unavailable) == changedBytes
                 && QDir { root.path() }
@@ -1377,7 +1387,8 @@ namespace {
             const auto library = LibrarySession::create(nativePath(catalog));
             const auto result = library->importPlan(library->previewImport({ nativePath(original) }));
             const auto id = result.imported.at(0).result.photoId;
-            library->setPhotoRecipe(id, { ExposureAdjustment {}, RecipeVersion::LinearRgb });
+            library->setVariantRecipe(library->variantsForPhoto(id).at(0).key.id,
+                { ExposureAdjustment {}, RecipeVersion::LinearRgb });
             return id;
         }();
 
@@ -1446,7 +1457,7 @@ namespace {
         window.closeCatalog();
         const EditRecipe saved { ExposureAdjustment {}, RecipeVersion::RenderedRgbWhiteBalance,
             RenderedRgbGains { 2000, 1000, 500 } };
-        check(LibrarySession::open(nativePath(catalog))->photoRecipe(id) == saved,
+        check(LibrarySession::open(nativePath(catalog))->variantsForPhoto(id).at(0).recipe == saved,
             "The white-balance controls did not save recipe 3.");
         checkSuccess(window.openCatalog(catalog), "Reopening the white-balance catalog");
         waitFor([&] { return preview->image() == neutral; },
@@ -1483,7 +1494,7 @@ namespace {
             const auto result
                 = library->importPlan(library->previewImport({ nativePath(original) }));
             const auto id = result.imported.at(0).result.photoId;
-            library->setPhotoRecipe(id, prior);
+            library->setVariantRecipe(library->variantsForPhoto(id).at(0).key.id, prior);
             return id;
         }();
         check(renderPhoto(fixture, false, prior) == renderPhoto(fixture, false, {})
@@ -1561,11 +1572,109 @@ namespace {
         window.closeCatalog();
         const EditRecipe saved { ExposureAdjustment {}, RecipeVersion::MasterPointCurve,
             RenderedRgbGains { 1250, 1000, 1000 }, MasterToneCurve::fromText(darkCurve.toStdString()) };
-        check(LibrarySession::open(nativePath(catalog))->photoRecipe(id) == saved,
+        check(LibrarySession::open(nativePath(catalog))->variantsForPhoto(id).at(0).recipe == saved,
             "The tone curve or white balance did not persist as recipe 4.");
         checkSuccess(window.openCatalog(catalog), "Reopening the tone-curve catalog");
         waitFor([&] { return !preview->image().isNull() && pixel() == expected; },
             "The reopened curve did not reproduce the preview.");
+        window.closeCatalog();
+    }
+
+    void checkEditVariants(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto file = [&](const char* name) { return root.filePath(QString::fromLatin1(name)); };
+        const auto catalog = file("edit-variants.db");
+        const auto original = file("edit-variants-original.jpg");
+        QImage fixture { 80, 40, QImage::Format_RGB32 };
+        fixture.fill(QColor { 64, 64, 64 });
+        check(fixture.save(original, "JPEG", 100), "Cannot create the variants source fixture.");
+        const auto sourceBytes = readFixture(original);
+        {
+            const auto library = LibrarySession::create(nativePath(catalog));
+            const auto result = library->importPlan(library->previewImport({ nativePath(original) }));
+            check(result.imported.size() == 1, "Could not catalog the variants fixture.");
+        }
+
+        checkSuccess(window.openCatalog(catalog), "Opening the variants catalog");
+        auto* preview = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* selector = window.findChild<QComboBox*>(QStringLiteral("photoVariant"));
+        auto* createCopy = window.findChild<QPushButton*>(QStringLiteral("createVirtualCopy"));
+        auto* exposure = window.findChild<QDoubleSpinBox*>(QStringLiteral("photoExposure"));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        check(preview && selector && createCopy && exposure && exportButton,
+            "The variant controls are missing.");
+        const auto readyAt = [&](int level) {
+            return exportButton->isEnabled() && !preview->image().isNull()
+                && preview->image().pixelColor(0, 0).red() == level;
+        };
+        const auto expectExport = [&](const QString& path, int level) {
+            exportWithDialog(window, path, QStringLiteral("JPEG exported"));
+            const QImage output { path };
+            check(!output.isNull() && std::abs(output.pixelColor(0, 0).red() - level) <= 1,
+                "The exported JPEG did not use the selected variant recipe.");
+        };
+        waitFor([&] { return readyAt(64); }, "The default variant did not load.");
+        check(selector->count() == 1 && selector->currentText() == QStringLiteral("Default"),
+            "A new photo did not start with one default variant.");
+        const auto defaultId = selector->currentData();
+        exposure->setValue(1);
+        check(!exportButton->isEnabled(), "Export allowed the previous recipe's preview.");
+        waitFor([&] { return readyAt(90); }, "The edited default variant did not render.");
+        expectExport(file("edit-variants-default.jpg"), 90);
+
+        createCopy->click();
+        check(!exportButton->isEnabled(),
+            "The default preview authorized export of a copy with an identical recipe.");
+        waitFor([&] { return selector->count() == 2; }, "The virtual copy was not listed.");
+        check(selector->currentText() == QStringLiteral("Copy 1")
+                && selector->currentData() != defaultId,
+            "The newly created virtual copy was not independently selected.");
+        const auto copyId = selector->currentData();
+        waitFor([&] { return readyAt(90); }, "The copy did not snapshot the default recipe.");
+        exposure->setValue(-1);
+        check(!exportButton->isEnabled(), "Export allowed the copy's previous recipe preview.");
+        waitFor([&] { return readyAt(44); }, "The edited copy did not render independently.");
+        selector->setCurrentIndex(0);
+        check(!exportButton->isEnabled(), "A copy preview authorized export of the default.");
+        waitFor([&] { return readyAt(90); }, "Editing a copy changed the default recipe.");
+        selector->setCurrentIndex(1);
+        check(!exportButton->isEnabled(), "A default preview authorized export of the copy.");
+        waitFor([&] { return readyAt(44); }, "Returning to the copy lost its edit.");
+
+        window.closeCatalog();
+        checkSuccess(window.openCatalog(catalog), "Reopening the variants catalog");
+        waitFor([&] { return readyAt(90); }, "Reopening did not render the saved default.");
+        check(selector->count() == 2 && selector->currentData() == defaultId,
+            "Reopening lost a variant or changed the default identity.");
+        selector->setCurrentIndex(1);
+        waitFor([&] { return readyAt(44); }, "Reopening lost the saved copy recipe.");
+        check(selector->currentData() == copyId, "Reopening changed the copy identity.");
+        expectExport(file("edit-variants-copy.jpg"), 44);
+        check(readFixture(original) == sourceBytes, "Copying or editing altered the source.");
+
+        const auto staleSource = file("edit-variants-stale-source.jpg");
+        const auto stamp = std::filesystem::last_write_time(nativePath(original));
+        fixture.fill(QColor { 96, 96, 96 });
+        check(fixture.save(original, "JPEG", 100), "Cannot replace the variants source fixture.");
+        std::filesystem::last_write_time(nativePath(original), stamp);
+        exportWithDialog(window, staleSource, QStringLiteral("Source changed on disk"));
+        check(!QFileInfo::exists(staleSource), "The variant published an unpreviewed source.");
+        waitFor([&] { return readyAt(68); }, "The selected copy did not refresh its changed source.");
+        check(selector->currentData() == copyId, "Source refresh lost the selected variant.");
+        expectExport(staleSource, 68);
+
+        const auto staleRecipe = file("edit-variants-stale-recipe.jpg");
+        const auto writer = LibrarySession::open(nativePath(catalog));
+        const auto copyKey = VariantId::parse(copyId.toString().toStdString()).value();
+        exportWithDialog(window, staleRecipe, QStringLiteral("Variant recipe changed"), [&] {
+            writer->setVariantRecipe(copyKey, {});
+        });
+        check(!QFileInfo::exists(staleRecipe), "The variant published an unpreviewed recipe.");
+        waitFor([&] { return readyAt(96); }, "The changed catalog recipe did not refresh the copy.");
+        expectExport(staleRecipe, 96);
         window.closeCatalog();
     }
 
@@ -1892,6 +2001,7 @@ int main(int argc, char** argv)
         checkExposureAndJpegExport(window, root);
         checkRenderedWhiteBalance(window, root);
         checkMasterToneCurve(window, root);
+        checkEditVariants(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "core/asset.hpp"
-#include "core/edit_recipe.hpp"
 #include "core/photo.hpp"
+#include "core/variant.hpp"
 
 #include <optional>
 #include <cstdint>
@@ -74,14 +74,25 @@ namespace darkroom {
 
         [[nodiscard]] virtual std::optional<Photo> findPhoto(const PhotoId& id) = 0;
 
-        [[nodiscard]] virtual std::optional<EditRecipe> findPhotoRecipe(const PhotoId&)
+        // The first variant is the default. An absent photo has an empty list.
+        [[nodiscard]] virtual std::vector<Variant> findVariantsForPhoto(const PhotoId&)
         {
-            throw std::logic_error("This catalog does not support photo edits.");
+            throw std::logic_error("This catalog does not support edit variants.");
         }
 
-        [[nodiscard]] virtual bool setPhotoRecipe(const PhotoId&, EditRecipe)
+        [[nodiscard]] virtual std::optional<Variant> findVariant(const VariantId&)
         {
-            throw std::logic_error("This catalog does not support photo edits.");
+            throw std::logic_error("This catalog does not support edit variants.");
+        }
+
+        [[nodiscard]] virtual std::optional<Variant> createVirtualCopy(const VariantId&)
+        {
+            throw std::logic_error("This catalog does not support edit variants.");
+        }
+
+        [[nodiscard]] virtual bool setVariantRecipe(const VariantId&, const EditRecipe&)
+        {
+            throw std::logic_error("This catalog does not support edit variants.");
         }
 
         [[nodiscard]] virtual std::optional<Photo> updatePhotoCulling(

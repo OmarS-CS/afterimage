@@ -30,8 +30,10 @@ namespace darkroom {
             const PhotoId& id, const CatalogPhotoFilter& filter) const;
         [[nodiscard]] Photo updatePhotoCulling(
             const PhotoId& id, const PhotoCullingChange& change) const;
-        [[nodiscard]] EditRecipe photoRecipe(const PhotoId& id) const;
-        void setPhotoRecipe(const PhotoId& id, EditRecipe recipe) const;
+        [[nodiscard]] std::vector<Variant> variantsForPhoto(const PhotoId& id) const;
+        [[nodiscard]] Variant variant(const VariantId& id) const;
+        [[nodiscard]] Variant createVirtualCopy(const VariantId& id) const;
+        void setVariantRecipe(const VariantId& id, const EditRecipe& recipe) const;
         [[nodiscard]] std::vector<Asset> assetsForPhoto(const PhotoId& id) const;
         [[nodiscard]] Asset relinkMissingAsset(
             const Asset& expected, const std::filesystem::path& replacement) const;

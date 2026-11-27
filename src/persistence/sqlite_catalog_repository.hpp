@@ -17,8 +17,10 @@ namespace darkroom {
             const Photo& photo, const std::vector<Asset>& assets) override;
 
         [[nodiscard]] std::optional<Photo> findPhoto(const PhotoId& id) override;
-        [[nodiscard]] std::optional<EditRecipe> findPhotoRecipe(const PhotoId& id) override;
-        [[nodiscard]] bool setPhotoRecipe(const PhotoId& id, EditRecipe recipe) override;
+        [[nodiscard]] std::vector<Variant> findVariantsForPhoto(const PhotoId& id) override;
+        [[nodiscard]] std::optional<Variant> findVariant(const VariantId& id) override;
+        [[nodiscard]] std::optional<Variant> createVirtualCopy(const VariantId& id) override;
+        [[nodiscard]] bool setVariantRecipe(const VariantId& id, const EditRecipe& recipe) override;
         [[nodiscard]] std::optional<Photo> updatePhotoCulling(
             const PhotoId& id, const PhotoCullingChange& change) override;
 

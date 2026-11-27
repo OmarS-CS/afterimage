@@ -3,6 +3,7 @@
 #include "application/library_session.hpp"
 #include "core/uuid.hpp"
 #include "persistence/catalog_schema.hpp"
+#include "../persistence/catalog_schema_fixture.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -130,7 +131,7 @@ TEST(LibrarySessionTests, OpensUnstampedCatalogsAndPreservesPhotosAndAssets)
     for (int version : { 4, 3, 2 }) {
         {
             SqliteDatabase database { catalog };
-            database.execute("DROP TABLE photo_edits;");
+            test::removeVariantStorage(database);
             if (version == 2) {
                 database.execute("DROP TABLE managed_import_files; DROP TABLE managed_imports;");
             }
@@ -147,7 +148,7 @@ TEST(LibrarySessionTests, OpensUnstampedCatalogsAndPreservesPhotosAndAssets)
         EXPECT_EQ(photos.front().primaryAsset->id(), priorAsset.id());
         EXPECT_EQ(photos.front().primaryAsset->fingerprint(), priorAsset.fingerprint());
         EXPECT_EQ(photos.front().primaryAsset->path(), jpeg);
-        EXPECT_EQ(library->photoRecipe(photoId), EditRecipe {});
+        EXPECT_EQ(library->variantsForPhoto(photoId).at(0).recipe, EditRecipe {});
         SqliteDatabase reopened { catalog };
         EXPECT_EQ(catalogSchemaVersion(reopened), CATALOG_SCHEMA_VERSION);
     }
@@ -163,23 +164,25 @@ TEST(LibrarySessionTests, SavesAndResetsExposureIndependentlyOfCulling)
         const auto session = LibrarySession::create(catalog);
         const auto id
             = session->importPlan(session->previewImport({ jpeg })).imported.at(0).result.photoId;
-        EXPECT_EQ(session->photoRecipe(id), EditRecipe {});
+        const auto variant = session->variantsForPhoto(id).at(0);
+        EXPECT_EQ(variant.recipe, EditRecipe {});
         (void)session->updatePhotoCulling(id, { 3, true, PickState::Picked });
-        session->setPhotoRecipe(id, { ExposureAdjustment { -13 } });
+        session->setVariantRecipe(variant.key.id, { ExposureAdjustment { -13 } });
         return id;
     }();
     {
         const auto session = LibrarySession::open(catalog);
-        EXPECT_EQ(session->photoRecipe(id).exposure.tenths(), -13);
-        EXPECT_EQ(session->photoRecipe(id).version, RecipeVersion::MasterPointCurve);
+        const auto variant = session->variantsForPhoto(id).at(0);
+        EXPECT_EQ(variant.recipe.exposure.tenths(), -13);
+        EXPECT_EQ(variant.recipe.version, RecipeVersion::MasterPointCurve);
         const auto photo = session->listPhotos().at(0).photo;
         EXPECT_EQ(photo.rating(), 3);
         EXPECT_TRUE(photo.favourite());
         EXPECT_EQ(photo.pickState(), PickState::Picked);
         EXPECT_THROW((void)ExposureAdjustment { 51 }, std::invalid_argument);
-        session->setPhotoRecipe(id, EditRecipe {});
+        session->setVariantRecipe(variant.key.id, EditRecipe {});
     }
-    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), EditRecipe {});
+    EXPECT_EQ(LibrarySession::open(catalog)->variantsForPhoto(id).at(0).recipe, EditRecipe {});
 }
 
 TEST(LibrarySessionTests, MigratesSavedRecipesFromSchemaFive)
@@ -194,8 +197,8 @@ TEST(LibrarySessionTests, MigratesSavedRecipesFromSchemaFive)
     }();
     {
         SqliteDatabase database { catalog };
+        test::removeVariantStorage(database);
         database.execute(R"sql(
-            DROP TABLE photo_edits;
             CREATE TABLE photo_edits (
                 photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                 exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50)
@@ -205,14 +208,17 @@ TEST(LibrarySessionTests, MigratesSavedRecipesFromSchemaFive)
         )sql");
     }
     auto session = LibrarySession::open(catalog);
-    auto recipe = session->photoRecipe(id);
+    const auto migrated = session->variantsForPhoto(id);
+    ASSERT_EQ(migrated.size(), 1u);
+    EXPECT_TRUE(migrated.front().isDefault());
+    auto recipe = migrated.front().recipe;
     EXPECT_EQ(recipe.version, RecipeVersion::Legacy);
     EXPECT_EQ(recipe.exposure.tenths(), -13);
     EXPECT_EQ(recipe.whiteBalance, RenderedRgbGains {});
     recipe.exposure = ExposureAdjustment { 10 };
-    session->setPhotoRecipe(id, recipe);
+    session->setVariantRecipe(migrated.front().key.id, recipe);
     session.reset();
-    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), recipe);
+    EXPECT_EQ(LibrarySession::open(catalog)->variantsForPhoto(id).at(0).recipe, recipe);
 }
 
 TEST(LibrarySessionTests, SchemaSixKeepsRecipeTwoAndWhiteBalancePersistsWithRecipeThree)
@@ -227,8 +233,8 @@ TEST(LibrarySessionTests, SchemaSixKeepsRecipeTwoAndWhiteBalancePersistsWithReci
     }();
     {
         SqliteDatabase database { catalog };
+        test::removeVariantStorage(database);
         database.execute(R"sql(
-            DROP TABLE photo_edits;
             CREATE TABLE photo_edits (
                 photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                 exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50)
@@ -244,12 +250,13 @@ TEST(LibrarySessionTests, SchemaSixKeepsRecipeTwoAndWhiteBalancePersistsWithReci
         RenderedRgbGains { 1234, 875, 250 } };
     {
         const auto session = LibrarySession::open(catalog);
-        EXPECT_EQ(session->photoRecipe(id), old);
+        const auto variant = session->variantsForPhoto(id).at(0);
+        EXPECT_EQ(variant.recipe, old);
         SqliteDatabase versionDb { catalog };
         EXPECT_EQ(catalogSchemaVersion(versionDb), CATALOG_SCHEMA_VERSION);
-        session->setPhotoRecipe(id, corrected);
+        session->setVariantRecipe(variant.key.id, corrected);
     }
-    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), corrected);
+    EXPECT_EQ(LibrarySession::open(catalog)->variantsForPhoto(id).at(0).recipe, corrected);
 }
 
 TEST(LibrarySessionTests, SchemaSevenPreservesRecipeThreeAndValidatesSavedCurves)
@@ -264,8 +271,8 @@ TEST(LibrarySessionTests, SchemaSevenPreservesRecipeThreeAndValidatesSavedCurves
     }();
     {
         SqliteDatabase database { catalog };
+        test::removeVariantStorage(database);
         database.execute(R"sql(
-            DROP TABLE photo_edits;
             CREATE TABLE "photo_edits" (
                 photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                 exposure_tenths INTEGER NOT NULL CHECK(exposure_tenths BETWEEN -50 AND 50),
@@ -290,15 +297,188 @@ TEST(LibrarySessionTests, SchemaSevenPreservesRecipeThreeAndValidatesSavedCurves
     curved.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.25;1,1");
     {
         const auto session = LibrarySession::open(catalog);
-        EXPECT_EQ(session->photoRecipe(id), old);
-        session->setPhotoRecipe(id, curved);
+        const auto variant = session->variantsForPhoto(id).at(0);
+        EXPECT_EQ(variant.recipe, old);
+        session->setVariantRecipe(variant.key.id, curved);
     }
-    EXPECT_EQ(LibrarySession::open(catalog)->photoRecipe(id), curved);
+    EXPECT_EQ(LibrarySession::open(catalog)->variantsForPhoto(id).at(0).recipe, curved);
     {
         SqliteDatabase database { catalog };
-        database.execute("UPDATE photo_edits SET master_curve_points = '0,0;0.5,0.4;0.5,0.6;1,1';");
+        database.execute("UPDATE photo_variants SET master_curve_points = '0,0;0.5,0.4;0.5,0.6;1,1';");
     }
-    EXPECT_THROW((void)LibrarySession::open(catalog)->photoRecipe(id), std::invalid_argument);
+    EXPECT_THROW((void)LibrarySession::open(catalog)->variantsForPhoto(id), std::invalid_argument);
+}
+
+TEST(LibrarySessionTests, SchemaEightMigratesExactlyOneDefaultAndPreservesSavedRecipeValues)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    const auto legacy = root.path / "legacy.jpg";
+    const auto modern = root.path / "curve.jpg";
+    const auto unedited = root.path / "unedited.jpg";
+    writeFile(legacy, "legacy");
+    writeFile(modern, "curve");
+    writeFile(unedited, "unedited");
+    const auto import = [&] {
+        const auto library = LibrarySession::create(catalog);
+        return library->importPlan(library->previewImport({ legacy, modern, unedited }));
+    }();
+    ASSERT_EQ(import.imported.size(), 3u);
+    const auto photoFor = [&](const auto& path) {
+        for (const auto& group : import.imported) {
+            if (group.result.primaryPath == path) {
+                return group.result.photoId;
+            }
+        }
+        throw std::runtime_error("Expected imported path is missing.");
+    };
+    const auto legacyId = photoFor(legacy);
+    const auto modernId = photoFor(modern);
+    const auto uneditedId = photoFor(unedited);
+    constexpr auto curveText = "0,0; 0.5,0.30; 1,1";
+    {
+        SqliteDatabase database { catalog };
+        test::restoreSchemaEightEdits(database);
+        auto old = database.prepare(
+            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) VALUES (?1, 0, 1);");
+        old.bindText(1, legacyId.toString());
+        (void)old.step();
+        auto newer = database.prepare(
+            "INSERT INTO photo_edits VALUES (?1, 19, 4, 1234, 875, 2050, ?2);");
+        newer.bindText(1, modernId.toString());
+        newer.bindText(2, curveText);
+        (void)newer.step();
+    }
+    const auto library = LibrarySession::open(catalog);
+    const auto old = library->variantsForPhoto(legacyId);
+    const auto newer = library->variantsForPhoto(modernId);
+    const auto untouched = library->variantsForPhoto(uneditedId);
+    ASSERT_EQ(old.size(), 1u);
+    ASSERT_EQ(newer.size(), 1u);
+    ASSERT_EQ(untouched.size(), 1u);
+    EXPECT_TRUE(old.front().isDefault() && newer.front().isDefault() && untouched.front().isDefault());
+    const EditRecipe savedIdentity { ExposureAdjustment {}, RecipeVersion::Legacy };
+    const EditRecipe savedCurve { ExposureAdjustment { 19 }, RecipeVersion::MasterPointCurve,
+        RenderedRgbGains { 1234, 875, 2050 }, MasterToneCurve::fromText(curveText) };
+    EXPECT_EQ(old.front().recipe, savedIdentity);
+    EXPECT_EQ(newer.front().recipe, savedCurve);
+    EXPECT_EQ(untouched.front().recipe, EditRecipe {});
+    {
+        SqliteDatabase database { catalog };
+        auto stored = database.prepare("SELECT master_curve_points FROM photo_variants WHERE id = ?1;");
+        stored.bindText(1, newer.front().key.id.toString());
+        ASSERT_TRUE(stored.step());
+        EXPECT_EQ(stored.columnText(0), curveText);
+    }
+    const auto reopened = LibrarySession::open(catalog);
+    for (const auto* expected : { &old.front(), &newer.front(), &untouched.front() }) {
+        const auto found = reopened->variantsForPhoto(expected->key.photoId);
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_EQ(found.front().key, expected->key);
+        EXPECT_EQ(found.front().recipe, expected->recipe);
+    }
+}
+
+TEST(LibrarySessionTests, FailedDefaultVariantCreationRollsBackImport)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    const auto jpeg = root.path / "scene.jpg";
+    writeFile(jpeg, "photo contents");
+    const auto original = Sha256FileHasher {}.hashFile(jpeg);
+    auto session = LibrarySession::create(catalog);
+    {
+        SqliteDatabase database { catalog };
+        database.execute("CREATE TRIGGER skip_default BEFORE INSERT ON photo_variants "
+                         "BEGIN SELECT RAISE(IGNORE); END;");
+    }
+    const auto plan = session->previewImport({ jpeg });
+    const auto failed = session->importPlan(plan);
+    EXPECT_TRUE(failed.imported.empty());
+    ASSERT_EQ(failed.failures.size(), 1u);
+    EXPECT_TRUE(session->listPhotos().empty());
+    {
+        SqliteDatabase database { catalog };
+        auto counts = database.prepare(
+            "SELECT (SELECT count(*) FROM assets), (SELECT count(*) FROM photo_variants);");
+        ASSERT_TRUE(counts.step());
+        EXPECT_EQ(counts.columnInt(0), 0);
+        EXPECT_EQ(counts.columnInt(1), 0);
+        EXPECT_FALSE(counts.step());
+        database.execute("DROP TRIGGER skip_default;");
+    }
+    EXPECT_EQ(Sha256FileHasher {}.hashFile(jpeg), original);
+    const auto retried = session->importPlan(plan);
+    ASSERT_EQ(retried.imported.size(), 1u);
+    const auto variants = session->variantsForPhoto(retried.imported.front().result.photoId);
+    ASSERT_EQ(variants.size(), 1u);
+    EXPECT_TRUE(variants.front().isDefault());
+    EXPECT_EQ(variants.front().recipe, EditRecipe {});
+}
+
+TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnReopen)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    const auto raw = root.path / "scene.dng";
+    const auto jpeg = root.path / "scene.jpg";
+    writeFile(raw, "RAW source");
+    writeFile(jpeg, "JPEG companion");
+    auto session = LibrarySession::create(catalog);
+    const auto imported = session->importPlan(session->previewImport({ raw, jpeg }));
+    ASSERT_EQ(imported.imported.size(), 1u);
+    const auto id = imported.imported.front().result.photoId;
+    const auto variants = session->variantsForPhoto(id);
+    ASSERT_EQ(variants.size(), 1u);
+    const auto original = variants.front();
+    EXPECT_TRUE(original.isDefault());
+    EXPECT_EQ(original.recipe, EditRecipe {});
+    const auto assets = session->assetsForPhoto(id);
+    ASSERT_EQ(assets.size(), 2u);
+    const auto fileCount = [&] {
+        return std::distance(std::filesystem::directory_iterator(root.path),
+            std::filesystem::directory_iterator {});
+    };
+    const auto files = fileCount();
+    const EditRecipe legacy { ExposureAdjustment { 7 }, RecipeVersion::Legacy };
+    session->setVariantRecipe(original.key.id, legacy);
+    const auto copy = session->createVirtualCopy(original.key.id);
+    EXPECT_NE(copy.key.id, original.key.id);
+    EXPECT_EQ(copy.key.photoId, id);
+    EXPECT_EQ(copy.copyNumber, 1);
+    EXPECT_EQ(copy.recipe, legacy);
+    const EditRecipe curve { ExposureAdjustment { 13 }, RecipeVersion::MasterPointCurve,
+        RenderedRgbGains { 1250, 1000, 875 }, MasterToneCurve::fromText("0,0;0.5,0.3;1,1") };
+    session->setVariantRecipe(copy.key.id, curve);
+    EXPECT_EQ(session->variant(original.key.id).recipe, legacy);
+    const auto second = session->createVirtualCopy(copy.key.id);
+    EXPECT_EQ(second.copyNumber, 2);
+    EXPECT_EQ(second.recipe, curve);
+    EXPECT_NE(second.key.id, copy.key.id);
+    session->setVariantRecipe(original.key.id, { ExposureAdjustment { -25 }, RecipeVersion::Legacy });
+    EXPECT_EQ(session->variant(copy.key.id).recipe, curve);
+    session->setVariantRecipe(copy.key.id, legacy);
+    EXPECT_EQ(session->variant(second.key.id).recipe, curve);
+    EXPECT_EQ(fileCount(), files);
+
+    session = LibrarySession::open(catalog);
+    const auto reopened = session->variantsForPhoto(id);
+    ASSERT_EQ(reopened.size(), 3u);
+    EXPECT_TRUE(reopened[0].isDefault() && !reopened[1].isDefault() && !reopened[2].isDefault());
+    EXPECT_EQ(reopened[0].key, original.key);
+    EXPECT_EQ(reopened[0].recipe.exposure.tenths(), -25);
+    EXPECT_EQ(reopened[1].key, copy.key);
+    EXPECT_EQ(reopened[1].recipe, legacy);
+    EXPECT_EQ(reopened[2].key, second.key);
+    EXPECT_EQ(reopened[2].recipe, curve);
+    const auto shared = session->assetsForPhoto(id);
+    ASSERT_EQ(shared.size(), assets.size());
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        EXPECT_EQ(shared[i].id(), assets[i].id());
+        EXPECT_EQ(shared[i].path(), assets[i].path());
+        EXPECT_EQ(shared[i].fingerprint(), assets[i].fingerprint());
+        EXPECT_EQ(Sha256FileHasher {}.hashFile(shared[i].path()), shared[i].fingerprint().contentHash);
+    }
 }
 
 TEST(LibrarySessionTests, RelinkChecksContentsAndPreservesIdentity)

@@ -43,7 +43,7 @@ Recipes 2 through 4 supply rendered floating-point scanlines. Recipe 1 supplies 
 
 ## JPEG export
 
-The source revision records the chosen asset ID, decoder, and a SHA-256 digest of the encoded bytes passed to the decoder. Export resolves the current cataloged candidates again and compares that revision with the displayed preview. If the source differs or is unavailable, export stops before staging an output. The selected photo refreshes automatically. Refresh Preview can retry a missing source once it is restored.
+The selected variant supplies the edit recipe. Export requires a successful preview for that photo and variant using the current recipe snapshot and resolved source revision. Every variant of a photo shares the same source candidates. The source revision records the chosen asset ID, decoder, and a SHA-256 digest of the encoded bytes passed to the decoder. Export resolves the current cataloged candidates again and compares that revision with the displayed preview. If the source differs or is unavailable, export stops before staging an output and refreshes the current variant if the photo is still selected. Refresh Preview can retry a missing source once it is restored.
 
 JPEG exports default to the resolved source's native rendered dimensions. JPEG inputs use their decoded dimensions within the source limits, and RAW fallback uses its bounded half-size rendition. A maximum-edge override reduces the result with its aspect ratio intact. Quality defaults to 92 on the Qt JPEG encoder's scale. Orientation is baked into pixels, the output embeds sRGB ICC, and source EXIF, IPTC, XMP, and comments are omitted.
 
@@ -51,4 +51,6 @@ The worker creates a unique temporary file in the destination directory, writes 
 
 ## Imaging roadmap
 
-The implemented order is source interpretation, rendered-RGB white balance, exposure, master point tone curve, histogram analysis, and output conversion. Further tone tools, richer curve editing, display-referred histograms, and final color management remain separate design decisions.
+The implemented order is source interpretation, rendered-RGB white balance, exposure, master point tone curve, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline.
+
+First-class RAW processing is the next phase, pending design review. It will cover decoder-based identification, sensor metadata, embedded preview access, and a RAW-to-working-RGB path. Decisions include source selection for RAW photos with companions, preservation of existing RAW appearance, normalization and camera interpretation, the working color representation, and resource limits at native resolution. Further tone tools, richer curve editing, display-referred histograms, and final color management remain separate design decisions.

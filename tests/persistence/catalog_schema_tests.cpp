@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include "core/variant.hpp"
 #include "persistence/catalog_schema.hpp"
+#include "catalog_schema_fixture.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -108,7 +110,7 @@ TEST(CatalogSchemaTests, RejectsInvalidHashSize)
     EXPECT_THROW(static_cast<void>(statement.step()), SqliteError);
 }
 
-TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndEdits)
+TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndVariants)
 {
     SqliteDatabase database = SqliteDatabase::inMemory();
 
@@ -146,33 +148,32 @@ TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndEdits)
 
     EXPECT_THROW(
         database.execute(
-            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) "
-            "VALUES ('550e8400-e29b-41d4-a716-446655440000', 51, 2);"),
+            "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version) "
+            "VALUES ('550e8400-e29b-41d4-a716-446655440000', 1, 51, 2);"),
         SqliteError);
     EXPECT_THROW(
         database.execute(
-            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) "
-            "VALUES ('550e8400-e29b-41d4-a716-446655440000', 0, 5);"),
+            "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version) "
+            "VALUES ('550e8400-e29b-41d4-a716-446655440000', 1, 0, 5);"),
+        SqliteError);
+    const std::string insertVariant =
+        "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
+        "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
+        "master_curve_points) VALUES ";
+    EXPECT_THROW(database.execute(
+        insertVariant + "('550e8400-e29b-41d4-a716-446655440000', 1, 0, 2, 1250, 1000, 1000, '0,0;1,1');"),
         SqliteError);
     EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES "
-        "('550e8400-e29b-41d4-a716-446655440000', 0, 2, 1250, 1000, 1000, '0,0;1,1');"),
+        insertVariant + "('550e8400-e29b-41d4-a716-446655440000', 1, 0, 3, 249, 1000, 1000, '0,0;1,1');"),
         SqliteError);
     EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES "
-        "('550e8400-e29b-41d4-a716-446655440000', 0, 3, 249, 1000, 1000, '0,0;1,1');"),
+        insertVariant + "('550e8400-e29b-41d4-a716-446655440000', 1, 0, 3, 1000, 4001, 1000, '0,0;1,1');"),
         SqliteError);
     EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES "
-        "('550e8400-e29b-41d4-a716-446655440000', 0, 3, 1000, 4001, 1000, '0,0;1,1');"),
-        SqliteError);
-    EXPECT_THROW(database.execute(
-        "INSERT INTO photo_edits VALUES "
-        "('550e8400-e29b-41d4-a716-446655440000', 0, 3, 1000, 1000, 1000, '0,0;1,0.500');"),
+        insertVariant + "('550e8400-e29b-41d4-a716-446655440000', 1, 0, 3, 1000, 1000, 1000, '0,0;1,0.500');"),
         SqliteError);
     database.execute(
-        "INSERT INTO photo_edits VALUES "
-        "('550e8400-e29b-41d4-a716-446655440000', 50, 4, 1000, 900, 1250, '0,0;1,0.500');");
+        insertVariant + "('550e8400-e29b-41d4-a716-446655440000', 1, 50, 4, 1000, 900, 1250, '0,0;1,0.500');");
     database.execute("DELETE FROM photos WHERE id = "
                      "'550e8400-e29b-41d4-a716-446655440000';");
 
@@ -181,9 +182,71 @@ TEST(CatalogSchemaTests, DeletingPhotoDeletesItsAssetsAndEdits)
     ASSERT_TRUE(count.step());
 
     EXPECT_EQ(count.columnInt(0), 0);
-    auto edits = database.prepare("SELECT COUNT(*) FROM photo_edits;");
+    auto edits = database.prepare("SELECT COUNT(*) FROM photo_variants;");
     ASSERT_TRUE(edits.step());
     EXPECT_EQ(edits.columnInt(0), 0);
+}
+
+TEST(CatalogSchemaTests, DefaultVariantIsRequiredUniqueAndStable)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    database.execute("INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');");
+    EXPECT_THROW(database.execute("DELETE FROM photo_variants WHERE copy_number = 0;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET copy_number = 5;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET id = "
+                                  "'11111111-2222-3333-4444-555555555555';"), SqliteError);
+    EXPECT_THROW(database.execute("INSERT INTO photo_variants(photo_id, copy_number) "
+                                  "SELECT id, 0 FROM photos;"), SqliteError);
+    EXPECT_THROW(database.execute("INSERT OR REPLACE INTO photo_variants(id, photo_id, copy_number) "
+                                  "SELECT id, photo_id, 1 FROM photo_variants;"), SqliteError);
+    database.execute("INSERT INTO photo_variants(photo_id, copy_number) SELECT id, 1 FROM photos;");
+    EXPECT_THROW(database.execute("UPDATE OR REPLACE photo_variants SET copy_number = 0 "
+                                  "WHERE copy_number = 1;"), SqliteError);
+    auto variants = database.prepare(
+        "SELECT id, copy_number, exposure_tenths, recipe_version, master_curve_points "
+        "FROM photo_variants WHERE copy_number = 0;");
+    ASSERT_TRUE(variants.step());
+    EXPECT_TRUE(VariantId::parse(variants.columnText(0)));
+    EXPECT_EQ(variants.columnInt(1), 0);
+    EXPECT_EQ(variants.columnInt(2), 0);
+    EXPECT_EQ(variants.columnInt(3), static_cast<int>(EditRecipe {}.version));
+    EXPECT_EQ(variants.columnText(4), EditRecipe {}.masterCurve.toText());
+    EXPECT_FALSE(variants.step());
+}
+
+TEST(CatalogSchemaTests, FailedVariantMigrationRollsBackRowsSchemaAndVersion)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    test::restoreSchemaEightEdits(database);
+    database.execute(
+        "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
+        "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) SELECT id, -17, 1 FROM photos;"
+        "PRAGMA foreign_keys = OFF;"
+        "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version) "
+        "VALUES ('11111111-2222-3333-4444-555555555555', 12, 2);"
+        "PRAGMA foreign_keys = ON;");
+    EXPECT_THROW(openExistingCatalogSchema(database), SqliteError);
+    EXPECT_EQ(catalogSchemaVersion(database), 8);
+    auto old = database.prepare("SELECT exposure_tenths, recipe_version FROM photo_edits ORDER BY rowid;");
+    ASSERT_TRUE(old.step());
+    EXPECT_EQ(old.columnInt(0), -17);
+    EXPECT_EQ(old.columnInt(1), 1);
+    ASSERT_TRUE(old.step());
+    EXPECT_EQ(old.columnInt(0), 12);
+    EXPECT_FALSE(old.step());
+    auto newObjects = database.prepare(
+        "SELECT name FROM sqlite_schema WHERE name = 'photo_variants' OR type = 'trigger';");
+    EXPECT_FALSE(newObjects.step());
+    database.execute("DELETE FROM photo_edits WHERE photo_id NOT IN (SELECT id FROM photos);");
+    openExistingCatalogSchema(database);
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+    auto migrated = database.prepare("SELECT exposure_tenths, recipe_version FROM photo_variants;");
+    ASSERT_TRUE(migrated.step());
+    EXPECT_EQ(migrated.columnInt(0), -17);
+    EXPECT_EQ(migrated.columnInt(1), 1);
+    EXPECT_FALSE(migrated.step());
 }
 
 TEST(CatalogSchemaTests, RejectsCatalogFromNewerDarkroomVersion)
@@ -250,8 +313,9 @@ TEST(CatalogSchemaTests, MigratesVersionOneThroughCurrentSchema)
     SqliteDatabase database = SqliteDatabase::inMemory();
 
     initializeCatalogSchema(database);
+    test::removeVariantStorage(database);
     database.execute(
-        "DROP TABLE photo_edits; DROP TABLE managed_import_files; DROP TABLE managed_imports;"
+        "DROP TABLE managed_import_files; DROP TABLE managed_imports;"
         "DROP INDEX assets_content_hash_index;"
         "PRAGMA application_id = 0; PRAGMA user_version = 1;"
         "INSERT INTO photos(id, rating) VALUES ('550e8400-e29b-41d4-a716-446655440000', 4);");
@@ -287,7 +351,8 @@ TEST(CatalogSchemaTests, ChecksTheIdentifierEvenWhenTablesMatch)
     EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
     database.execute("PRAGMA application_id = 0;");
     EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
-    database.execute("DROP TABLE photo_edits; PRAGMA user_version = 4;");
+    test::removeVariantStorage(database);
+    database.execute("PRAGMA user_version = 4;");
     EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
     EXPECT_EQ(catalogSchemaVersion(database), 4);
 }

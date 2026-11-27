@@ -52,19 +52,37 @@ namespace darkroom {
         return *updated;
     }
 
-    EditRecipe LibrarySession::photoRecipe(const PhotoId& id) const
+    std::vector<Variant> LibrarySession::variantsForPhoto(const PhotoId& id) const
     {
-        const auto recipe = repository_->findPhotoRecipe(id);
-        if (!recipe) {
+        auto variants = repository_->findVariantsForPhoto(id);
+        if (variants.empty()) {
             throw std::runtime_error("The selected photo is no longer in the catalog.");
         }
-        return *recipe;
+        return variants;
     }
 
-    void LibrarySession::setPhotoRecipe(const PhotoId& id, EditRecipe recipe) const
+    Variant LibrarySession::variant(const VariantId& id) const
     {
-        if (!repository_->setPhotoRecipe(id, recipe)) {
-            throw std::runtime_error("The selected photo is no longer in the catalog.");
+        auto variant = repository_->findVariant(id);
+        if (!variant) {
+            throw std::runtime_error("The selected variant is no longer in the catalog.");
+        }
+        return std::move(*variant);
+    }
+
+    Variant LibrarySession::createVirtualCopy(const VariantId& id) const
+    {
+        auto variant = repository_->createVirtualCopy(id);
+        if (!variant) {
+            throw std::runtime_error("The source variant is no longer in the catalog.");
+        }
+        return std::move(*variant);
+    }
+
+    void LibrarySession::setVariantRecipe(const VariantId& id, const EditRecipe& recipe) const
+    {
+        if (!repository_->setVariantRecipe(id, recipe)) {
+            throw std::runtime_error("The selected variant is no longer in the catalog.");
         }
     }
 

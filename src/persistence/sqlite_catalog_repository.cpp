@@ -307,6 +307,30 @@ namespace darkroom {
             return asset;
         }
 
+        constexpr std::string_view variantColumns =
+            "id, photo_id, copy_number, exposure_tenths, recipe_version, "
+            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
+            "master_curve_points";
+
+        Variant deserializeVariant(SqliteStatement& statement)
+        {
+            const auto id = VariantId::parse(statement.columnText(0));
+            const auto photoId = PhotoId::parse(statement.columnText(1));
+            if (!id || !photoId) {
+                throw std::runtime_error("The catalog contains an invalid variant identifier.");
+            }
+            const auto version = static_cast<RecipeVersion>(statement.columnInt(4));
+            if (version != RecipeVersion::Legacy && version != RecipeVersion::LinearRgb
+                && version != RecipeVersion::RenderedRgbWhiteBalance
+                && version != RecipeVersion::MasterPointCurve) {
+                throw std::runtime_error("The variant has an unsupported render recipe version.");
+            }
+            return Variant { { *photoId, *id }, statement.columnInt64(2),
+                EditRecipe { ExposureAdjustment { statement.columnInt(3) }, version,
+                    RenderedRgbGains { statement.columnInt(5), statement.columnInt(6),
+                        statement.columnInt(7) },
+                    MasterToneCurve::fromText(statement.columnText(8)) } };
+        }
     } // namespace
 
     SqliteCatalogRepository::SqliteCatalogRepository(SqliteDatabase database)
@@ -527,45 +551,60 @@ namespace darkroom {
         return deserializePhoto(statement);
     }
 
-    std::optional<EditRecipe> SqliteCatalogRepository::findPhotoRecipe(const PhotoId& id)
+    std::vector<Variant> SqliteCatalogRepository::findVariantsForPhoto(const PhotoId& id)
+    {
+        auto statement = database_.prepare("SELECT " + std::string { variantColumns }
+            + " FROM photo_variants WHERE photo_id = ?1 ORDER BY copy_number;");
+        statement.bindText(1, id.toString());
+        std::vector<Variant> variants;
+        while (statement.step()) {
+            variants.push_back(deserializeVariant(statement));
+        }
+        if (variants.empty() ? findPhoto(id).has_value() : !variants.front().isDefault()) {
+            throw std::runtime_error("The photo is missing its default variant.");
+        }
+        return variants;
+    }
+
+    std::optional<Variant> SqliteCatalogRepository::findVariant(const VariantId& id)
     {
         auto statement = database_.prepare(
-            "SELECT COALESCE(e.exposure_tenths, 0), COALESCE(e.recipe_version, ?2), "
-            "COALESCE(e.rendered_red_thousandths, ?3), COALESCE(e.rendered_green_thousandths, ?3), "
-            "COALESCE(e.rendered_blue_thousandths, ?3), COALESCE(e.master_curve_points, ?4) FROM photos p "
-            "LEFT JOIN photo_edits e ON e.photo_id = p.id WHERE p.id = ?1;");
+            "SELECT " + std::string { variantColumns } + " FROM photo_variants WHERE id = ?1;");
         statement.bindText(1, id.toString());
-        statement.bindInt(2, static_cast<int>(RecipeVersion::MasterPointCurve));
-        statement.bindInt(3, RenderedRgbGains::identity);
-        statement.bindText(4, MasterToneCurve::identityText);
         if (!statement.step()) {
             return std::nullopt;
         }
-        const auto version = static_cast<RecipeVersion>(statement.columnInt(1));
-        if (version != RecipeVersion::Legacy && version != RecipeVersion::LinearRgb
-            && version != RecipeVersion::RenderedRgbWhiteBalance
-            && version != RecipeVersion::MasterPointCurve) {
-            throw std::runtime_error("The photo has an unsupported render recipe version.");
-        }
-        return EditRecipe { ExposureAdjustment { statement.columnInt(0) }, version,
-            RenderedRgbGains { statement.columnInt(2), statement.columnInt(3), statement.columnInt(4) },
-            MasterToneCurve::fromText(statement.columnText(5)) };
+        return deserializeVariant(statement);
     }
 
-    bool SqliteCatalogRepository::setPhotoRecipe(const PhotoId& id, EditRecipe recipe)
+    std::optional<Variant> SqliteCatalogRepository::createVirtualCopy(const VariantId& id)
+    {
+        SqliteTransaction transaction { database_ };
+        auto statement = database_.prepare(
+            "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
+            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
+            "master_curve_points) SELECT source.photo_id, "
+            "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
+            "exposure_tenths, recipe_version, rendered_red_thousandths, "
+            "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points "
+            "FROM photo_variants source WHERE source.id = ?1 RETURNING "
+            + std::string { variantColumns } + ";");
+        statement.bindText(1, id.toString());
+        if (!statement.step()) {
+            return std::nullopt;
+        }
+        auto copy = deserializeVariant(statement);
+        (void)statement.step();
+        transaction.commit();
+        return copy;
+    }
+
+    bool SqliteCatalogRepository::setVariantRecipe(const VariantId& id, const EditRecipe& recipe)
     {
         auto statement = database_.prepare(
-            "INSERT INTO photo_edits(photo_id, exposure_tenths, recipe_version, "
-            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points) "
-            "SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM photos WHERE id = ?1 "
-            "ON CONFLICT(photo_id) DO UPDATE SET exposure_tenths = excluded.exposure_tenths, "
-            "recipe_version = excluded.recipe_version, "
-            "rendered_red_thousandths = excluded.rendered_red_thousandths, "
-            "rendered_green_thousandths = excluded.rendered_green_thousandths, "
-            "rendered_blue_thousandths = excluded.rendered_blue_thousandths, "
-            "master_curve_points = excluded.master_curve_points "
-            "RETURNING photo_id;");
+            "UPDATE photo_variants SET exposure_tenths = ?2, recipe_version = ?3, "
+            "rendered_red_thousandths = ?4, rendered_green_thousandths = ?5, "
+            "rendered_blue_thousandths = ?6, master_curve_points = ?7 WHERE id = ?1 RETURNING id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
         statement.bindInt(3, static_cast<int>(recipe.version));

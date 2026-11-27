@@ -83,6 +83,9 @@ namespace darkroom::frontend {
         void refreshCatalogState();
         void loadMorePhotos();
         void showPhotoDetails(const QModelIndex& selected);
+        void beginVariantPreview(const Variant& variant);
+        void selectVariant();
+        void createVirtualCopy();
         void showPhotoPreview(PhotoPreviewResult result);
         void updateEditControls();
         void changeExposure(double stops);
@@ -92,6 +95,7 @@ namespace darkroom::frontend {
         void saveRecipe();
         void closeIfReady();
         void showEditedPreview();
+        [[nodiscard]] bool previewMatchesEdit() const;
         void chooseJpegExport();
         void updatePageControls();
         [[nodiscard]] bool catalogBusy() const noexcept;
@@ -105,7 +109,7 @@ namespace darkroom::frontend {
         QThread* exportWorker_ { nullptr };
         QThread* editSaveWorker_ { nullptr };
         std::vector<Asset> displayedAssets_;
-        std::optional<PhotoId> editPhoto_;
+        std::optional<VariantKey> editVariant_;
         std::optional<EditRecipe> selectedRecipe_;
         EditRecipe savedRecipe_;
         std::unique_ptr<PhotoPreviewResult> preview_;
@@ -130,6 +134,8 @@ namespace darkroom::frontend {
         PhotoPreviewView* photoPreview_;
         PhotoHistogramView* photoHistogram_;
         PhotoPreviewLoader* previewLoader_;
+        QComboBox* variantSelector_;
+        QPushButton* createCopyButton_;
         QDoubleSpinBox* exposureInput_;
         std::array<QDoubleSpinBox*, 3> renderedRgbGainInputs_ {};
         QPushButton* masterCurveButton_;

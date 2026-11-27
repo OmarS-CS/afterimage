@@ -250,11 +250,12 @@ namespace darkroom::frontend {
         }
     }
 
-    void PhotoPreviewLoader::request(std::vector<Asset> assets, EditRecipe recipe)
+    void PhotoPreviewLoader::request(std::vector<Asset> assets, VariantKey variant, EditRecipe recipe)
     {
         clear();
         pending_.emplace(Request { std::move(assets), {} });
-        pending_->decoded.recipe = recipe;
+        pending_->decoded.variant = variant;
+        pending_->decoded.recipe = std::move(recipe);
         startPending();
     }
 

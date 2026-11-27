@@ -5,7 +5,7 @@
 | Build and platform requirements | [Compatibility](compatibility.md) |
 | Windows build and packaging menu | [Developer tools](dev-tools.md) |
 | Code organization and threading | [Architecture](architecture.md) |
-| Photo identity and file metadata | [Domain model](domain-model.md) |
+| Photo and variant identity, assets, and file metadata | [Domain model](domain-model.md) |
 | SQLite schema, migrations, and updates | [Catalog and persistence](catalog-and-persistence.md) |
 | File grouping, placement, and recovery | [Ingestion](ingestion.md) |
 | JPEG and RAW behavior | [Imaging](imaging.md) |

@@ -78,6 +78,8 @@ namespace darkroom::frontend {
           photoHistogram_ { new PhotoHistogramView { browser_ } },
           previewLoader_ { new PhotoPreviewLoader {
               [this](PhotoPreviewResult result) { showPhotoPreview(std::move(result)); }, this } },
+          variantSelector_ { new QComboBox { browser_ } },
+          createCopyButton_ { new QPushButton { tr("Create Virtual Copy"), browser_ } },
           exposureInput_ { new QDoubleSpinBox { browser_ } },
           masterCurveButton_ { new QPushButton { tr("Master Tone Curve..."), browser_ } },
           exportJpegButton_ { new QPushButton { tr("Export JPEG..."), browser_ } },
@@ -222,6 +224,19 @@ namespace darkroom::frontend {
         auto* assetPane = new QWidget { panes };
         auto* assetLayout = new QVBoxLayout { assetPane };
         assetLayout->setContentsMargins(0, 0, 0, 0);
+        auto* variants = new QHBoxLayout;
+        auto* variantLabel = new QLabel { tr("&Variant"), assetPane };
+        variantLabel->setBuddy(variantSelector_);
+        variantSelector_->setObjectName(QStringLiteral("photoVariant"));
+        createCopyButton_->setObjectName(QStringLiteral("createVirtualCopy"));
+        variants->addWidget(variantLabel);
+        variants->addWidget(variantSelector_);
+        variants->addWidget(createCopyButton_);
+        variants->addStretch(1);
+        assetLayout->addLayout(variants);
+        connect(variantSelector_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &MainWindow::selectVariant);
+        connect(createCopyButton_, &QPushButton::clicked, this, &MainWindow::createVirtualCopy);
         detailsMessage_->setObjectName(QStringLiteral("detailsMessage"));
         detailsMessage_->setTextFormat(Qt::PlainText);
         detailsMessage_->setWordWrap(true);
@@ -955,10 +970,13 @@ namespace darkroom::frontend {
             return;
         }
         previewLoader_->clear();
+        const auto preferred = editVariant_;
         refreshAfterSave_ = false;
         selectedRecipe_.reset();
-        editPhoto_.reset();
+        editVariant_.reset();
         preview_.reset();
+        const QSignalBlocker variantsBlocked { variantSelector_ };
+        variantSelector_->clear();
         photoPreview_->showPreview({ }, tr("Select a photo to preview."));
         photoHistogram_->showHistogram({});
         rawMetadata_->clear();
@@ -977,10 +995,16 @@ namespace darkroom::frontend {
 
         try {
             displayedAssets_ = library_->assetsForPhoto(summary->photo.id());
-            savedRecipe_ = library_->photoRecipe(summary->photo.id());
-            selectedRecipe_ = savedRecipe_;
-            editPhoto_ = summary->photo.id();
-            updateEditControls();
+            const auto variants = library_->variantsForPhoto(summary->photo.id());
+            int active = 0;
+            for (const auto& variant : variants) {
+                if (preferred == variant.key) {
+                    active = variantSelector_->count();
+                }
+                variantSelector_->addItem(variant.isDefault() ? tr("Default")
+                    : tr("Copy %1").arg(static_cast<qlonglong>(variant.copyNumber)),
+                    QString::fromStdString(variant.key.id.toString()));
+            }
             bool hasPrimary = false;
             for (const auto& asset : displayedAssets_) {
                 const auto primary = asset.role() == AssetRole::Primary;
@@ -992,29 +1016,90 @@ namespace darkroom::frontend {
             }
             detailsMessage_->setText(tr("No primary asset is recorded for this photo."));
             detailsMessage_->setVisible(!hasPrimary);
-            if (displayedAssets_.empty()) {
-                photoPreview_->showPreview({ }, tr("No JPEG preview is available for this photo."));
-            }
-            else {
-                photoPreview_->showPreview({ }, tr("Loading preview..."));
-                previewLoader_->request(displayedAssets_, *selectedRecipe_);
-            }
+            variantSelector_->setCurrentIndex(active);
+            beginVariantPreview(variants[static_cast<std::size_t>(active)]);
         }
         catch (const std::exception& error) {
             selectedRecipe_.reset();
-            editPhoto_.reset();
+            editVariant_.reset();
+            variantSelector_->clear();
             updateEditControls();
             displayedAssets_.clear();
             assetList_->clear();
             detailsMessage_->setText(
-                tr("Could not load assets. %1").arg(QString::fromUtf8(error.what())));
+                tr("Could not load photo details. %1").arg(QString::fromUtf8(error.what())));
             detailsMessage_->show();
             photoPreview_->showPreview({ }, tr("Could not load preview."));
         }
     }
 
+    void MainWindow::beginVariantPreview(const Variant& variant)
+    {
+        previewLoader_->clear();
+        preview_.reset();
+        editVariant_ = variant.key;
+        savedRecipe_ = variant.recipe;
+        selectedRecipe_ = savedRecipe_;
+        photoHistogram_->showHistogram({});
+        rawMetadata_->clear();
+        rawMetadata_->hide();
+        if (displayedAssets_.empty()) {
+            photoPreview_->showPreview({}, tr("No JPEG preview is available for this photo."));
+        }
+        else {
+            photoPreview_->showPreview({}, tr("Loading preview..."));
+            previewLoader_->request(displayedAssets_, variant.key, variant.recipe);
+        }
+        updateEditControls();
+    }
+
+    void MainWindow::selectVariant()
+    {
+        if (!editVariant_) {
+            return;
+        }
+        const auto id = VariantId::parse(variantSelector_->currentData().toString().toStdString());
+        if (id == editVariant_->id) {
+            return;
+        }
+        if (id && library_ && !catalogBusy()) {
+            try {
+                const auto variant = library_->variant(*id);
+                if (variant.key.photoId == editVariant_->photoId) {
+                    beginVariantPreview(variant);
+                    return;
+                }
+            }
+            catch (const std::exception& failure) {
+                statusBar()->showMessage(tr("Could not load variant. %1")
+                                             .arg(QString::fromUtf8(failure.what())), 8000);
+            }
+        }
+        const QSignalBlocker block { variantSelector_ };
+        variantSelector_->setCurrentIndex(
+            variantSelector_->findData(QString::fromStdString(editVariant_->id.toString())));
+    }
+
+    void MainWindow::createVirtualCopy()
+    {
+        if (!editVariant_ || !library_ || catalogBusy()) {
+            return;
+        }
+        try {
+            editVariant_ = library_->createVirtualCopy(editVariant_->id).key;
+            showPhotoDetails(photoList_->currentIndex());
+        }
+        catch (const std::exception& failure) {
+            statusBar()->showMessage(tr("Could not create virtual copy. %1")
+                                         .arg(QString::fromUtf8(failure.what())), 8000);
+        }
+    }
+
     void MainWindow::showPhotoPreview(PhotoPreviewResult result)
     {
+        if (!editVariant_ || result.variant != editVariant_) {
+            return;
+        }
         if (result.rawMetadata) {
             const auto& raw = *result.rawMetadata;
             const auto make = QString::fromUtf8(raw.make.c_str()).simplified();
@@ -1123,6 +1208,8 @@ namespace darkroom::frontend {
         const bool editable
             = selectedRecipe_ && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
+        variantSelector_->setEnabled(editVariant_ && !catalogBusy());
+        createCopyButton_->setEnabled(editVariant_ && !catalogBusy());
         const auto gains = selectedRecipe_ ? selectedRecipe_->whiteBalance : RenderedRgbGains {};
         const std::array<int, 3> values { gains.red(), gains.green(), gains.blue() };
         const bool legacy = selectedRecipe_ && selectedRecipe_->version == RecipeVersion::Legacy;
@@ -1140,9 +1227,7 @@ namespace darkroom::frontend {
             editable && !editSaveWorker_ && !previewLoader_->loading());
         jpegQuality_->setEnabled(editable);
         jpegResizeEdge_->setEnabled(editable);
-        exportJpegButton_->setEnabled(editable && !editSaveWorker_ && !exportWorker_
-            && !previewLoader_->loading() && preview_ && preview_->source
-            && preview_->recipe == *selectedRecipe_ && !preview_->image.isNull());
+        exportJpegButton_->setEnabled(previewMatchesEdit());
     }
 
     void MainWindow::changeExposure(double stops)
@@ -1179,6 +1264,7 @@ namespace darkroom::frontend {
         }
         const auto* session = library_.get();
         const QPersistentModelIndex selection { photoList_->currentIndex() };
+        const auto variant = editVariant_;
         bool accepted = false;
         const auto points = QInputDialog::getText(this, tr("Master RGB tone curve"),
             tr("Enter input,output pairs from 0 to 1. Separate points with semicolons.\n"
@@ -1186,6 +1272,7 @@ namespace darkroom::frontend {
             QLineEdit::Normal, QString::fromStdString(selectedRecipe_->masterCurve.toText()),
             &accepted);
         if (!accepted || library_.get() != session || selection != photoList_->currentIndex()
+            || variant != editVariant_
             || !masterCurveButton_->isEnabled()) {
             return;
         }
@@ -1207,7 +1294,8 @@ namespace darkroom::frontend {
     void MainWindow::applyRecipe(EditRecipe recipe)
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
-        if (!photo || !library_ || !selectedRecipe_ || editPhoto_ != photo->photo.id()
+        if (!photo || !library_ || !selectedRecipe_ || !editVariant_
+            || editVariant_->photoId != photo->photo.id()
             || importWorker_ || relinkWorker_ || reviewingRecovery_) {
             return;
         }
@@ -1224,9 +1312,9 @@ namespace darkroom::frontend {
         }
         const auto recipe = *selectedRecipe_;
         const auto error = std::make_shared<QString>();
-        auto* worker = QThread::create([session = library_.get(), id = *editPhoto_, recipe, error] {
+        auto* worker = QThread::create([session = library_.get(), id = editVariant_->id, recipe, error] {
             try {
-                session->setPhotoRecipe(id, recipe);
+                session->setVariantRecipe(id, recipe);
             }
             catch (const std::exception& failure) {
                 *error = QString::fromUtf8(failure.what());
@@ -1250,7 +1338,7 @@ namespace darkroom::frontend {
             }
             const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
             if (!editSaveWorker_
-                && (refreshAfterSave_ || !photo || editPhoto_ != photo->photo.id())) {
+                && (refreshAfterSave_ || !photo || editVariant_->photoId != photo->photo.id())) {
                 showPhotoDetails(photoList_->currentIndex());
             }
             updateImportControls();
@@ -1262,18 +1350,31 @@ namespace darkroom::frontend {
 
     void MainWindow::showEditedPreview()
     {
-        if (preview_ && preview_->complete && !preview_->raster.isNull()) {
+        if (preview_ && preview_->variant == editVariant_ && preview_->complete
+            && !preview_->raster.isNull()) {
             previewLoader_->render(*preview_, *selectedRecipe_);
         }
     }
 
+    bool MainWindow::previewMatchesEdit() const
+    {
+        const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
+        return library_ && photo && editVariant_ && editVariant_->photoId == photo->photo.id()
+            && selectedRecipe_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading()
+            && preview_ && preview_->complete && preview_->source && !preview_->image.isNull()
+            && preview_->variant == editVariant_ && preview_->recipe == *selectedRecipe_;
+    }
+
     void MainWindow::chooseJpegExport()
     {
-        if (!exportJpegButton_->isEnabled()) {
+        if (!previewMatchesEdit()) {
             return;
         }
         const auto* session = library_.get();
         const QPersistentModelIndex selected { photoList_->currentIndex() };
+        const auto variant = *editVariant_;
+        const auto recipe = preview_->recipe;
+        const auto source = *preview_->source;
         QFileDialog dialog { this, tr("Export JPEG"), QFileInfo(catalogPath()).absolutePath(),
             tr("JPEG images (*.jpg *.jpeg *.jpe)") };
         dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -1281,7 +1382,8 @@ namespace darkroom::frontend {
         dialog.setDefaultSuffix(QStringLiteral("jpg"));
         dialog.setOption(QFileDialog::DontConfirmOverwrite);
         if (dialog.exec() != QDialog::Accepted || library_.get() != session
-            || selected != photoList_->currentIndex() || !exportJpegButton_->isEnabled()) {
+            || selected != photoList_->currentIndex() || editVariant_ != variant
+            || !previewMatchesEdit() || preview_->recipe != recipe || *preview_->source != source) {
             return;
         }
         const auto chosen = dialog.selectedFiles().value(0);
@@ -1290,7 +1392,14 @@ namespace darkroom::frontend {
         }
         std::vector<Asset> assets;
         try {
-            assets = library_->assetsForPhoto(*editPhoto_);
+            const auto saved = library_->variant(variant.id);
+            if (saved.key != variant || saved.recipe != recipe) {
+                showPhotoDetails(photoList_->currentIndex());
+                statusBar()->showMessage(
+                    tr("Variant recipe changed. The preview must refresh before export."), 8000);
+                return;
+            }
+            assets = library_->assetsForPhoto(variant.photoId);
         }
         catch (const std::exception& failure) {
             statusBar()->showMessage(
@@ -1300,11 +1409,11 @@ namespace darkroom::frontend {
         }
         const auto outcome = std::make_shared<ExportOutcome>();
         const JpegExportOptions options { jpegQuality_->value(), jpegResizeEdge_->value() };
-        auto* worker = QThread::create([assets = std::move(assets), recipe = preview_->recipe,
-                                           revision = *preview_->source, chosen, options, outcome] {
+        auto* worker = QThread::create([assets = std::move(assets), recipe, source,
+                                           chosen, options, outcome] {
             try {
                 outcome->result
-                    = exportPhotoJpeg(assets, recipe, revision, nativePath(chosen), options);
+                    = exportPhotoJpeg(assets, recipe, source, nativePath(chosen), options);
             }
             catch (const std::filesystem::filesystem_error& failure) {
                 outcome->error = failure.code() == std::errc::file_exists
@@ -1332,6 +1441,8 @@ namespace darkroom::frontend {
                         refreshAfterSave_ = true;
                         previewLoader_->clear();
                         preview_.reset();
+                        photoPreview_->showPreview({}, tr("Loading preview..."));
+                        photoHistogram_->showHistogram({});
                     }
                     else {
                         showPhotoDetails(photoList_->currentIndex());
