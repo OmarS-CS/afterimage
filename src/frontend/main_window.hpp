@@ -66,7 +66,8 @@ namespace darkroom::frontend {
         [[nodiscard]] QString changeCatalog(const QString& path, CatalogOperation operation);
         void chooseCatalog(CatalogOperation operation);
         void chooseImportFiles();
-        void executeImport();
+        void reviewPendingImport();
+        void reviewImport(PendingImport candidate, bool allowKeep);
         void finishImport();
         void reviewImportRecovery();
         void refreshRecoveryNotice();

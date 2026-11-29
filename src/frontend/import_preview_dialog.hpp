@@ -13,10 +13,13 @@ namespace darkroom {
 
     namespace frontend {
 
-        enum class ImportReview { Keep, Execute };
-        [[nodiscard]] std::optional<ImportStorageOptions> reviewImportPlan(
-            const ImportBatchPlan& plan, ImportReview review, QWidget* parent,
-            const ImportStorageOptions& initialStorage = { });
+        struct ImportPlanDecision final {
+            ImportStorageOptions storage;
+            bool importNow;
+        };
+
+        [[nodiscard]] std::optional<ImportPlanDecision> reviewImportPlan(const ImportBatchPlan& plan,
+            const ImportStorageOptions& initialStorage, bool allowKeep, QWidget* parent);
         void showImportResults(const BatchImportResult& result, QWidget* parent);
 
     } // namespace frontend

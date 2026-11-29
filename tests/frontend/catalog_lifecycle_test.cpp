@@ -203,29 +203,54 @@ namespace {
 
     template <typename Open, typename Inspect>
     void checkPreviewDialog(Open open, Inspect inspect, bool confirm = false,
-        const QString& action = QStringLiteral("keepImportPlan"))
+        const QString& action = QStringLiteral("executeImportPlan"), const QStringList& paths = {})
     {
         bool checked = false;
+        bool choseFiles = false;
         QTimer timer;
-        timer.setSingleShot(true);
         QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-            auto* tree = dialog
-                ? dialog->findChild<QTreeWidget*>(QStringLiteral("importPreviewFiles"))
-                : nullptr;
-            auto* button = dialog ? dialog->findChild<QPushButton*>(action) : nullptr;
-            checked = dialog && dialog->objectName() == QStringLiteral("importPreviewDialog")
+            if (!dialog || !dialog->isVisible()) {
+                return;
+            }
+            if (!paths.isEmpty()) {
+                if (auto* picker = qobject_cast<QFileDialog*>(dialog)) {
+                    if (choseFiles) {
+                        return;
+                    }
+                    auto* name = picker->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"));
+                    if (name && picker->fileMode() == QFileDialog::ExistingFiles) {
+                        picker->setDirectory(QFileInfo(paths.front()).absolutePath());
+                        QStringList names;
+                        for (const auto& path : paths) {
+                            names << QStringLiteral("\"%1\"").arg(QFileInfo(path).fileName());
+                        }
+                        name->setText(names.join(QLatin1Char(' ')));
+                        choseFiles = true;
+                        dialog->accept();
+                    }
+                    if (dialog->isVisible()) {
+                        dialog->reject();
+                    }
+                    return;
+                }
+            }
+            timer.stop();
+            auto* tree = dialog->findChild<QTreeWidget*>(QStringLiteral("importPreviewFiles"));
+            auto* button = dialog->findChild<QPushButton*>(action);
+            checked = dialog->objectName() == QStringLiteral("importPreviewDialog")
                 && tree && inspect(*tree, button);
             if (checked && confirm && button && button->isEnabled()) {
                 button->click();
             }
-            else if (dialog) {
+            else {
                 dialog->reject();
             }
         });
-        timer.start(0);
+        timer.start(5);
         open();
-        check(checked, "Import preview did not show the expected plan or controls.");
+        check(checked && (paths.isEmpty() || choseFiles),
+            "Import preview did not show the expected picker, plan or controls.");
     }
 
     std::pair<QString, QString> awaitImportResults()
@@ -277,24 +302,26 @@ namespace {
         const auto validPlan = [](const QTreeWidget&, const QPushButton* confirm) {
             return confirm && confirm->isEnabled();
         };
-        checkPreviewDialog(
-            [&] { window.previewImport({ missing, duplicate, first }); }, validPlan, true);
-        check(QFile::remove(missing), "Cannot remove the failure fixture after preview.");
         auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
         auto* cancel = window.findChild<QPushButton*>(QStringLiteral("cancelImport"));
         auto* recovery = window.findChild<QAction*>(QStringLiteral("reviewImportRecoveryAction"));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* all = window.findChild<QPushButton*>(QStringLiteral("showAllPhotos"));
         check(review && cancel && recovery && list && all, "Missing import execution controls.");
-        checkPreviewDialog([&] { review->trigger(); },
+        checkPreviewDialog([&] { window.previewImport({ missing, duplicate, first }); },
             [&](const QTreeWidget& plan, const QPushButton* confirm) {
+                // Execution must keep the reviewed group and report that its file is missing.
+                if (!validPlan(plan, confirm) || plan.topLevelItem(0)->childCount() != 3
+                    || !QFile::remove(missing)) {
+                    return false;
+                }
 #ifdef __linux__
                 // Retarget the displayed catalog path while the confirmation is open.
                 if (!QFile::remove(selectedCatalog) || !QFile::link(replacement, selectedCatalog)) {
                     return false;
                 }
 #endif
-                return validPlan(plan, confirm);
+                return true;
             },
             true, QStringLiteral("executeImportPlan"));
         check(cancel->isVisible() && !review->isEnabled(),
@@ -364,17 +391,12 @@ namespace {
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* assets = window.findChild<QTreeWidget*>(QStringLiteral("photoAssets"));
         check(review && list && assets, "Managed copy controls are missing.");
-        checkPreviewDialog([&] { window.previewImport(sources); },
-            [](const QTreeWidget& tree, const QPushButton* keep) {
-                return keep && keep->isEnabled() && tree.topLevelItem(0)->childCount() == 2;
-            },
-            true);
-
         const auto selectCopy = [&](const QTreeWidget& tree, const QPushButton* confirm) {
             auto* dialog = tree.window();
             auto* copy = dialog->findChild<QCheckBox*>(QStringLiteral("copyImportFiles"));
             auto* folder = dialog->findChild<QLineEdit*>(QStringLiteral("importDestination"));
-            if (!confirm || !confirm->isEnabled() || !copy || copy->isChecked() || !folder
+            if (tree.topLevelItemCount() != 1 || tree.topLevelItem(0)->childCount() != 2
+                || !confirm || !confirm->isEnabled() || !copy || copy->isChecked() || !folder
                 || folder->isVisible()) {
                 return false;
             }
@@ -390,12 +412,12 @@ namespace {
             return confirm->isEnabled();
         };
         const auto execute = QStringLiteral("executeImportPlan");
-        checkPreviewDialog([&] { review->trigger(); }, selectCopy, false, execute);
+        checkPreviewDialog([&] { window.previewImport(sources); }, selectCopy);
         const auto session = LibrarySession::open(nativePath(catalog));
         check(session->listPhotos().empty() && !QFile::exists(copyOf(first)),
             "Canceling the copy confirmation changed the catalog or destination.");
 
-        checkPreviewDialog([&] { review->trigger(); }, selectCopy, true, execute);
+        checkPreviewDialog([&] { window.previewImport(sources); }, selectCopy, true);
         const auto [summary, details] = awaitImportResults();
         auto* notice = window.findChild<QPushButton*>(QStringLiteral("importRecoveryNotice"));
         check(notice && notice->isVisible(), "The failed copy left no recovery notice.");
@@ -624,26 +646,32 @@ namespace {
     }
 
     void checkImportPreview(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
-        const QString& catalog, const QString& replacement)
+        const QString& replacement)
     {
+        using darkroom::LibrarySession;
         using darkroom::frontend::nativePath;
         auto* preview = window.findChild<QAction*>(QStringLiteral("previewImportAction"));
+        auto* previewButton = window.findChild<QPushButton*>(QStringLiteral("previewImportButton"));
         auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
-        check(preview && review && !preview->isEnabled() && !review->isEnabled(),
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        check(preview && previewButton && review && list && !preview->isEnabled()
+                && !previewButton->isEnabled() && !review->isEnabled(),
             "Import actions should be disabled with no catalog.");
-        checkSuccess(window.openCatalog(catalog), "Opening the catalog for import preview");
-        check(preview->isEnabled() && !review->isEnabled(),
+        const auto catalog = root.filePath(QStringLiteral("preview-import.db"));
+        checkSuccess(window.createCatalog(catalog), "Creating the catalog for import preview");
+        check(preview->isEnabled() && previewButton->isEnabled() && !review->isEnabled(),
             "Incorrect initial preview action state.");
         const auto primary = root.filePath(QString::fromUtf8(u8"pr\u00e9view.nef"));
         const auto companion = root.filePath(QString::fromUtf8(u8"pr\u00e9view.jpg"));
+        const auto thumbnail = root.filePath(QString::fromUtf8(u8"pr\u00e9view.thm"));
         const auto ignored = root.filePath(QStringLiteral("notes.txt"));
         const auto conflictA = root.filePath(QStringLiteral("conflict.cr2"));
         const auto conflictB = root.filePath(QStringLiteral("conflict.nef"));
         const auto conflictJpeg = root.filePath(QStringLiteral("conflict.jpg"));
         const QStringList selected { companion, conflictB, ignored, primary, conflictA,
-            conflictJpeg };
-        for (const auto& path : selected) {
-            writeFixture(path);
+            conflictJpeg, thumbnail };
+        for (int index = 0; index < selected.size(); ++index) {
+            writeFixture(selected.at(index), QByteArray::number(index));
         }
         const auto readCatalog = [&] {
             QFile database { catalog };
@@ -666,9 +694,10 @@ namespace {
             }
             const auto* photo = planned->child(0);
             const auto* group = conflicts->child(0);
-            return photo->childCount() == 1 && group->childCount() == 3
+            return photo->childCount() == 2 && group->childCount() == 3
                 && nativePath(photo->text(1)) == nativePath(primary)
                 && nativePath(photo->child(0)->text(1)) == nativePath(companion)
+                && nativePath(photo->child(1)->text(1)) == nativePath(thumbnail)
                 && nativePath(ignoredItems->child(0)->text(1)) == nativePath(ignored)
                 && nativePath(group->child(0)->text(1)) == nativePath(conflictA)
                 && nativePath(group->child(1)->text(1)) == nativePath(conflictJpeg)
@@ -677,30 +706,82 @@ namespace {
         const auto inspectDraft = [&](const QTreeWidget& tree, const QPushButton* button) {
             return button && button->isEnabled() && matchesMixedPlan(tree);
         };
-        checkPreviewDialog(showMixedPlan, inspectDraft);
-        check(
-            !review->isEnabled() && readCatalog() == original, "Cancel retained or wrote a plan.");
-        checkPreviewDialog(showMixedPlan, inspectDraft, true);
-        check(review->isEnabled() && readCatalog() == original,
-            "Keep should retain a read-only plan.");
+        const auto clickPreview = [&] { previewButton->click(); };
+        const auto import = QStringLiteral("executeImportPlan");
+        const auto keep = QStringLiteral("keepImportPlan");
+        checkPreviewDialog(clickPreview, inspectDraft, false, import, selected);
+        check(preview->isEnabled() && !review->isEnabled() && list->model()->rowCount() == 0
+                && readCatalog() == original,
+            "Cancel retained or wrote a plan.");
+        checkPreviewDialog(clickPreview, inspectDraft, true, import, selected);
+        const auto [summary, details] = awaitImportResults();
+        check(summary.contains(QStringLiteral("Imported 1"))
+                && summary.contains(QStringLiteral("Ignored files 1"))
+                && summary.contains(QStringLiteral("Ambiguous files 3"))
+                && details.contains(QStringLiteral("notes.txt"))
+                && details.contains(QStringLiteral("conflict.cr2"))
+                && list->model()->rowCount() == 1 && !review->isEnabled(),
+            "The main-window preview did not import and display the approved group.");
+        for (int index = 0; index < selected.size(); ++index) {
+            check(readFixture(selected.at(index)) == QByteArray::number(index),
+                "Import changed or removed a selected file.");
+        }
 
+        window.closeCatalog();
+        checkSuccess(window.openCatalog(catalog), "Reopening the populated import catalog");
+        const auto session = LibrarySession::open(nativePath(catalog));
+        const auto photos = session->listPhotos();
+        check(photos.size() == 1 && photos.front().primaryAsset
+                && photos.front().primaryAsset->path() == nativePath(primary)
+                && photos.front().companionPaths.size() == 2
+                && session->assetsForPhoto(photos.front().photo.id()).size() == 3
+                && list->model()->rowCount() == 1,
+            "The reopened catalog did not show the approved RAW and companions.");
+        const auto variants = session->variantsForPhoto(photos.front().photo.id());
+        check(variants.size() == 1 && variants.front().isDefault(),
+            "The imported photo did not persist its default variant.");
+
+        const auto followup = root.filePath(QStringLiteral("preview-followup.jpg"));
+        writeFixture(followup, "new photo");
+        const auto triggerPreview = [&] { preview->trigger(); };
+        const auto twoGroups = [](const QTreeWidget& tree, const QPushButton* button) {
+            return button && button->isEnabled() && tree.topLevelItemCount() == 1
+                && tree.topLevelItem(0)->childCount() == 2;
+        };
+        checkPreviewDialog(triggerPreview, twoGroups, true, import, { primary, followup });
+        const auto followupResult = awaitImportResults();
+        check(followupResult.first.contains(QStringLiteral("Imported 1"))
+                && followupResult.first.contains(QStringLiteral("Duplicates 1"))
+                && session->listPhotos().size() == 2 && list->model()->rowCount() == 1
+                && nativePath(list->model()->index(0, 0).data(Qt::ToolTipRole).toString())
+                    == nativePath(followup),
+            "File > Preview Import did not complete from the reopened catalog.");
+
+        checkPreviewDialog(triggerPreview,
+            [](const QTreeWidget& tree, const QPushButton* button) {
+                return button && button->isEnabled() && tree.topLevelItemCount() == 1
+                    && tree.topLevelItem(0)->childCount() == 1;
+            },
+            true, import, { followup });
+        const auto duplicateResult = awaitImportResults();
+        check(duplicateResult.first.contains(QStringLiteral("Imported 0"))
+                && duplicateResult.first.contains(QStringLiteral("Duplicates 1"))
+                && session->listPhotos().size() == 2,
+            "Preview Import did not report a duplicate after a successful import.");
+
+        const auto beforeKeep = readCatalog();
+        checkPreviewDialog(showMixedPlan, inspectDraft, true, keep);
+        check(preview->isEnabled() && review->isEnabled() && readCatalog() == beforeKeep,
+            "Keep should retain a read-only plan.");
         checkPreviewDialog([&] { window.previewImport({ ignored }); },
             [](const QTreeWidget& tree, const QPushButton* button) {
                 return tree.topLevelItemCount() == 1 && button && !button->isEnabled();
             });
         check(!window.openCatalog(root.filePath(QStringLiteral("invalid-preview.db"))).isEmpty(),
             "Opening a missing catalog should fail.");
-        checkPreviewDialog([&] { review->trigger(); },
-            [&](const QTreeWidget& tree, const QPushButton* button) {
-                return !button && matchesMixedPlan(tree);
-            });
-        check(readCatalog() == original, "Review or a failed catalog switch changed the catalog.");
-        for (const auto& path : selected) {
-            QFile file { path };
-            check(file.open(QIODevice::ReadOnly) && file.readAll() == "sample",
-                "Preview changed or removed a selected file.");
-        }
-
+        checkPreviewDialog([&] { review->trigger(); }, inspectDraft);
+        check(readCatalog() == beforeKeep,
+            "Review or a failed catalog switch changed the catalog.");
         checkSuccess(window.openCatalog(replacement), "Switching away from the preview catalog");
         check(!review->isEnabled() && preview->isEnabled(),
             "The retained plan survived a catalog switch.");
@@ -1328,6 +1409,10 @@ namespace {
         const auto bright = previewLevel();
         check(readFixture(original) == originalBytes, "Exposure changed the source JPEG bytes.");
 
+        const auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        check(exportButton, "The export button is missing.");
+        waitFor([&] { return exportButton->isEnabled(); },
+            "The previous exposure edit did not finish saving before the lock test.");
         {
             SqliteDatabase blocker { nativePath(catalog) };
             SqliteTransaction lock { blocker };
@@ -1335,9 +1420,7 @@ namespace {
             exposure->setValue(-1.0);
             waitFor([&] { return previewLevel() == 44; },
                 "A pending catalog write blocked the latest exposure preview.");
-            const auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
-            check(exportButton && !exportButton->isEnabled(),
-                "Export was enabled while exposure was still saving.");
+            check(!exportButton->isEnabled(), "Export was enabled while exposure was still saving.");
             exposure->setValue(1.0);
             waitFor([&] { return previewLevel() == bright; },
                 "A superseded exposure replaced the latest preview.");
@@ -1407,16 +1490,15 @@ namespace {
                            QDir::Files | QDir::Dirs | QDir::Hidden)
                        .isEmpty(),
             "A failed export left an incomplete output, staging directory, or changed source.");
-        check(QFile::rename(unavailable, original),
-            "Could not restore the temporary source fixture.");
         waitFor(
             [&] { return preview->image().isNull(); }, "A missing source left a stale preview.");
         auto* refresh = window.findChild<QPushButton*>(QStringLiteral("refreshPreview"));
-        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
         waitFor([&] { return refresh && refresh->isEnabled(); },
             "Missing-source refresh was unavailable.");
-        check(exportButton && !exportButton->isEnabled(),
-            "The invalid preview still allowed exporting.");
+        check(!exportButton->isEnabled(), "The invalid preview still allowed exporting.");
+        // Keep the source missing until the automatic preview refresh has completed.
+        check(QFile::rename(unavailable, original),
+            "Could not restore the temporary source fixture.");
         refresh->click();
         exportWithDialog(window, failed, QStringLiteral("JPEG exported"));
         window.closeCatalog();
@@ -2337,7 +2419,7 @@ int main(int argc, char** argv)
         check(
             QFile::exists(first) && QFile::exists(second), "Close Catalog removed a catalog file.");
         checkBrowser(window, root, second);
-        checkImportPreview(window, root, second, first);
+        checkImportPreview(window, root, first);
         checkImportExecution(window, root, second);
         checkManagedCopy(window, root);
         checkImportRecovery(window, root, first);

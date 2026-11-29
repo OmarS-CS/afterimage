@@ -6,7 +6,7 @@
 
 `LibrarySession::previewImport` resolves input paths to absolute paths and returns the filename-based plan without reading file contents. `importPlan` executes the reviewed groups using the same batch service and carries their ignored and ambiguous paths into the result. The service checks readability, verification, and duplicates at execution time.
 
-With a catalog open, the desktop window accepts a multi-file selection for Import Preview. The dialog displays planned primaries and companions, ignored files, and ambiguous groups by directory and stem. Keep Import Plan retains the exact plan in memory for the active catalog, and Review Import Plan reopens it for confirmation. Canceling the preview leaves any previously kept plan available. A successful catalog switch or close clears the kept plan.
+With a catalog open, **Preview Import** in the main window and **File > Preview Import** both open the same multi-file picker. The preview shows planned primaries and companions, ignored files, and ambiguous groups by directory and stem. **Import** runs the displayed plan with the selected storage options. **Keep for Later** saves the plan and options in memory for the active catalog. **File > Review Import Plan** reopens it without a file picker. Canceling the preview leaves any previously kept plan available. A successful catalog switch or close clears the kept plan.
 
 | Candidates in a group | Decision |
 | --- | --- |
@@ -19,11 +19,11 @@ JPEG extensions are `.jpg`, `.jpeg`, and `.jpe`. Thumbnail extension is `.thm`. 
 
 ## Execution
 
-The desktop window confirms the retained plan and passes the selected storage options to the worker, which borrows the active library session. The default references the original files in place. Turning on copy enables an absolute destination path. Browse selects an existing folder and a typed path can name a new folder. The worker creates the folder if needed, verifies copies, and preserves sources and occupied destinations. Managed move remains a backend operation.
+The desktop window passes the approved plan and storage options to the worker, which borrows the active library session. The default references the original files in place. Turning on copy enables an absolute destination path. Browse selects an existing folder and a typed path can name a new folder. The worker creates the folder if needed, verifies copies, and preserves sources and occupied destinations. Managed move remains a backend operation.
 
 Progress counts completed groups, including duplicates and failures. Cancellation stops before the next group, preserving completed transactions. Catalog changes are disabled while the worker runs. Attempting to close the window requests cancellation and leaves it open for the results.
 
-The results show imported, duplicate, failed, and unprocessed groups separately. Failed and unprocessed groups stay in the plan with their original companions and the last confirmed storage options. The next confirmation can change the destination. Successful imports appear in the browser's import results view with the cataloged paths. Show all photos returns to the ordinary catalog pages.
+The results summarize imported, duplicate, failed, and unprocessed groups and list ignored and ambiguous paths in the details. Failed and unprocessed groups stay in the plan with their original companions and the last confirmed storage options. Review Import Plan can retry those groups with a different destination. Successful imports appear in the browser's import results view with the cataloged paths. Show all photos returns to the ordinary catalog pages.
 
 `ImportService` has single, paired, and grouped entry points. Grouped import checks empty and repeated paths, requires a RAW primary for companions, and validates the companion pairing. Originals are inspected before placement. An early hash lookup avoids copying known duplicates. The catalog repeats the hash check for the primary and every companion inside the same write transaction as insertion. Both lookups yield `DuplicateImportError` with the existing photo and asset IDs. A late match rolls back the losing group's owned destinations through the normal placement guard and leaves its sources intact. Its managed-import journal stays uncommitted and available for review. Repeated bytes within a group are invalid. `BatchImportService` reports successful groups, duplicates with IDs, failures with messages, ignored paths, and ambiguous paths.
 

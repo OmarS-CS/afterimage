@@ -128,7 +128,7 @@ namespace darkroom::frontend {
         reviewRecoveryAction_->setObjectName(QStringLiteral("reviewImportRecoveryAction"));
         file->addAction(reviewRecoveryAction_);
         connect(previewImportAction_, &QAction::triggered, this, &MainWindow::chooseImportFiles);
-        connect(reviewImportAction_, &QAction::triggered, this, &MainWindow::executeImport);
+        connect(reviewImportAction_, &QAction::triggered, this, &MainWindow::reviewPendingImport);
         connect(
             reviewRecoveryAction_, &QAction::triggered, this, &MainWindow::reviewImportRecovery);
         file->addSeparator();
@@ -173,6 +173,7 @@ namespace darkroom::frontend {
         auto* browserLayout = new QVBoxLayout { browser_ };
         browserLayout->setContentsMargins(0, 0, 0, 0);
         auto* previewButton = new QPushButton { tr("Preview Import..."), browser_ };
+        previewButton->setObjectName(QStringLiteral("previewImportButton"));
         auto* browserActions = new QHBoxLayout;
         browserActions->addWidget(previewButton);
         gridViewButton_->setObjectName(QStringLiteral("thumbnailGridToggle"));
@@ -553,9 +554,14 @@ namespace darkroom::frontend {
 
     void MainWindow::chooseImportFiles()
     {
-        if (library_) {
-            previewImport(QFileDialog::getOpenFileNames(this, tr("Select Files for Import Preview"),
-                QFileInfo(catalogPath()).absolutePath(), tr("All files (*)")));
+        if (!library_ || catalogBusy()) {
+            return;
+        }
+        const auto* session = library_.get();
+        const auto paths = QFileDialog::getOpenFileNames(this, tr("Select Files for Import Preview"),
+            QFileInfo(catalogPath()).absolutePath(), tr("All files (*)"));
+        if (library_.get() == session) {
+            previewImport(paths);
         }
     }
 
@@ -571,13 +577,7 @@ namespace darkroom::frontend {
             for (const auto& path : paths) {
                 candidates.push_back(nativePath(path));
             }
-            auto* session = library_.get();
-            auto plan = session->previewImport(candidates);
-            if (reviewImportPlan(plan, ImportReview::Keep, this) && !plan.imports.empty()
-                && library_.get() == session) {
-                pendingImport_ = PendingImport { std::move(plan), { } };
-                updateImportControls();
-            }
+            reviewImport(PendingImport { library_->previewImport(candidates), { } }, true);
         }
         catch (const std::exception& error) {
             QMessageBox message { QMessageBox::Warning, tr("Could not preview import"),
@@ -587,21 +587,32 @@ namespace darkroom::frontend {
         }
     }
 
-    void MainWindow::executeImport()
+    void MainWindow::reviewPendingImport()
     {
         if (!library_ || !pendingImport_ || catalogBusy()) {
             return;
         }
+        reviewImport(*pendingImport_, false);
+    }
+
+    void MainWindow::reviewImport(PendingImport candidate, bool allowKeep)
+    {
         const auto* session = library_.get();
-        auto plan = pendingImport_->plan;
-        auto storage = reviewImportPlan(plan, ImportReview::Execute, this, pendingImport_->storage);
-        if (!storage || library_.get() != session || !pendingImport_ || catalogBusy()) {
+        auto decision = reviewImportPlan(candidate.plan, candidate.storage, allowKeep, this);
+        if (!decision || library_.get() != session || catalogBusy()) {
             return;
         }
+        candidate.storage = std::move(decision->storage);
+        if (!decision->importNow) {
+            pendingImport_ = std::move(candidate);
+            updateImportControls();
+            return;
+        }
+
         // Keep the reviewed catalog connection even if the selected path is a link that changes.
-        importWorker_ = new ImportWorker { *session, std::move(plan), *storage, this };
+        importWorker_ = new ImportWorker { *session, candidate.plan, candidate.storage, this };
         // Retry failed or unprocessed groups with the last confirmed destination.
-        pendingImport_->storage = std::move(*storage);
+        pendingImport_ = std::move(candidate);
         connect(importWorker_, &QThread::finished, this, &MainWindow::finishImport);
         importProgress_->setRange(0, static_cast<int>(importWorker_->total()));
         importProgress_->setValue(0);

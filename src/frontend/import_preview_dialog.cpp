@@ -21,6 +21,8 @@
 namespace darkroom::frontend {
 
     namespace {
+        constexpr int keepPlanResult = QDialog::Accepted + 1;
+
         QTreeWidgetItem* addPath(
             QTreeWidgetItem* parent, const QString& role, const std::filesystem::path& path)
         {
@@ -31,24 +33,21 @@ namespace darkroom::frontend {
         }
     } // namespace
 
-    std::optional<ImportStorageOptions> reviewImportPlan(const ImportBatchPlan& plan,
-        ImportReview review, QWidget* parent, const ImportStorageOptions& initialStorage)
+    std::optional<ImportPlanDecision> reviewImportPlan(const ImportBatchPlan& plan,
+        const ImportStorageOptions& initialStorage, bool allowKeep, QWidget* parent)
     {
         const auto tr = [](const char* text) {
             return QCoreApplication::translate("ImportPreviewDialog", text);
         };
         QDialog dialog { parent };
         dialog.setObjectName(QStringLiteral("importPreviewDialog"));
-        const bool keeping = review == ImportReview::Keep;
-        dialog.setWindowTitle(keeping ? tr("Import Preview") : tr("Import Plan"));
+        dialog.setWindowTitle(allowKeep ? tr("Import Preview") : tr("Review Import Plan"));
         dialog.resize(760, 420);
         auto* layout = new QVBoxLayout { &dialog };
         auto* message = new QLabel { plan.imports.empty()
                 ? tr("No photos can be imported from this selection.")
-                : keeping
-                ? tr("Keep the plan to review it again while this catalog is open.")
-                : tr("The catalog can reference files where they are or store copies in a "
-                     "folder you choose. Your originals stay where they are."),
+                : tr("Review the file groups and choose Import to add them to the catalog. "
+                     "Your originals stay where they are."),
             &dialog };
         message->setWordWrap(true);
         layout->addWidget(message);
@@ -91,14 +90,21 @@ namespace darkroom::frontend {
         tree->expandToDepth(1);
 
         auto* buttons = new QDialogButtonBox { QDialogButtonBox::Cancel, &dialog };
-        auto* confirm = buttons->addButton(
-            keeping ? tr("Keep Import Plan") : tr("Import"), QDialogButtonBox::AcceptRole);
-        confirm->setObjectName(
-            keeping ? QStringLiteral("keepImportPlan") : QStringLiteral("executeImportPlan"));
+        auto* confirm = buttons->addButton(tr("Import"), QDialogButtonBox::AcceptRole);
+        confirm->setObjectName(QStringLiteral("executeImportPlan"));
         confirm->setEnabled(!plan.imports.empty());
+        QPushButton* keep = nullptr;
+        if (allowKeep) {
+            keep = buttons->addButton(tr("Keep for Later"), QDialogButtonBox::ActionRole);
+            keep->setObjectName(QStringLiteral("keepImportPlan"));
+            keep->setToolTip(tr("Reopen this plan from File > Review Import Plan."));
+            keep->setEnabled(!plan.imports.empty());
+            QObject::connect(keep, &QPushButton::clicked, &dialog,
+                [&dialog] { dialog.done(keepPlanResult); });
+        }
         QCheckBox* copy = nullptr;
         QLineEdit* destination = nullptr;
-        if (!keeping && !plan.imports.empty()) {
+        if (!plan.imports.empty()) {
             copy = new QCheckBox { tr("&Copy files to a destination folder"), &dialog };
             copy->setObjectName(QStringLiteral("copyImportFiles"));
             copy->setChecked(initialStorage.mode == ImportStorageMode::CopyIntoLibrary);
@@ -120,8 +126,11 @@ namespace darkroom::frontend {
 
             const auto updateConfirmation = [=] {
                 row->setVisible(copy->isChecked());
-                confirm->setEnabled(
-                    !copy->isChecked() || nativePath(destination->text()).is_absolute());
+                const bool valid = !copy->isChecked() || nativePath(destination->text()).is_absolute();
+                confirm->setEnabled(valid);
+                if (keep) {
+                    keep->setEnabled(valid);
+                }
             };
             QObject::connect(copy, &QCheckBox::toggled, &dialog, updateConfirmation);
             QObject::connect(destination, &QLineEdit::textChanged, &dialog, updateConfirmation);
@@ -138,14 +147,15 @@ namespace darkroom::frontend {
         QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
-        if (dialog.exec() != QDialog::Accepted || !confirm->isEnabled()) {
+        const auto result = dialog.exec();
+        if ((result != QDialog::Accepted && result != keepPlanResult) || !confirm->isEnabled()) {
             return std::nullopt;
         }
-        if (copy && copy->isChecked()) {
-            return ImportStorageOptions { ImportStorageMode::CopyIntoLibrary,
-                nativePath(destination->text()) };
-        }
-        return ImportStorageOptions { };
+        const auto storage = copy && copy->isChecked()
+            ? ImportStorageOptions { ImportStorageMode::CopyIntoLibrary,
+                nativePath(destination->text()) }
+            : ImportStorageOptions { };
+        return ImportPlanDecision { storage, result == QDialog::Accepted };
     }
 
     void showImportResults(const BatchImportResult& result, QWidget* parent)
@@ -163,6 +173,9 @@ namespace darkroom::frontend {
         QStringList details;
         for (const auto& entry : result.imported) {
             details << tr("Imported %1").arg(displayPath(entry.result.primaryPath));
+            for (const auto& path : entry.result.sourceCleanupFailures) {
+                details << tr("Could not clean up source %1").arg(displayPath(path));
+            }
         }
         for (const auto& entry : result.duplicates) {
             details << tr("Duplicate %1 (catalog photo %2)")
@@ -176,6 +189,12 @@ namespace darkroom::frontend {
         }
         for (const auto& entry : result.unprocessed) {
             details << tr("Not processed %1").arg(displayPath(entry.primaryPath));
+        }
+        for (const auto& path : result.ignoredPaths) {
+            details << tr("Ignored %1").arg(displayPath(path));
+        }
+        for (const auto& path : result.ambiguousPaths) {
+            details << tr("Ambiguous %1").arg(displayPath(path));
         }
         QMessageBox message { QMessageBox::Information, tr("Import Results"), summary,
             QMessageBox::Ok, parent };
