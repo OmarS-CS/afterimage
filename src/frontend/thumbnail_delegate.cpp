@@ -1,13 +1,19 @@
 #include "thumbnail_delegate.hpp"
 #include "application/move_source_cleanup.hpp"
 #include "catalog_photo_model.hpp"
+#include "managed_render.hpp"
+#include "monitor_profile_provider.hpp"
 #include "photo_preview.hpp"
+#include "thumbnail_cache.hpp"
+#include "core/file_hasher.hpp"
 
 #include <QCache>
 #include <QElapsedTimer>
+#include <QGuiApplication>
 #include <QListView>
 #include <QPixmap>
 #include <QScrollBar>
+#include <QScreen>
 #include <QStyle>
 #include <QThread>
 #include <QTimer>
@@ -22,7 +28,7 @@
 namespace darkroom::frontend {
 
     namespace {
-        constexpr int thumbnailEdge = 128;
+        constexpr int thumbnailEdge = sourceThumbnailEdge;
         constexpr int cellWidth = 156;
         constexpr int cellHeight = 160;
         constexpr int cacheEntries = 128;
@@ -57,23 +63,27 @@ namespace darkroom::frontend {
 
         struct ThumbnailRequest final {
             int row;
-            std::vector<std::filesystem::path> sources;
+            std::vector<CatalogAssetPath> sources;
+            QString catalog;
         };
 
         struct CachedThumbnail final {
             qint64 checkedAt;
             std::vector<SourceStamp> stamps;
+            SourceThumbnail source;
+            std::optional<FileHash> displayProfile;
             QIcon icon;
         };
 
         struct ThumbnailResult final {
             std::vector<SourceStamp> stamps;
-            QImage image;
+            SourceThumbnail source;
             bool unchanged { false };
         };
 
         ThumbnailResult loadThumbnail(const ThumbnailRequest& request,
-            const std::optional<std::vector<SourceStamp>>& previous)
+            const std::optional<std::vector<SourceStamp>>& previous,
+            const std::optional<FileHash>& previousKey, const ThumbnailCache& cache)
         {
             ThumbnailResult result;
             result.stamps.reserve(request.sources.size());
@@ -82,9 +92,12 @@ namespace darkroom::frontend {
                 if (thread->isInterruptionRequested()) {
                     return { };
                 }
-                result.stamps.push_back(stampSource(path));
+                result.stamps.push_back(stampSource(path.path));
             }
             if (previous && *previous == result.stamps) {
+                if (previousKey) {
+                    cache.touch(request.catalog, *previousKey);
+                }
                 result.unchanged = true;
                 return result;
             }
@@ -96,12 +109,17 @@ namespace darkroom::frontend {
                 if (!source.fingerprint) {
                     continue;
                 }
-                PreviewStatus status { };
-                auto image = classifyPhotoFile(request.sources[index]) == PhotoFileType::Raw
-                    ? readEmbeddedRawThumbnail(source.resolvedPath, thumbnailEdge)
-                    : readBoundedJpeg(source.resolvedPath, thumbnailEdge, status);
-                if (!image.isNull() && stampSource(request.sources[index]) == source) {
-                    result.image = std::move(image);
+                const auto& candidate = request.sources[index];
+                const bool raw = classifyPhotoFile(candidate.path) == PhotoFileType::Raw;
+                const auto mode = raw             ? RawSourceMode::Embedded
+                    : request.sources.size() == 1 ? RawSourceMode::Canonical
+                                                  : RawSourceMode::Companion;
+                const SourceThumbnailSpec spec { { SourceInterpretationVersion::RawNativeV1, mode,
+                    EncodedColorVersion::IccV1 } };
+                auto thumbnail = loadSourceThumbnail(cache, request.catalog, candidate.id,
+                    source.resolvedPath, raw ? PhotoFileType::Raw : PhotoFileType::Jpeg, spec);
+                if (!thumbnail.image.isNull() && stampSource(candidate.path) == source) {
+                    result.source = std::move(thumbnail);
                     break;
                 }
             }
@@ -115,6 +133,12 @@ namespace darkroom::frontend {
         QTimer refresh;
         QTimer dispatch;
         QIcon placeholder;
+        ThumbnailCache persistent { ThumbnailCache::defaultRoot() };
+        QString catalog;
+        std::unique_ptr<MonitorProfileProvider> monitor { systemMonitorProfiles() };
+        std::optional<FileHash> monitorCandidate;
+        std::optional<FileHash> displayProfile;
+        std::optional<imaging::IccTransform> displayTransform;
         std::deque<ThumbnailRequest> pending;
         QThread* active { nullptr };
         int activeRow { -1 };
@@ -130,7 +154,12 @@ namespace darkroom::frontend {
         state_->placeholder = view_.style()->standardIcon(QStyle::SP_FileIcon);
         state_->refresh.setInterval(refreshMs);
         state_->dispatch.setSingleShot(true);
-        connect(&state_->refresh, &QTimer::timeout, this, [this] { view_.viewport()->update(); });
+        connect(&state_->refresh, &QTimer::timeout, this, [this] {
+            if (view_.isVisible()) {
+                refreshDisplayProfile();
+            }
+            view_.viewport()->update();
+        });
         connect(&state_->dispatch, &QTimer::timeout, this, &ThumbnailDelegate::startPending);
         connect(view_.verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
             if (state_->grid) {
@@ -186,11 +215,66 @@ namespace darkroom::frontend {
         view_.setGridSize(enabled ? QSize { cellWidth, cellHeight } : QSize { });
         view_.setIconSize(enabled ? QSize { thumbnailEdge, thumbnailEdge } : QSize { });
         if (enabled) {
+            refreshDisplayProfile();
             state_->refresh.start();
         }
         else {
             state_->refresh.stop();
             clearRequests();
+        }
+        view_.viewport()->update();
+    }
+
+    void ThumbnailDelegate::setCatalog(const QString& path)
+    {
+        clearRequests();
+        state_->cache.clear();
+        state_->catalog = ThumbnailCache::catalogNamespace(path);
+    }
+
+    void ThumbnailDelegate::setPersistentCache(ThumbnailCache cache)
+    {
+        clearRequests();
+        state_->cache.clear();
+        state_->persistent = std::move(cache);
+        view_.viewport()->update();
+    }
+
+    void ThumbnailDelegate::setMonitorProfileProvider(
+        std::unique_ptr<MonitorProfileProvider> provider)
+    {
+        state_->monitor = std::move(provider);
+        refreshDisplayProfile();
+    }
+
+    void ThumbnailDelegate::refreshDisplayProfile()
+    {
+        const auto* screen = QGuiApplication::screenAt(
+            view_.viewport()->mapToGlobal(view_.viewport()->rect().center()));
+        if (!screen) {
+            screen = view_.window()->screen();
+        }
+        try {
+            const auto profile = screen && state_->monitor ? state_->monitor->profile(*screen)
+                                                           : imaging::ProfileInput { };
+            const auto hash = profile.bytes.empty()
+                ? std::optional<FileHash> { }
+                : std::optional<FileHash> { hashBytes(profile.bytes.data(), profile.bytes.size()) };
+            if (hash == state_->monitorCandidate) {
+                return;
+            }
+            state_->monitorCandidate = hash;
+            state_->displayTransform.reset();
+            if (hash && *hash != imaging::canonicalSrgbFingerprint()) {
+                state_->displayTransform = imaging::IccTransform::create(
+                    imaging::canonicalSrgbProfile(), profile.bytes, true);
+            }
+            state_->displayProfile = state_->displayTransform ? hash : std::nullopt;
+        }
+        catch (const std::exception&) {
+            state_->monitorCandidate.reset();
+            state_->displayTransform.reset();
+            state_->displayProfile.reset();
         }
         view_.viewport()->update();
     }
@@ -207,8 +291,19 @@ namespace darkroom::frontend {
 
     QIcon ThumbnailDelegate::cachedThumbnail(int row) const
     {
-        const auto* cached = state_->cache.object(row);
-        return cached ? cached->icon : QIcon { };
+        auto* cached = state_->cache.object(row);
+        if (!cached || cached->source.image.isNull()) {
+            return { };
+        }
+        if (cached->icon.isNull() || cached->displayProfile != state_->displayProfile) {
+            auto image = state_->displayTransform
+                ? transformDisplay(cached->source.image, *state_->displayTransform)
+                : QImage { };
+            cached->icon
+                = QIcon { QPixmap::fromImage(image.isNull() ? cached->source.image : image) };
+            cached->displayProfile = state_->displayProfile;
+        }
+        return cached->icon;
     }
 
     void ThumbnailDelegate::paint(
@@ -262,21 +357,21 @@ namespace darkroom::frontend {
             return;
         }
         const auto* photo = model_.photoAt(index);
-        if (!photo || !photo->primaryPath) {
+        if (!photo || !photo->primary) {
             return;
         }
-        ThumbnailRequest request { row, { } };
-        const auto type = classifyPhotoFile(*photo->primaryPath);
+        ThumbnailRequest request { row, { }, state_->catalog };
+        const auto type = classifyPhotoFile(photo->primary->path);
         if (type == PhotoFileType::Jpeg) {
-            request.sources.push_back(*photo->primaryPath);
+            request.sources.push_back(*photo->primary);
         }
         else if (type == PhotoFileType::Raw) {
-            for (const auto& path : photo->companionPaths) {
-                if (isJpegPreviewCandidate(type, AssetRole::Companion, path)) {
-                    request.sources.push_back(path);
+            for (const auto& asset : photo->companions) {
+                if (isJpegPreviewCandidate(type, AssetRole::Companion, asset.path)) {
+                    request.sources.push_back(asset);
                 }
             }
-            request.sources.push_back(*photo->primaryPath);
+            request.sources.push_back(*photo->primary);
         }
         if (request.sources.empty()) {
             return;
@@ -299,19 +394,22 @@ namespace darkroom::frontend {
         state_->pending.pop_front();
         const auto row = request.row;
         std::optional<std::vector<SourceStamp>> previous;
+        std::optional<FileHash> previousKey;
         if (const auto* cached = state_->cache.object(row)) {
             previous = cached->stamps;
+            previousKey = cached->source.key;
         }
         const auto result = std::make_shared<ThumbnailResult>();
-        auto* worker = QThread::create(
-            [request = std::move(request), previous = std::move(previous), result] {
-                try {
-                    *result = loadThumbnail(request, previous);
-                }
-                catch (const std::exception&) {
-                    // Leave a placeholder if a source cannot be inspected or decoded.
-                }
-            });
+        auto* worker
+            = QThread::create([request = std::move(request), previous = std::move(previous),
+                                  previousKey, cache = state_->persistent, result] {
+                  try {
+                      *result = loadThumbnail(request, previous, previousKey, cache);
+                  }
+                  catch (const std::exception&) {
+                      // Leave a placeholder if a source cannot be inspected or decoded.
+                  }
+              });
         worker->setParent(this);
         state_->active = worker;
         state_->activeRow = row;
@@ -329,11 +427,9 @@ namespace darkroom::frontend {
                     }
                 }
                 else {
-                    const auto icon = result->image.isNull()
-                        ? QIcon { }
-                        : QIcon { QPixmap::fromImage(result->image) };
-                    state_->cache.insert(
-                        row, new CachedThumbnail { now, std::move(result->stamps), icon });
+                    state_->cache.insert(row,
+                        new CachedThumbnail {
+                            now, std::move(result->stamps), std::move(result->source), { }, { } });
                     view_.viewport()->update();
                 }
             }

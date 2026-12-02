@@ -4,11 +4,13 @@
 #include "frontend/photo_edit.hpp"
 #include "frontend/photo_histogram_view.hpp"
 #include "frontend/thumbnail_delegate.hpp"
+#include "frontend/thumbnail_cache.hpp"
 #include "frontend/qt_path.hpp"
 #include "frontend/managed_render.hpp"
 #include "frontend/monitor_profile_provider.hpp"
 #include "imaging/jpeg_icc.hpp"
 #include "imaging/romm_rgb.hpp"
+#include "core/file_hasher.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
 
 #include <QAction>
@@ -18,6 +20,8 @@
 #include <QColorSpace>
 #include <QComboBox>
 #include <QDataStream>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QDoubleSpinBox>
 #include <QDialog>
 #include <QDir>
@@ -31,6 +35,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QLockFile>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
@@ -750,7 +755,7 @@ namespace {
         const auto photos = session->listPhotos();
         check(photos.size() == 1 && photos.front().primaryAsset
                 && photos.front().primaryAsset->path() == nativePath(primary)
-                && photos.front().companionPaths.size() == 2
+                && photos.front().companions.size() == 2
                 && session->assetsForPhoto(photos.front().photo.id()).size() == 3
                 && list->model()->rowCount() == 1,
             "The reopened catalog did not show the approved RAW and companions.");
@@ -2101,6 +2106,18 @@ namespace {
         waitFor([&] { return embeddedButton && !embeddedButton->isHidden(); },
             "Failed RAW did not surface its separate embedded preview fallback.");
         check(!exportButton->isEnabled(), "An embedded proxy authorized export.");
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* grid = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
+        const auto* thumbnails
+            = list ? dynamic_cast<const ThumbnailDelegate*>(list->itemDelegate()) : nullptr;
+        check(grid && thumbnails, "RAW thumbnail controls are missing.");
+        if (!grid->isChecked()) {
+            grid->click();
+        }
+        waitFor([&] { return !thumbnails->cachedThumbnail(0).isNull(); },
+            "The grid did not show the RAW embedded JPEG.");
+        check(!exportButton->isEnabled(), "A Library thumbnail authorized export.");
+        grid->click();
         embeddedButton->click();
         waitFor([&] { return exportButton->isEnabled(); }, "The selected embedded fallback did not render.");
         const auto embeddedExport = file("embedded-export.jpg");
@@ -2109,14 +2126,6 @@ namespace {
         check(embeddedJpeg.size() == thumbImage.size() && embeddedJpeg.pixelColor(20, 20).red() > 240
                 && status->text() == QStringLiteral("Embedded JPEG fallback"),
             "Embedded fallback was not identified and exported with its own dimensions.");
-        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
-        auto* grid = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
-        const auto* thumbnails = list ? dynamic_cast<const ThumbnailDelegate*>(list->itemDelegate()) : nullptr;
-        check(grid && thumbnails, "RAW thumbnail controls are missing.");
-        grid->click();
-        waitFor([&] { return !thumbnails->cachedThumbnail(0).isNull(); },
-            "The grid did not show the RAW embedded JPEG.");
-        grid->click();
         window.closeCatalog();
     }
 
@@ -2336,6 +2345,37 @@ namespace {
                 && view->displayProfileFingerprint() == canonicalSrgbFingerprint()
                 && view->toolTip().contains(QStringLiteral("Embedded ICC")),
             "The view did not use the embedded ROMM input and sRGB destination.");
+        auto* grid = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* thumbnails = list ? dynamic_cast<ThumbnailDelegate*>(list->itemDelegate()) : nullptr;
+        check(grid && thumbnails, "The monitor test needs the Library grid.");
+        if (!grid->isChecked()) {
+            grid->click();
+        }
+        auto libraryMonitor = std::make_unique<SimulatedMonitor>();
+        auto* gridMonitor = libraryMonitor.get();
+        thumbnails->setMonitorProfileProvider(std::move(libraryMonitor));
+        waitFor([&] { return !thumbnails->cachedThumbnail(0).isNull(); },
+            "The managed Library thumbnail did not load.");
+        const auto gridRed = [&] {
+            return thumbnails->cachedThumbnail(0).pixmap(128, 128).toImage().pixelColor(0, 0).red();
+        };
+        const auto thumbnailRoot = root.filePath(QStringLiteral("grid-cache"));
+        const QDir entries(QDir(thumbnailRoot).filePath(ThumbnailCache::catalogNamespace(catalog)));
+        const auto files = entries.entryList({ QStringLiteral("*.png") }, QDir::Files);
+        check(files.size() == 1, "The Library grid did not persist exactly one source thumbnail.");
+        check(gridRed() >= 136 && gridRed() <= 138,
+            qPrintable(QStringLiteral("The grid's sRGB source red value was %1.").arg(gridRed())));
+        const auto thumbnailFile = entries.filePath(files.front());
+        const auto thumbnailBytes = readFixture(thumbnailFile);
+        const auto thumbnailTime = QFileInfo(thumbnailFile).lastModified();
+        gridMonitor->selected = { true, workingRommProfile() };
+        thumbnails->refreshDisplayProfile();
+        check(gridRed() == 64 && QFileInfo(thumbnailFile).lastModified() == thumbnailTime
+                && readFixture(thumbnailFile) == thumbnailBytes
+                && entries.entryList({ QStringLiteral("*.png") }, QDir::Files) == files,
+            "Changing the Library monitor did not remap only the display icon.");
+        thumbnails->setMonitorProfileProvider(systemMonitorProfiles());
         const auto snapshot = canonical->pixels.front();
         simulated->selected = { true, workingRommProfile() };
         view->refreshDisplayProfile();
@@ -2366,6 +2406,189 @@ namespace {
         check(legacy.source.encodedColor == EncodedColorVersion::Legacy,
             "An existing schema-10 variant was reinterpreted during migration.");
         view->setMonitorProfileProvider(systemMonitorProfiles());
+    }
+
+    void checkThumbnailCache(const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto source = root.filePath(QStringLiteral("thumbnail-source.jpg"));
+        QImage fixture(2048, 1024, QImage::Format_RGB888);
+        fixture.fill(QColor(34, 120, 198));
+        check(fixture.save(source, "JPEG", 95), "Could not create the thumbnail source.");
+        const auto original = readFixture(source);
+        const auto directory = root.filePath(QStringLiteral("t"));
+        const auto catalog = root.filePath(QStringLiteral("thumbnail-cache.db"));
+        const auto library = LibrarySession::create(nativePath(catalog));
+        const auto imported = library->importPlan(library->previewImport({ nativePath(source) }));
+        const auto& importedPhoto = imported.imported.at(0).result;
+        const auto asset = importedPhoto.primaryAssetId;
+        const auto nameSpace = ThumbnailCache::catalogNamespace(catalog);
+        const auto other
+            = ThumbnailCache::catalogNamespace(root.filePath(QStringLiteral("another.db")));
+        const auto entry = [&](const FileHash& key, const QString& ns) {
+            return QDir(directory).filePath(
+                ns + '/' + QString::fromStdString(key.toHex()) + ".png");
+        };
+        const auto generate
+            = [&](const ThumbnailCache& cache, const QString& ns, SourceThumbnailSpec spec = { }) {
+                  return loadSourceThumbnail(
+                      cache, ns, asset, nativePath(source), PhotoFileType::Jpeg, spec);
+              };
+        QElapsedTimer timer;
+        timer.start();
+        const auto created = generate(ThumbnailCache(directory), nameSpace);
+        const auto missUs = timer.nsecsElapsed() / 1000;
+        check(!created.diskHit && created.key && created.image.size() == QSize(128, 64),
+            "The first request did not generate the expected source thumbnail.");
+        const auto file = entry(*created.key, nameSpace);
+        const auto png = readFixture(file);
+        const auto& expected = imaging::canonicalSrgbProfile();
+        const QByteArray pinned(
+            reinterpret_cast<const char*>(expected.data()), static_cast<int>(expected.size()));
+        check(png.startsWith(QByteArray::fromHex("89504e470d0a1a0a"))
+                && QImage(file).colorSpace().iccProfile() == pinned,
+            "The cached PNG did not embed the exact pinned sRGB profile.");
+        timer.restart();
+        const auto reopened = generate(ThumbnailCache(directory), nameSpace);
+        const auto hitUs = timer.nsecsElapsed() / 1000;
+        check(reopened.diskHit && reopened.key == created.key && reopened.image == created.image,
+            "A fresh cache object failed to reuse the lossless thumbnail before source decode.");
+        std::cout << "Library thumbnail fixture miss " << missUs << " us, disk hit " << hitUs
+                  << " us\n";
+        check(!generate(ThumbnailCache(directory), other).diskHit
+                && QFile::exists(entry(*created.key, other)),
+            "Catalog namespaces reused one another's entries.");
+
+        SourceThumbnailSpec spec;
+        spec.edge = 64;
+        const auto smaller = generate(ThumbnailCache(directory), nameSpace, spec);
+        check(
+            !smaller.diskHit && smaller.key != created.key && smaller.image.size() == QSize(64, 32),
+            "Thumbnail size did not participate in the identity.");
+        spec.edge = sourceThumbnailEdge;
+        spec.interpretation.version = SourceInterpretationVersion::LegacyLinearRgb;
+        check(!generate(ThumbnailCache(directory), nameSpace, spec).diskHit,
+            "Source interpretation did not participate in the identity.");
+        spec = { };
+        spec.generation++;
+        check(!generate(ThumbnailCache(directory), nameSpace, spec).diskHit,
+            "Thumbnail generation did not participate in the identity.");
+        spec = { };
+        spec.colorVersion++;
+        check(!generate(ThumbnailCache(directory), nameSpace, spec).diskHit,
+            "Thumbnail color interpretation did not participate in the identity.");
+        spec = { };
+        spec.interpretation.mode = RawSourceMode::Companion;
+        check(!generate(ThumbnailCache(directory), nameSpace, spec).diskHit,
+            "Source selection mode did not participate in the identity.");
+        const auto hash = hashBytes(original.constData(), original.size());
+        check(
+            sourceThumbnailKey(AssetId::generate(), hash, PhotoFileType::Jpeg, { }) != created.key,
+            "Resolved AssetId did not participate in thumbnail identity.");
+
+        const auto saved = library->variantsForPhoto(importedPhoto.photoId).front();
+        library->setVariantRecipe(saved.key.id, EditRecipe { ExposureAdjustment(10) });
+        const auto copy = library->createVirtualCopy(saved.key.id);
+        library->setVariantRecipe(copy.key.id, EditRecipe { ExposureAdjustment(20) });
+        check(generate(ThumbnailCache(directory), nameSpace).diskHit && readFixture(file) == png,
+            "Editing or copying a Variant invalidated the source thumbnail.");
+
+        const auto lastWrite = std::filesystem::last_write_time(nativePath(source));
+        fixture.fill(Qt::yellow);
+        check(fixture.save(source, "JPEG", 95), "Could not replace the thumbnail source.");
+        std::filesystem::last_write_time(nativePath(source), lastWrite);
+        const auto changed = generate(ThumbnailCache(directory), nameSpace);
+        check(!changed.diskHit && changed.key != created.key && QFile::exists(file),
+            "A byte revision reused or overwrote the previous semantic entry.");
+        writeFixture(source, original);
+
+        auto cache = ThumbnailCache(directory);
+        writeFixture(file, png.left(png.size() / 2));
+        check(!generate(cache, nameSpace).diskHit && generate(cache, nameSpace).diskHit,
+            "A truncated PNG was not repaired.");
+        QImage wrong(2, 3, QImage::Format_RGB888);
+        wrong.fill(Qt::red);
+        wrong.setColorSpace(sourceThumbnailColorSpace());
+        check(wrong.save(file, "PNG"), "Could not create the invalid cache metadata fixture.");
+        check(!generate(cache, nameSpace).diskHit && generate(cache, nameSpace).diskHit,
+            "A PNG with invalid cache metadata was not repaired.");
+        QImage oversized(129, 64, QImage::Format_RGB888);
+        oversized.fill(Qt::red);
+        oversized.setColorSpace(sourceThumbnailColorSpace());
+        oversized.setText(QStringLiteral("DarkroomSourceThumbnail"),
+            QString::fromStdString(created.key->toHex()) + QStringLiteral(":129x64"));
+        check(oversized.save(file, "PNG") && !generate(cache, nameSpace).diskHit
+                && generate(cache, nameSpace).diskHit,
+            "A PNG outside the requested dimensions was reused.");
+        check(QFile::remove(file), "Could not remove the cached PNG.");
+        const auto partial = QFileInfo(file).absolutePath() + QStringLiteral("/stage-recovery.tmp");
+        writeFixture(partial, png);
+        check(!generate(cache, nameSpace).diskHit && !QFile::exists(partial)
+                && generate(cache, nameSpace).diskHit,
+            "Orphaned staging bytes were reused or were not cleaned up.");
+        const auto orphan = hashBytes("orphan", 6);
+        writeFixture(entry(orphan, nameSpace), png);
+        check(cache.load(nameSpace, orphan, sourceThumbnailEdge).isNull(),
+            "A PNG copied to the wrong key was accepted.");
+        check(QFile::remove(file), "Could not prepare the concurrent cache fixture.");
+        QLockFile publicationLock(QDir(directory).filePath(QStringLiteral("publish.lock")));
+        check(publicationLock.tryLock(0) && !generate(cache, nameSpace).image.isNull()
+                && !QFile::exists(file),
+            "A competing publisher interrupted thumbnail generation or was bypassed.");
+        publicationLock.unlock();
+        check(!generate(cache, nameSpace).diskHit && generate(cache, nameSpace).diskHit,
+            "A cache miss was not published after the competing writer unlocked.");
+
+        const auto blocked = root.filePath(QStringLiteral("blocked-cache"));
+        writeFixture(blocked, "occupied");
+        check(!generate(ThumbnailCache(blocked), nameSpace).image.isNull()
+                && readFixture(blocked) == "occupied",
+            "A cache write failure interrupted source thumbnail generation.");
+        check(QDir(directory).removeRecursively() && !generate(cache, nameSpace).diskHit
+                && generate(cache, nameSpace).diskHit && readFixture(source) == original,
+            "Deleting the cache affected catalog data or prevented regeneration.");
+        const auto variants = library->variantsForPhoto(importedPhoto.photoId);
+        check(variants.size() == 2 && variants.front().recipe.exposure.tenths() == 10
+                && variants.back().recipe.exposure.tenths() == 20
+                && library->assetsForPhoto(importedPhoto.photoId).size() == 1,
+            "A cache failure or deletion changed saved catalog state.");
+
+        const auto limitedDirectory = root.filePath(QStringLiteral("lru"));
+        const auto path = [&](const QString& ns, const FileHash& key) {
+            return QDir(limitedDirectory)
+                .filePath(ns + '/' + QString::fromStdString(key.toHex()) + ".png");
+        };
+        const auto a = hashBytes("a", 1);
+        const auto b = hashBytes("b", 1);
+        const auto c = hashBytes("c", 1);
+        const ThumbnailCache unboundedFixture(limitedDirectory);
+        unboundedFixture.store(nameSpace, a, sourceThumbnailEdge, created.image);
+        unboundedFixture.store(other, b, sourceThumbnailEdge, created.image);
+        unboundedFixture.store(other, c, sourceThumbnailEdge, created.image);
+        const auto bytesA = QFileInfo(path(nameSpace, a)).size();
+        const auto bytesB = QFileInfo(path(other, b)).size();
+        const auto bytesC = QFileInfo(path(other, c)).size();
+        check(bytesA > 0 && bytesB > 0 && bytesC > 0 && QFile::remove(path(other, c)),
+            "Could not calculate the fixture's shared cache budget.");
+        const auto budget = bytesA + std::max(bytesB, bytesC);
+        const ThumbnailCache limited(limitedDirectory, budget);
+        const auto age = [&](const QString& filePath, int seconds) {
+            QFile handle(filePath);
+            return handle.open(QIODevice::ReadWrite)
+                && handle.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-seconds),
+                    QFileDevice::FileModificationTime);
+        };
+        check(age(path(nameSpace, a), 7200) && age(path(other, b), 3600),
+            "Could not set the cache timestamps across both catalog namespaces.");
+        check(!limited.load(nameSpace, a, sourceThumbnailEdge).isNull(),
+            "Could not read the cache entry used to update recency.");
+        limited.store(other, c, sourceThumbnailEdge, created.image);
+        check(QFile::exists(path(nameSpace, a)) && !QFile::exists(path(other, b))
+                && QFile::exists(path(other, c))
+                && QFileInfo(path(nameSpace, a)).size() + QFileInfo(path(other, c)).size()
+                    <= budget,
+            "The shared budget did not evict the least-recently-used entry.");
     }
 
     void checkPhotoCulling(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
@@ -2488,6 +2711,13 @@ int main(int argc, char** argv)
         QTemporaryDir root { QDir::tempPath() + QStringLiteral("/dd-shell-XXXXXX") };
         check(root.isValid(), "Cannot create the test directory.");
         darkroom::frontend::MainWindow window;
+        auto* gridList = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* gridThumbnails = gridList
+            ? dynamic_cast<darkroom::frontend::ThumbnailDelegate*>(gridList->itemDelegate())
+            : nullptr;
+        check(gridThumbnails, "The lifecycle fixture needs the grid delegate.");
+        gridThumbnails->setPersistentCache(
+            darkroom::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-cache"))));
         window.show();
         auto* close = window.findChild<QAction*>(QStringLiteral("closeCatalogAction"));
         check(close && !close->isEnabled(), "Close Catalog should be disabled at startup.");
@@ -2548,6 +2778,7 @@ int main(int argc, char** argv)
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);
         checkMaximumJpegExport(root);
+        checkThumbnailCache(root);
         checkColorManagement(window, root);
         checkPhotoCulling(window, root);
         return 0;

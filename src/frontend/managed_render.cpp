@@ -261,6 +261,40 @@ namespace darkroom::frontend {
         return image;
     }
 
+    QImage convertSourceThumbnail(QImage encoded, const imaging::ProfileInput& profile)
+    {
+        const auto rgb = encoded.convertToFormat(QImage::Format_RGB888);
+        if (!profile.present) {
+            return rgb;
+        }
+        const auto source = imaging::sourceColorConversion(profile);
+        // A thumbnail already in the pinned output space can keep its decoded codes.
+        if (source.identity.fingerprint == imaging::canonicalSrgbFingerprint()) {
+            return rgb;
+        }
+        const auto output = imaging::IccTransform::create(
+            imaging::workingRommProfile(), imaging::canonicalSrgbProfile(), true);
+        if (!output) {
+            return { };
+        }
+        QImage image(rgb.size(), QImage::Format_RGB888);
+        if (image.isNull()) {
+            return { };
+        }
+        Row row(rgb.width());
+        for (int y = 0; y < rgb.height(); ++y) {
+            readEncoded(rgb.constScanLine(y), row);
+            if (!source.transform.apply(row.data(), row.size())) {
+                return rgb; // Reinterpret the complete thumbnail as assumed sRGB.
+            }
+            if (!output->apply(row.data(), row.size())) {
+                return { };
+            }
+            writeEncoded(image.scanLine(y), row);
+        }
+        return image;
+    }
+
     QImage transformDisplay(QImage encoded, const imaging::IccTransform& transform)
     {
         const auto rgb = encoded.convertToFormat(QImage::Format_RGB888);

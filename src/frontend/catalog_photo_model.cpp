@@ -35,12 +35,12 @@ namespace darkroom::frontend {
             return { };
         }
         if (role == Qt::ToolTipRole) {
-            return summary->primaryPath ? displayPath(*summary->primaryPath)
-                                        : tr("No primary asset is recorded.");
+            return summary->primary ? displayPath(summary->primary->path)
+                                    : tr("No primary asset is recorded.");
         }
         if (role == Qt::DisplayRole) {
-            return summary->primaryPath
-                ? displayPath(summary->primaryPath->filename())
+            return summary->primary
+                ? displayPath(summary->primary->path.filename())
                 : tr("Photo %1").arg(QString::fromStdString(summary->photo.id().toString()));
         }
         if (role == Qt::AccessibleDescriptionRole) {
@@ -71,8 +71,10 @@ namespace darkroom::frontend {
         rows.reserve(photos.size());
         for (const auto& photo : photos) {
             rows.push_back({ photo.photo,
-                photo.primaryAsset ? std::optional { photo.primaryAsset->path() } : std::nullopt,
-                photo.companionPaths });
+                photo.primaryAsset ? std::optional { CatalogAssetPath {
+                                         photo.primaryAsset->id(), photo.primaryAsset->path() } }
+                                   : std::nullopt,
+                photo.companions });
         }
         return rows;
     }
@@ -95,10 +97,12 @@ namespace darkroom::frontend {
                 return result.companionAssetIds[left].value().bytes()
                     < result.companionAssetIds[right].value().bytes();
             });
-            Row row { Photo { result.photoId }, result.primaryPath, { } };
-            row.companionPaths.reserve(order.size());
+            Row row { Photo { result.photoId },
+                CatalogAssetPath { result.primaryAssetId, result.primaryPath }, { } };
+            row.companions.reserve(order.size());
             for (const auto index : order) {
-                row.companionPaths.push_back(result.companionPaths[index]);
+                row.companions.push_back(
+                    { result.companionAssetIds[index], result.companionPaths[index] });
             }
             rows.push_back(std::move(row));
         }
@@ -121,13 +125,14 @@ namespace darkroom::frontend {
         }
         auto& updated = photos_[static_cast<std::size_t>(selected.row())];
         if (asset.role() == AssetRole::Primary) {
-            updated.primaryPath = asset.path();
+            updated.primary = CatalogAssetPath { asset.id(), asset.path() };
         }
         else {
-            auto& paths = updated.companionPaths;
-            const auto path = std::find(paths.begin(), paths.end(), previous.path());
+            auto& paths = updated.companions;
+            const auto path = std::find_if(paths.begin(), paths.end(),
+                [&](const auto& candidate) { return candidate.id == previous.id(); });
             if (path != paths.end()) {
-                *path = asset.path();
+                path->path = asset.path();
             }
         }
         emit dataChanged(selected, selected, { Qt::DisplayRole, Qt::ToolTipRole });

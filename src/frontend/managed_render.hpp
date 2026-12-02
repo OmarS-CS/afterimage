@@ -28,4 +28,6 @@ namespace darkroom::frontend {
     [[nodiscard]] QImage transformDisplay(
         const WorkingPreview& preview, const imaging::IccTransform& transform);
     [[nodiscard]] QImage transformDisplay(QImage encoded, const imaging::IccTransform& transform);
+    [[nodiscard]] QImage convertSourceThumbnail(
+        QImage encoded, const imaging::ProfileInput& profile);
 }

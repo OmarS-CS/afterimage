@@ -18,8 +18,8 @@ namespace darkroom::frontend {
         QVariant data(const QModelIndex& index, int role) const override;
         struct Row final {
             Photo photo;
-            std::optional<std::filesystem::path> primaryPath;
-            std::vector<std::filesystem::path> companionPaths;
+            std::optional<CatalogAssetPath> primary;
+            std::vector<CatalogAssetPath> companions;
         };
 
         [[nodiscard]] const Row* photoAt(const QModelIndex& index) const;

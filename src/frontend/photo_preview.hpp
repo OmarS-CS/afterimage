@@ -24,12 +24,14 @@ namespace darkroom::frontend {
 
     enum class PreviewFileState { Available, Missing, Unavailable };
     enum class PreviewStatus { NoJpeg, Unavailable, TooLarge, Unreadable };
+    inline constexpr qint64 maxEncodedJpegBytes = 32 * 1024 * 1024;
 
     [[nodiscard]] bool isJpegPreviewCandidate(
         PhotoFileType primaryType, AssetRole role, const std::filesystem::path& path);
-    [[nodiscard]] QImage readBoundedJpeg(
-        const std::filesystem::path& path, int maxEdge, PreviewStatus& status);
-    [[nodiscard]] QImage readEmbeddedRawThumbnail(const std::filesystem::path& path, int maxEdge);
+    [[nodiscard]] QImage readBoundedJpeg(const std::filesystem::path& path, int maxEdge,
+        PreviewStatus& status, std::optional<FileHash>* hash, imaging::ProfileInput* profile);
+    [[nodiscard]] QImage readEmbeddedRawThumbnail(const std::filesystem::path& path, int maxEdge,
+        std::optional<FileHash>* hash, imaging::ProfileInput* profile);
     struct SourceRevision final {
         AssetId asset;
         FileHash contentHash;

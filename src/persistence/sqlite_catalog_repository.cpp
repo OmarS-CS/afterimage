@@ -697,7 +697,7 @@ namespace darkroom {
             )
             SELECT p.id, p.rating, p.favourite, p.pick_state,
                    a.id, a.photo_id, a.path, a.role, a.availability, a.size_bytes,
-                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path
+                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path, c.id
             FROM page p
             LEFT JOIN assets a ON a.id = (
                 SELECT candidate.id FROM assets candidate
@@ -726,7 +726,12 @@ namespace darkroom {
                 previousId = std::move(id);
             }
             if (!statement.columnIsNull(13)) {
-                photos.back().companionPaths.push_back(pathFromUtf8(statement.columnText(13)));
+                const auto assetId = AssetId::parse(statement.columnText(14));
+                if (!assetId) {
+                    throw std::runtime_error("Invalid companion asset ID in catalog.");
+                }
+                photos.back().companions.push_back(
+                    { *assetId, pathFromUtf8(statement.columnText(13)) });
             }
         }
         return photos;

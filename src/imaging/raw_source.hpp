@@ -12,6 +12,7 @@ namespace darkroom::imaging {
     enum class RawDemosaic { Ahd, ModifiedAhd, Dcb, DcbEnhanced };
     enum class RawSourceRequest { Identify, Embedded, Thumbnail, Native };
     inline constexpr std::uint64_t maxRawFileBytes = 128 * 1024 * 1024;
+    inline constexpr std::uint64_t maxRawThumbnailFileBytes = 16 * 1024 * 1024;
 
     struct EmbeddedRawPreview final {
         unsigned width;

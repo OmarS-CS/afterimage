@@ -270,6 +270,7 @@ if(DARKROOM_BUILD_DESKTOP)
         src/frontend/photo_edit.cpp
         src/frontend/photo_histogram_view.cpp
         src/frontend/photo_preview.cpp
+        src/frontend/thumbnail_cache.cpp
         src/frontend/thumbnail_delegate.cpp
     )
     target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets

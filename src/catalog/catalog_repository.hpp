@@ -17,10 +17,15 @@ namespace darkroom {
         AssetId assetId;
     };
 
+    struct CatalogAssetPath final {
+        AssetId id;
+        std::filesystem::path path;
+    };
+
     struct CatalogPhotoSummary final {
         Photo photo;
         std::optional<Asset> primaryAsset;
-        std::vector<std::filesystem::path> companionPaths;
+        std::vector<CatalogAssetPath> companions;
     };
 
     struct CatalogPhotoFilter final {

@@ -115,3 +115,15 @@ The December 2, 2026 validation started from commit `b1f5a88`. The builds used t
 On Ubuntu, the system colord service resolved the active output and reported no assigned profile. A private D-Bus service exercised a default profile with an apostrophe in its filename. An isolated Xvfb session verified profile discovery through the X11 root atom and precedence for the named XRandR output. The optional X11 adapters were built for that check with a separate SDK. The automated monitor switch used simulated destinations. Physical multi-monitor movement and association changes were outside this test run.
 
 The Windows x64, Windows x86, and Ubuntu x64 Release ZIPs each passed packaging checks, contained the LittleCMS MIT notice, and launched offscreen after extraction using their own Qt and LibRaw libraries.
+
+## Persistent Library thumbnail cache validation
+
+The December 2, 2026 validation started from commit `d62e3ff`. The offscreen lifecycle checks source-byte, asset, source-mode, version, and size keys, exact pinned-sRGB PNG bytes, disk reuse by a recreated cache, and separate catalog namespaces. It tests corrupt and missing entries, oversized dimensions, invalid metadata, skipped concurrent publication, orphaned staging cleanup, shared-budget LRU, and regeneration after cache deletion. The grid exercises source replacement, companion and embedded JPEG selection, and a simulated monitor change. It also verifies that a Library thumbnail leaves a failed RAW export ineligible and that recipe edits and virtual copies preserve the source-thumbnail key.
+
+The performance fixture generates a 128 × 64 thumbnail from a synthetic 2048 × 1024 JPEG. Windows x64 Release measured 37.5 ms for generation and publication and 2.1 ms for a reopened disk hit. GCC x64 Release measured 4.6 ms and 0.4 ms respectively. Both paths include a source-byte SHA-256 read. The disk hit skips JPEG decode. These measurements characterize the fixture and its build environments. [Cache behavior](library-thumbnail-cache.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 173 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 174 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 171 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

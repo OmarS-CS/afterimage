@@ -25,7 +25,6 @@ namespace darkroom::imaging {
             "Requalify RAW-native-v1 before changing LibRaw versions");
         constexpr std::uint64_t mib = 1024 * 1024;
         constexpr std::uint64_t maxEmbedded = 32 * mib;
-        constexpr std::uint64_t maxThumbnailSource = 16 * mib;
         constexpr unsigned maxEdge = 16'384;
         constexpr std::uint64_t maxPixels = 48'000'000;
         constexpr double largestDemosaicCode = 65535;
@@ -411,8 +410,8 @@ namespace darkroom::imaging {
             }
             std::ifstream input { path, std::ios::binary | std::ios::ate };
             const auto size = static_cast<std::streamoff>(input.tellg());
-            const auto byteLimit = request == RawSourceRequest::Thumbnail
-                ? maxThumbnailSource : maxRawFileBytes;
+            const auto byteLimit = request == RawSourceRequest::Thumbnail ? maxRawThumbnailFileBytes
+                                                                          : maxRawFileBytes;
             if (size <= 0 || static_cast<std::uint64_t>(size) > byteLimit) {
                 result.status = size < 0 ? RawStatus::Unavailable
                     : size == 0 ? RawStatus::Unsupported : RawStatus::TooLarge;
@@ -457,7 +456,8 @@ namespace darkroom::imaging {
                 result.embeddedJpeg.clear();
             }
             if (result.status == RawStatus::Ready
-                && (request == RawSourceRequest::Embedded || request == RawSourceRequest::Native)) {
+                && (request == RawSourceRequest::Embedded || request == RawSourceRequest::Native
+                    || request == RawSourceRequest::Thumbnail)) {
                 result.contentHash = hashBytes(encoded.data(), encoded.size());
             }
         }

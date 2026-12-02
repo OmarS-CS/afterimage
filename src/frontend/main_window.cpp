@@ -452,6 +452,7 @@ namespace darkroom::frontend {
             return;
         }
         library_.reset();
+        thumbnailDelegate_->setCatalog({ });
         pendingImport_.reset();
         photoFilter_ = { };
         syncPhotoFilters();
@@ -510,6 +511,7 @@ namespace darkroom::frontend {
         }
 
         library_ = std::move(replacement);
+        thumbnailDelegate_->setCatalog(catalogPath());
         pendingImport_.reset();
         photoFilter_ = { };
         syncPhotoFilters();

@@ -10,6 +10,8 @@ class QListView;
 namespace darkroom::frontend {
 
     class CatalogPhotoModel;
+    class MonitorProfileProvider;
+    class ThumbnailCache;
 
     class ThumbnailDelegate final : public QStyledItemDelegate {
     public:
@@ -17,6 +19,10 @@ namespace darkroom::frontend {
         ~ThumbnailDelegate() override;
 
         void setGridEnabled(bool enabled);
+        void setCatalog(const QString& path);
+        void setPersistentCache(ThumbnailCache cache);
+        void setMonitorProfileProvider(std::unique_ptr<MonitorProfileProvider> provider);
+        void refreshDisplayProfile();
         [[nodiscard]] QIcon cachedThumbnail(int row) const;
 
         void paint(QPainter* painter, const QStyleOptionViewItem& option,

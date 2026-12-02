@@ -54,7 +54,6 @@ namespace darkroom::frontend {
             result.histogram = result.image.isNull() ? imaging::RgbHistogram {} : histogram;
         }
 
-        constexpr qint64 maxEncodedBytes = 32 * 1024 * 1024;
         constexpr int maxSourceEdge = 16'384;
         constexpr qint64 maxSourcePixels = 32'000'000;
 
@@ -87,7 +86,7 @@ namespace darkroom::frontend {
             imaging::ProfileInput* profile = nullptr)
         {
             status = PreviewStatus::Unreadable;
-            if (encoded.size() > maxEncodedBytes) {
+            if (encoded.size() > maxEncodedJpegBytes) {
                 status = PreviewStatus::TooLarge;
                 return {};
             }
@@ -153,11 +152,11 @@ namespace darkroom::frontend {
             if (!file.open(QIODevice::ReadOnly)) {
                 return {};
             }
-            if (file.size() > maxEncodedBytes) {
+            if (file.size() > maxEncodedJpegBytes) {
                 status = PreviewStatus::TooLarge;
                 return {};
             }
-            const auto encoded = file.read(maxEncodedBytes + 1);
+            const auto encoded = file.read(maxEncodedJpegBytes + 1);
             if (file.error() != QFileDevice::NoError || interrupted()) {
                 return {};
             }
@@ -295,12 +294,14 @@ namespace darkroom::frontend {
         }
     } // namespace
 
-    QImage readBoundedJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status)
+    QImage readBoundedJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status,
+        std::optional<FileHash>* hash, imaging::ProfileInput* profile)
     {
-        return decodeJpeg(path, maxEdge, status, nullptr);
+        return decodeJpeg(path, maxEdge, status, hash, profile);
     }
 
-    QImage readEmbeddedRawThumbnail(const std::filesystem::path& path, int maxEdge)
+    QImage readEmbeddedRawThumbnail(const std::filesystem::path& path, int maxEdge,
+        std::optional<FileHash>* hash, imaging::ProfileInput* profile)
     {
         const auto result = imaging::processRawSource(path, imaging::RawSourceRequest::Thumbnail,
             interrupted);
@@ -308,9 +309,13 @@ namespace darkroom::frontend {
             return {};
         }
         PreviewStatus status {};
-        return decodeJpegBytes(QByteArray::fromRawData(
-            reinterpret_cast<const char*>(result.embeddedJpeg.data()),
-            static_cast<int>(result.embeddedJpeg.size())), maxEdge, status);
+        if (hash) {
+            *hash = result.contentHash;
+        }
+        return decodeJpegBytes(
+            QByteArray::fromRawData(reinterpret_cast<const char*>(result.embeddedJpeg.data()),
+                static_cast<int>(result.embeddedJpeg.size())),
+            maxEdge, status, profile);
     }
 
     namespace {
