@@ -146,6 +146,39 @@ add_library(darkroom-render STATIC
 )
 target_include_directories(darkroom-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
+# LittleCMS core only. Static linking makes the qualified CMM part of the executable.
+set(LCMS2_BUILD_SHARED OFF)
+set(LCMS2_BUILD_STATIC ON)
+set(LCMS2_BUILD_TOOLS OFF)
+set(LCMS2_BUILD_TESTS OFF)
+set(LCMS2_WITH_THREADS ON)
+set(LCMS2_WITH_FASTFLOAT OFF)
+set(LCMS2_WITH_THREADED_PLUGIN OFF)
+FetchContent_Declare(lcms
+    URL https://github.com/mm2/Little-CMS/releases/download/lcms2.19/lcms2-2.19.tar.gz
+    URL_HASH SHA256=49e7e134e4299733dd0eda434fa468997a28ab3d33fa397c642b03644f552216)
+FetchContent_MakeAvailable(lcms)
+target_include_directories(lcms2 SYSTEM INTERFACE "$<BUILD_INTERFACE:${lcms_SOURCE_DIR}/include>")
+if(WIN32)
+    target_compile_definitions(lcms2 PRIVATE WINVER=0x0601 _WIN32_WINNT=0x0601)
+endif()
+
+set(darkroom_srgb_profile "${CMAKE_CURRENT_SOURCE_DIR}/src/imaging/profiles/sRGB2014.icc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${darkroom_srgb_profile}")
+file(SHA256 "${darkroom_srgb_profile}" darkroom_srgb_sha256)
+if(NOT darkroom_srgb_sha256 STREQUAL "384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a")
+    message(FATAL_ERROR "The pinned sRGB output profile has changed")
+endif()
+file(READ "${darkroom_srgb_profile}" darkroom_srgb_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," darkroom_srgb_array "${darkroom_srgb_hex}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/embedded_srgb.inc" CONTENT "${darkroom_srgb_array}\n")
+configure_file("${lcms_SOURCE_DIR}/LICENSE" "lcms-notices/LICENSE" COPYONLY)
+
+add_library(darkroom-color STATIC src/imaging/color_management.cpp src/imaging/jpeg_icc.cpp)
+target_include_directories(darkroom-color PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(darkroom-color PRIVATE darkroom-core lcms2)
+
 if(DARKROOM_BUILD_DESKTOP)
     find_package(Qt5 5.15.19 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 
@@ -232,13 +265,28 @@ if(DARKROOM_BUILD_DESKTOP)
         src/frontend/import_recovery_dialog.cpp
         src/frontend/import_worker.cpp
         src/frontend/main_window.cpp
+        src/frontend/managed_render.cpp
+        src/frontend/monitor_profile_provider.cpp
         src/frontend/photo_edit.cpp
         src/frontend/photo_histogram_view.cpp
         src/frontend/photo_preview.cpp
         src/frontend/thumbnail_delegate.cpp
     )
     target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets
-        PRIVATE darkroom-imaging darkroom-render)
+        PRIVATE darkroom-imaging darkroom-render darkroom-color)
+    if(WIN32)
+        target_link_libraries(darkroom-qt-shell PRIVATE mscms gdi32)
+    elseif(UNIX)
+        find_package(X11 QUIET)
+        if(TARGET X11::X11)
+            target_compile_definitions(darkroom-qt-shell PRIVATE DARKROOM_X11_PROFILE)
+            target_link_libraries(darkroom-qt-shell PRIVATE X11::X11)
+            if(TARGET X11::Xrandr)
+                target_compile_definitions(darkroom-qt-shell PRIVATE DARKROOM_XRANDR_PROFILE)
+                target_link_libraries(darkroom-qt-shell PRIVATE X11::Xrandr)
+            endif()
+        endif()
+    endif()
 
     add_executable(darkroom WIN32 src/frontend/main.cpp)
     target_link_libraries(darkroom PRIVATE darkroom-qt-shell)
@@ -272,6 +320,7 @@ if(DARKROOM_BUILD_TESTS)
         tests/core/photo_tests.cpp
         tests/core/photo_file_type_tests.cpp
         tests/imaging/linear_rgb_tests.cpp
+        tests/imaging/color_management_tests.cpp
         tests/imaging/master_tone_curve_tests.cpp
         tests/imaging/rgb_histogram_tests.cpp
 
@@ -298,6 +347,8 @@ if(DARKROOM_BUILD_TESTS)
         PRIVATE
             darkroom-core
             darkroom-render
+            darkroom-color
+            lcms2
             GTest::gtest_main
     )
 
@@ -320,10 +371,10 @@ if(DARKROOM_BUILD_TESTS)
         add_test(NAME DarkroomQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
             "-Dtest_executable=$<TARGET_FILE:darkroom-qt-shell-test>"
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
-            -Dtest_timeout=90
+            -Dtest_timeout=150
             -P "${qt_test_runner}")
         # Let the runner stop its child and report the error before CTest stops the runner.
         set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
-        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 105)
+        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 165)
     endif()
 endif()

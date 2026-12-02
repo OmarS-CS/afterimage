@@ -1,0 +1,281 @@
+#include "managed_render.hpp"
+#include "imaging/romm_rgb.hpp"
+#include "imaging/scanline_edits.hpp"
+
+#include <QColorSpace>
+#include <QThread>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+
+namespace darkroom::frontend {
+    namespace {
+        using imaging::LinearRgb;
+        using Row = std::vector<LinearRgb>;
+        using Sum = std::array<double, 3>;
+
+        // Separable area averaging of edited linear pixels. Only a destination
+        // scanline and its accumulation are needed for resized exports.
+        class WorkingDownsampler final {
+        public:
+            WorkingDownsampler(QSize source, QSize target)
+                : source_ { source }, target_ { target }, horizontal_(target.width()),
+                  vertical_(target.width()), row_(target.width())
+            {
+            }
+
+            template <typename Sink> void add(int y, const Row& input, Sink&& sink)
+            {
+                if (source_ == target_) {
+                    sink(y, input);
+                    return;
+                }
+                const int sw = source_.width();
+                const int tw = target_.width();
+                for (int x = 0; x < tw; ++x) {
+                    int pos = x * sw;
+                    const int end = pos + sw;
+                    Sum pixel { };
+                    while (pos < end) {
+                        const int sx = pos / tw;
+                        const int boundary = std::min(end, (sx + 1) * tw);
+                        addWeighted(pixel, input[sx], static_cast<double>(boundary - pos) / sw);
+                        pos = boundary;
+                    }
+                    horizontal_[x] = asFloat(pixel);
+                }
+
+                const int sh = source_.height();
+                const int th = target_.height();
+                int pos = y * th;
+                const int end = pos + th;
+                while (pos < end) {
+                    const int ty = pos / sh;
+                    const int rowEnd = (ty + 1) * sh;
+                    const int boundary = std::min(end, rowEnd);
+                    const auto fraction = static_cast<double>(boundary - pos) / sh;
+                    for (int x = 0; x < tw; ++x) {
+                        addWeighted(vertical_[x], horizontal_[x], fraction);
+                    }
+                    if (boundary == rowEnd) {
+                        for (int x = 0; x < tw; ++x) {
+                            row_[x] = asFloat(vertical_[x]);
+                            vertical_[x] = { };
+                        }
+                        sink(ty, row_);
+                    }
+                    pos = boundary;
+                }
+            }
+
+        private:
+            static void addWeighted(Sum& dest, LinearRgb input, double weight)
+            {
+                dest[0] += input.red * weight;
+                dest[1] += input.green * weight;
+                dest[2] += input.blue * weight;
+            }
+
+            static LinearRgb asFloat(const Sum& v)
+            {
+                return { static_cast<float>(v[0]), static_cast<float>(v[1]),
+                    static_cast<float>(v[2]) };
+            }
+
+            QSize source_;
+            QSize target_;
+            Row horizontal_;
+            std::vector<Sum> vertical_;
+            Row row_;
+        };
+
+        void readEncoded(const unsigned char* source, Row& row)
+        {
+            for (auto& pixel : row) {
+                pixel = { source[0] / 255.0f, source[1] / 255.0f, source[2] / 255.0f };
+                source += 3;
+            }
+        }
+
+        std::uint8_t quantize(float encoded)
+        {
+            return static_cast<std::uint8_t>(std::lround(std::clamp(encoded, 0.0f, 1.0f) * 255.0f));
+        }
+
+        void writeEncoded(unsigned char* dest, const Row& row)
+        {
+            for (const auto& pixel : row) {
+                *dest++ = quantize(pixel.red);
+                *dest++ = quantize(pixel.green);
+                *dest++ = quantize(pixel.blue);
+            }
+        }
+
+        void writeCompatibilitySrgb(unsigned char* dest, const Row& row)
+        {
+            for (auto pixel : row) {
+                pixel = imaging::linearRommToSrgb(pixel);
+                *dest++ = imaging::encodeSrgb8(pixel.red);
+                *dest++ = imaging::encodeSrgb8(pixel.green);
+                *dest++ = imaging::encodeSrgb8(pixel.blue);
+            }
+        }
+
+        bool interrupted() { return QThread::currentThread()->isInterruptionRequested(); }
+    }
+
+    ManagedRenderResult renderManagedPhoto(const QImage& encoded,
+        const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
+        const EditRecipe& recipe, int maxEdge, bool retainPreview,
+        imaging::OutputTransformVersion outputVersion)
+    {
+        const auto rgb = raw ? QImage { } : encoded.convertToFormat(QImage::Format_RGB888);
+        const auto size = raw ? QSize { raw->width, raw->height } : rgb.size();
+        if (!size.isValid() || size.isEmpty() || size.width() > 16384 || size.height() > 16384
+            || (raw
+                && static_cast<std::uint64_t>(size.width()) * size.height()
+                    != raw->pixels.size())) {
+            return { };
+        }
+        auto target = size;
+        if (maxEdge > 0 && std::max(size.width(), size.height()) > maxEdge) {
+            target.scale(maxEdge, maxEdge, Qt::KeepAspectRatio);
+            target = target.expandedTo({ 1, 1 });
+        }
+
+        std::optional<imaging::IccTransform> destination;
+        if (outputVersion == imaging::OutputTransformVersion::IccV1) {
+            const auto config = imaging::jpegOutputColor(outputVersion);
+            destination = imaging::IccTransform::create(imaging::workingRommProfile(),
+                imaging::canonicalSrgbProfile(), config.blackPointCompensation);
+            if (!destination) {
+                throw std::runtime_error("Could not create the pinned output color transform.");
+            }
+        }
+        std::optional<imaging::SourceColorConversion> source;
+        if (!raw) {
+            source.emplace(imaging::sourceColorConversion(profile));
+        }
+
+        const imaging::ScanlineEdits edits { recipe };
+        Row row(size.width());
+        Row outputRow(target.width());
+        for (;;) {
+            ManagedRenderResult rendered;
+            rendered.image = QImage { target, QImage::Format_RGB888 };
+            if (rendered.image.isNull()) {
+                return { };
+            }
+            std::shared_ptr<WorkingPreview> canonical;
+            QImage compatibilityFullSize;
+            if (retainPreview && !destination && size != target) {
+                compatibilityFullSize = QImage { size, QImage::Format_RGB888 };
+                if (compatibilityFullSize.isNull()) {
+                    return { };
+                }
+            }
+            if (retainPreview) {
+                canonical = std::make_shared<WorkingPreview>();
+                canonical->size = target;
+                canonical->pixels.resize(
+                    static_cast<std::size_t>(target.width()) * target.height());
+            }
+            WorkingDownsampler sampler { size, target };
+            bool badSource = false;
+            for (int y = 0; y < size.height(); ++y) {
+                if (interrupted()) {
+                    return { };
+                }
+                if (raw) {
+                    std::copy_n(raw->pixels.data() + static_cast<std::size_t>(y) * row.size(),
+                        row.size(), row.data());
+                }
+                else {
+                    readEncoded(rgb.constScanLine(y), row);
+                    if (!source->transform.apply(row.data(), row.size())) {
+                        badSource = true;
+                        break;
+                    }
+                }
+                edits.apply(row.data(), row.size(), retainPreview ? &rendered.histogram : nullptr);
+                if (!compatibilityFullSize.isNull()) {
+                    writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), row);
+                }
+                sampler.add(y, row, [&](int outputY, const Row& pixels) {
+                    if (canonical) {
+                        std::copy(pixels.begin(), pixels.end(),
+                            canonical->pixels.data()
+                                + static_cast<std::size_t>(outputY) * pixels.size());
+                    }
+                    auto* dest = rendered.image.scanLine(outputY);
+                    if (destination) {
+                        std::copy(pixels.begin(), pixels.end(), outputRow.begin());
+                        if (!destination->apply(outputRow.data(), outputRow.size())) {
+                            throw std::runtime_error(
+                                "The export or display transform produced a non-finite pixel.");
+                        }
+                        writeEncoded(dest, outputRow);
+                    }
+                    else if (compatibilityFullSize.isNull()) {
+                        writeCompatibilitySrgb(dest, pixels);
+                    }
+                });
+            }
+            if (!badSource) {
+                if (!compatibilityFullSize.isNull()) {
+                    rendered.image = compatibilityFullSize.scaled(
+                        target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                }
+                if (source) {
+                    rendered.input = source->identity;
+                }
+                rendered.canonical = std::move(canonical);
+                rendered.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
+                return rendered;
+            }
+            if (source->identity.status != imaging::InputProfileStatus::EmbeddedProfile) {
+                throw std::runtime_error("The sRGB source transform produced a non-finite pixel.");
+            }
+            // Discard the partial image and histogram before replaying with the fallback.
+            source.emplace(imaging::sourceColorConversion({ true, { } }));
+        }
+    }
+
+    QImage transformDisplay(const WorkingPreview& preview, const imaging::IccTransform& transform)
+    {
+        QImage image { preview.size, QImage::Format_RGB888 };
+        if (image.isNull()) {
+            return { };
+        }
+        Row row(preview.size.width());
+        for (int y = 0; y < image.height(); ++y) {
+            std::copy_n(preview.pixels.data() + static_cast<std::size_t>(y) * row.size(),
+                row.size(), row.begin());
+            if (!transform.apply(row.data(), row.size())) {
+                return { };
+            }
+            writeEncoded(image.scanLine(y), row);
+        }
+        return image;
+    }
+
+    QImage transformDisplay(QImage encoded, const imaging::IccTransform& transform)
+    {
+        const auto rgb = encoded.convertToFormat(QImage::Format_RGB888);
+        QImage image { rgb.size(), QImage::Format_RGB888 };
+        if (image.isNull()) {
+            return { };
+        }
+        Row row(rgb.width());
+        for (int y = 0; y < rgb.height(); ++y) {
+            readEncoded(rgb.constScanLine(y), row);
+            if (!transform.apply(row.data(), row.size())) {
+                return { };
+            }
+            writeEncoded(image.scanLine(y), row);
+        }
+        return image;
+    }
+}

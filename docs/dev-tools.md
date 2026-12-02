@@ -52,3 +52,5 @@ For automation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File too
 DevTools configurations build and test the desktop. For a backend-only build, use a separate CMake build directory with `-DDARKROOM_BUILD_DESKTOP=OFF`. See [testing](testing.md).
 
 The desktop lifecycle suite includes generated RAW fixtures. For camera qualification, run the tested `darkroom-qt-shell-test` with the configured Qt runtime and the corpus arguments described in [RAW support](raw-support.md). Keep the sample inputs and comparison output in an ignored or external directory.
+
+Desktop and backend tests include LittleCMS reference patches and profile validation. Windows and Linux packages ship the MIT notice in `lcms-notices/LICENSE`, while the executable embeds the pinned sRGB destination profile. See [color management](color-management.md) for the optional Linux monitor providers and the profile fingerprints.

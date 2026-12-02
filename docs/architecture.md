@@ -18,6 +18,8 @@ A successful edit preview carries the `PhotoId`, `VariantId`, full `EditRecipe` 
 
 The preview worker accumulates a histogram from every rendered linear RGB pixel before conversion to display bytes. Image and histogram travel in the same result and share the same cancellation and selection checks. The Qt widget draws the counts it receives. The analysis uses read-only inputs and is independent of edit operations and catalog persistence.
 
+The Qt-free color adapter owns the pinned LittleCMS transforms. New encoded RGB source interpretation converts decoded pixels into linear ROMM RGB. Native RAW enters in the same working space. The worker retains the edited float preview for destination conversion and measures the authoritative histogram before the preview downscale. Monitor association and cached ICC transforms live in the view. Export uses its own output configuration and reads the same edit semantics in float scanlines. [Color management](color-management.md)
+
 The recipe 4 curve evaluator computes its segment tangents once per render and evaluates the same scalar function independently on the three linear channels. Both preview and export call the canonical evaluator. Image quality and numerical correctness set the default. Any later interactive approximation needs an explicit preview mode, and optimization must preserve canonical output semantics.
 
 A filesystem publication and a SQLite commit are separate operations. Managed import verifies and publishes files before committing the catalog, then disarms its destination rollback guard. Export publishes a completed staging file without replacing an occupied destination. See the [ingestion](ingestion.md) and [catalog](catalog-and-persistence.md) guides for failure boundaries.

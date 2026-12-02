@@ -272,11 +272,12 @@ package_app() {
     run_tests
     local bundle="$temporary/app"
     mkdir -p -- "$bundle/bin" "$bundle/lib" "$bundle/plugins/platforms" \
-        "$bundle/plugins/imageformats" "$bundle/libraw-notices" "$bundle/sources"
+        "$bundle/plugins/imageformats" "$bundle/libraw-notices" "$bundle/lcms-notices" "$bundle/sources"
     cp -p -- "$build/darkroom" "$bundle/bin/"
     cp -p -- "$build/libdarkroom-libraw.so" "$bundle/lib/"
     cp -- "$attachment" "$bundle/sources/Corresponding-source.zip"
     for file in COPYRIGHT LICENSE.CDDL; do cp -- "$build/libraw-notices/$file" "$bundle/libraw-notices/"; done
+    cp -- "$build/lcms-notices/LICENSE" "$bundle/lcms-notices/"
     cp -R -- "$build/libraw-compat" "$bundle/sources/modified-libraw-files"
     cp -L -- "$qt/plugins/platforms/libqxcb.so" "$bundle/plugins/platforms/"
     cp -L -- "$qt/plugins/platforms/libqoffscreen.so" "$bundle/plugins/platforms/"

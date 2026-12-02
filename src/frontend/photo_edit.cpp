@@ -1,7 +1,9 @@
 #include "photo_edit.hpp"
 #include "export_file.hpp"
+#include "managed_render.hpp"
+#include "imaging/jpeg_icc.hpp"
 #include "imaging/linear_rgb.hpp"
-#include "imaging/master_tone_curve_evaluator.hpp"
+#include "imaging/scanline_edits.hpp"
 #include "imaging/romm_rgb.hpp"
 #include "core/file_hasher.hpp"
 
@@ -58,31 +60,6 @@ namespace darkroom::frontend {
             return preserveOriginal ? image : rgb;
         }
 
-        class ScanlineEdits final {
-        public:
-            explicit ScanlineEdits(EditRecipe recipe) : recipe_ { std::move(recipe) }
-            {
-                if (recipe_.version == RecipeVersion::MasterPointCurve) {
-                    curve_.emplace(recipe_.masterCurve);
-                }
-            }
-
-            void apply(std::vector<imaging::LinearRgb>& row, imaging::RgbHistogram* histogram) const
-            {
-                if (recipe_.version == RecipeVersion::RenderedRgbWhiteBalance
-                    || recipe_.version == RecipeVersion::MasterPointCurve) {
-                    imaging::applyRenderedRgbWhiteBalance(row.data(), row.size(), recipe_.whiteBalance);
-                }
-                imaging::applyLinearExposure(row.data(), row.size(), recipe_.exposure);
-                if (curve_) curve_->apply(row.data(), row.size());
-                if (histogram) histogram->add(row.data(), row.size());
-            }
-
-        private:
-            EditRecipe recipe_;
-            std::optional<imaging::MasterToneCurveEvaluator> curve_;
-        };
-
         QImage linearRender(QImage image, bool linearInput, EditRecipe recipe,
             imaging::RgbHistogram* histogram)
         {
@@ -102,7 +79,7 @@ namespace darkroom::frontend {
             }();
             // One scanline bounds the floating-point storage for full-size x86 exports.
             std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width()));
-            const ScanlineEdits edits { std::move(recipe) };
+            const imaging::ScanlineEdits edits { recipe };
             for (int y = 0; y < image.height(); ++y) {
                 if (QThread::currentThread()->isInterruptionRequested()) {
                     return {};
@@ -122,7 +99,7 @@ namespace darkroom::frontend {
                             = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
                     }
                 }
-                edits.apply(row, histogram);
+                edits.apply(row.data(), row.size(), histogram);
                 auto* bytes = output.scanLine(y);
                 for (const auto& pixel : row) {
                     *bytes++ = imaging::encodeSrgb8(pixel.red);
@@ -134,13 +111,62 @@ namespace darkroom::frontend {
             return output;
         }
 
+        class JpegProfileWriter final : public QIODevice {
+        public:
+            explicit JpegProfileWriter(QFile& file) : file_ { file } { open(WriteOnly); }
+            bool isSequential() const override { return true; }
+
+        protected:
+            qint64 readData(char*, qint64) override { return -1; }
+
+            qint64 writeData(const char* data, qint64 size) override
+            {
+                qint64 consumed = 0;
+                if (start_.size() < 2) {
+                    consumed = std::min<qint64>(size, 2 - start_.size());
+                    start_.append(data, static_cast<int>(consumed));
+                    if (start_.size() < 2) {
+                        return size;
+                    }
+                    if (start_ != QByteArray("\xff\xd8", 2) || file_.write(start_) != 2
+                        || !writeProfile()) {
+                        return -1;
+                    }
+                }
+                const auto remaining = size - consumed;
+                return !remaining || file_.write(data + consumed, remaining) == remaining ? size
+                                                                                          : -1;
+            }
+
+        private:
+            bool writeProfile()
+            {
+                const auto& profile = imaging::canonicalSrgbProfile();
+                constexpr std::size_t header = 14;
+                if (profile.size() > 65535 - header - 2) {
+                    return false;
+                }
+                const auto length = profile.size() + header + 2;
+                QByteArray bytes("\xff\xe2", 2);
+                bytes.append(static_cast<char>(length >> 8));
+                bytes.append(static_cast<char>(length & 255));
+                bytes.append("ICC_PROFILE\0\x01\x01", static_cast<int>(header));
+                return file_.write(bytes) == bytes.size()
+                    && file_.write(reinterpret_cast<const char*>(profile.data()), profile.size())
+                    == static_cast<qint64>(profile.size());
+            }
+
+            QFile& file_;
+            QByteArray start_;
+        };
+
         void encodeJpeg(QFile& file, const QImage& image, int quality)
         {
             // Wrap only the pixels, dropping source text and other image attributes.
             QImage output { image.constBits(), image.width(), image.height(), image.bytesPerLine(),
                 image.format() };
-            output.setColorSpace(srgb);
-            QImageWriter writer { &file, "jpeg" };
+            JpegProfileWriter withIcc { file };
+            QImageWriter writer { &withIcc, "jpeg" };
             writer.setQuality(quality);
             if (!writer.write(output)) {
                 throw std::runtime_error(writer.errorString().toUtf8().constData());
@@ -152,6 +178,12 @@ namespace darkroom::frontend {
             QFile staged { path };
             if (!staged.open(QIODevice::ReadOnly)) {
                 throw std::runtime_error(staged.errorString().toUtf8().constData());
+            }
+            const auto head
+                = staged.peek(static_cast<qint64>(imaging::canonicalSrgbProfile().size()) + 20);
+            const auto profile = imaging::jpegIccProfile(head.constData(), head.size());
+            if (!profile.present || profile.bytes != imaging::canonicalSrgbProfile()) {
+                throw std::runtime_error("The staged JPEG has an unexpected sRGB profile.");
             }
             QImageReader reader { &staged, "jpeg" };
             if (reader.size() != dimensions || staged.size() < 2 || !staged.seek(staged.size() - 2)
@@ -186,12 +218,12 @@ namespace darkroom::frontend {
         QImage output { image.width, image.height, QImage::Format_RGB888 };
         if (output.isNull()) return {};
         std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width));
-        const ScanlineEdits edits { std::move(recipe) };
+        const imaging::ScanlineEdits edits { recipe };
         for (int y = 0; y < image.height; ++y) {
             if (QThread::currentThread()->isInterruptionRequested()) return {};
             std::copy_n(image.pixels.data() + static_cast<std::size_t>(y) * row.size(),
                 row.size(), row.data());
-            edits.apply(row, histogram);
+            edits.apply(row.data(), row.size(), histogram);
             auto* bytes = output.scanLine(y);
             for (auto pixel : row) {
                 pixel = imaging::linearRommToSrgb(pixel);
@@ -228,8 +260,12 @@ namespace darkroom::frontend {
                 std::make_error_code(std::errc::file_exists));
         }
         QImage image;
+        const auto version = outputVersion(previewSource.interpretation);
+        const bool managed = version == imaging::OutputTransformVersion::IccV1;
+        static const imaging::ProfileInput noProfile;
         if (approvedRaw && previewSource.decoder == PhotoFileType::Raw
-            && previewSource.interpretation == SourceInterpretation {}) {
+            && previewSource.interpretation.version == SourceInterpretationVersion::RawNativeV1
+            && previewSource.interpretation.mode == RawSourceMode::Canonical) {
             const auto primary = std::find_if(assets.begin(), assets.end(),
                 [](const Asset& asset) { return asset.role() == AssetRole::Primary; });
             if (primary == assets.end()) return JpegExportResult::SourceUnavailable;
@@ -243,17 +279,33 @@ namespace darkroom::frontend {
             catch (const std::exception&) {
                 return JpegExportResult::SourceUnavailable;
             }
-            image = renderRawPhoto(*approvedRaw, recipe);
+            image = managed ? renderManagedPhoto({ }, noProfile, approvedRaw.get(), recipe,
+                                  options.resizeEdge, false, version)
+                                  .image
+                            : renderRawPhoto(*approvedRaw, recipe);
         }
         else {
             auto decoded = readPhotoForExport(assets, recipe, previewSource.interpretation);
             if (!decoded.source) return JpegExportResult::SourceUnavailable;
             if (decoded.source->asset != previewSource.asset) return JpegExportResult::CompanionChanged;
+            if (!decoded.source->matchesFile(previewSource))
+                return JpegExportResult::SourceChanged;
+            if (managed && decoded.hasManagedRgb()) {
+                auto rendered = renderManagedPhoto(decoded.raster,
+                    decoded.embeddedProfile ? *decoded.embeddedProfile : noProfile,
+                    decoded.rawRaster.get(), recipe, options.resizeEdge, false, version);
+                decoded.source->inputProfile = std::move(rendered.input);
+                image = std::move(rendered.image);
+            }
+            else {
+                image = decoded.rawRaster
+                    ? renderRawPhoto(*decoded.rawRaster, recipe)
+                    : renderPhoto(std::move(decoded.raster), decoded.linearInput, recipe);
+            }
             if (*decoded.source != previewSource) return JpegExportResult::SourceChanged;
-            image = decoded.rawRaster ? renderRawPhoto(*decoded.rawRaster, recipe)
-                : renderPhoto(std::move(decoded.raster), decoded.linearInput, recipe);
         }
-        if (options.resizeEdge && std::max(image.width(), image.height()) > options.resizeEdge) {
+        if (!managed && options.resizeEdge
+            && std::max(image.width(), image.height()) > options.resizeEdge) {
             const auto size
                 = image.size().scaled(options.resizeEdge, options.resizeEdge, Qt::KeepAspectRatio);
             image = image.scaled(std::max(1, size.width()), std::max(1, size.height()),

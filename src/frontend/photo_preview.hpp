@@ -6,6 +6,7 @@
 #include "core/variant.hpp"
 #include "imaging/raw_source.hpp"
 #include "imaging/rgb_histogram.hpp"
+#include "imaging/color_management.hpp"
 
 #include <QImage>
 #include <QLabel>
@@ -18,6 +19,8 @@
 class QThread;
 
 namespace darkroom::frontend {
+    struct WorkingPreview;
+    class MonitorProfileProvider;
 
     enum class PreviewFileState { Available, Missing, Unavailable };
     enum class PreviewStatus { NoJpeg, Unavailable, TooLarge, Unreadable };
@@ -32,11 +35,17 @@ namespace darkroom::frontend {
         FileHash contentHash;
         PhotoFileType decoder;
         SourceInterpretation interpretation {};
+        std::optional<imaging::InputProfileIdentity> inputProfile;
+
+        [[nodiscard]] bool matchesFile(const SourceRevision& rhs) const noexcept
+        {
+            return asset == rhs.asset && contentHash == rhs.contentHash && decoder == rhs.decoder
+                && interpretation == rhs.interpretation;
+        }
 
         friend bool operator==(const SourceRevision& lhs, const SourceRevision& rhs) noexcept
         {
-            return lhs.asset == rhs.asset && lhs.contentHash == rhs.contentHash
-                && lhs.decoder == rhs.decoder && lhs.interpretation == rhs.interpretation;
+            return lhs.matchesFile(rhs) && lhs.inputProfile == rhs.inputProfile;
         }
 
         friend bool operator!=(const SourceRevision& lhs, const SourceRevision& rhs) noexcept
@@ -49,6 +58,8 @@ namespace darkroom::frontend {
         std::vector<PreviewFileState> files;
         QImage raster;
         std::shared_ptr<const imaging::RawLinearImage> rawRaster;
+        std::shared_ptr<const imaging::ProfileInput> embeddedProfile;
+        std::shared_ptr<const WorkingPreview> canonical;
         std::optional<SourceRevision> source;
         SourceInterpretation interpretation;
         std::optional<RawSourceMode> proxy;
@@ -65,6 +76,7 @@ namespace darkroom::frontend {
         std::optional<imaging::RawMetadata> rawMetadata;
 
         [[nodiscard]] bool hasRaster() const noexcept { return rawRaster || !raster.isNull(); }
+        [[nodiscard]] bool hasManagedRgb() const noexcept { return rawRaster || embeddedProfile; }
     };
 
     [[nodiscard]] PhotoPreviewResult readPhotoForExport(
@@ -98,13 +110,23 @@ namespace darkroom::frontend {
     class PhotoPreviewView final : public QLabel {
     public:
         explicit PhotoPreviewView(QWidget* parent);
-        void showPreview(QImage image, const QString& placeholder = { });
+        ~PhotoPreviewView() override;
+        void showPreview(QImage image, const QString& placeholder = { },
+            std::shared_ptr<const WorkingPreview> canonical = { },
+            std::optional<imaging::InputProfileIdentity> input = { });
         [[nodiscard]] const QImage& image() const noexcept;
+        [[nodiscard]] const std::shared_ptr<const WorkingPreview>& workingPreview() const noexcept;
+        [[nodiscard]] std::optional<FileHash> displayProfileFingerprint() const;
+        void setMonitorProfileProvider(std::unique_ptr<MonitorProfileProvider> provider);
+        void refreshDisplayProfile();
 
     protected:
         void paintEvent(QPaintEvent* event) override;
 
     private:
+        void updateDisplay();
+        struct DisplayState;
+        std::unique_ptr<DisplayState> display_;
         QImage image_;
     };
 

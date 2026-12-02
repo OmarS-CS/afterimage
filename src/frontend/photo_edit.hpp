@@ -15,6 +15,12 @@ namespace darkroom::frontend {
 
     enum class JpegExportResult { Published, SourceChanged, CompanionChanged, SourceUnavailable };
 
+    [[nodiscard]] inline imaging::OutputTransformVersion outputVersion(SourceInterpretation source)
+    {
+        return source.managesEncodedRgb() ? imaging::OutputTransformVersion::IccV1
+                                          : imaging::OutputTransformVersion::LegacySrgb;
+    }
+
     [[nodiscard]] QImage renderPhoto(QImage image, bool linearInput, EditRecipe recipe,
         imaging::RgbHistogram* histogram = nullptr);
     [[nodiscard]] QImage renderRawPhoto(const imaging::RawLinearImage& image, EditRecipe recipe,

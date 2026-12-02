@@ -1178,7 +1178,8 @@ namespace darkroom::frontend {
         preview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
         if (!preview_->image.isNull()) {
             if (preview_->proxy || (selectedRecipe_ && preview_->recipe == *selectedRecipe_)) {
-                photoPreview_->showPreview(preview_->image, {});
+                photoPreview_->showPreview(preview_->image, { }, preview_->canonical,
+                    preview_->source ? preview_->source->inputProfile : std::nullopt);
                 photoHistogram_->showHistogram(preview_->histogram);
             }
             else if (!previewLoader_->loading()) {

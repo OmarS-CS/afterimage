@@ -56,7 +56,7 @@ function Publish-Zip($Config, [string]$File) {
             @('darkroom','bin/darkroom','lib/libdarkroom-libraw.so','lib/libQt5Core.so.5',
                 'plugins/platforms/libqxcb.so','plugins/platforms/libqoffscreen.so','plugins/imageformats/libqjpeg.so')
         }
-        foreach ($expected in ($files + @('libraw-notices/LICENSE.CDDL','sources/Corresponding-source.zip'))) {
+        foreach ($expected in ($files + @('libraw-notices/LICENSE.CDDL','lcms-notices/LICENSE','sources/Corresponding-source.zip'))) {
             if ($entries -notcontains $expected) { throw "Package is missing $expected." }
         }
         if ($entries -match '(^|/)darkroom-(tests|qt-probe|qt-shell-test)(\.exe)?$') {
@@ -91,10 +91,10 @@ function Package-Windows($Config, [string]$Job, [string]$Sources) {
     $qt = Get-QtPrefix $Config
     $build = Get-BuildPath $Config
     $stage = Join-Path $Job 'app'
-    foreach ($folder in 'sources','libraw-notices','plugins/platforms','plugins/imageformats') {
+    foreach ($folder in 'sources','libraw-notices','lcms-notices','plugins/platforms','plugins/imageformats') {
         New-Directory (Join-Path $stage $folder)
     }
-    foreach ($file in 'darkroom.exe','darkroom-libraw.dll','libraw-notices/COPYRIGHT','libraw-notices/LICENSE.CDDL') {
+    foreach ($file in 'darkroom.exe','darkroom-libraw.dll','libraw-notices/COPYRIGHT','libraw-notices/LICENSE.CDDL','lcms-notices/LICENSE') {
         [IO.File]::Copy((Require-File (Join-Path $build $file) $file),(Join-Path $stage $file))
     }
     foreach ($dll in 'Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll') {

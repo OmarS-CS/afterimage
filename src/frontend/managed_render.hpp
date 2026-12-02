@@ -1,0 +1,31 @@
+#pragma once
+
+#include "imaging/color_management.hpp"
+#include "imaging/raw_source.hpp"
+#include "imaging/rgb_histogram.hpp"
+#include "core/edit_recipe.hpp"
+
+#include <QImage>
+
+namespace darkroom::frontend {
+    struct WorkingPreview final {
+        QSize size;
+        std::vector<imaging::LinearRgb> pixels;
+    };
+
+    struct ManagedRenderResult final {
+        QImage image;
+        std::shared_ptr<const WorkingPreview> canonical;
+        std::optional<imaging::InputProfileIdentity> input;
+        imaging::RgbHistogram histogram;
+    };
+
+    [[nodiscard]] ManagedRenderResult renderManagedPhoto(const QImage& encoded,
+        const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
+        const EditRecipe& recipe, int maxEdge, bool retainPreview,
+        imaging::OutputTransformVersion outputVersion);
+
+    [[nodiscard]] QImage transformDisplay(
+        const WorkingPreview& preview, const imaging::IccTransform& transform);
+    [[nodiscard]] QImage transformDisplay(QImage encoded, const imaging::IccTransform& transform);
+}

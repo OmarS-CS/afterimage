@@ -6,6 +6,8 @@ Darkroom's Apache 2.0 license covers the project's own source. These dependencie
 | --- | --- | --- |
 | QtBase | [5.15.19](https://download.qt.io/archive/qt/5.15/5.15.19/submodules/) | LGPL 3.0 for the shared Qt libraries in Darkroom ZIPs. QtBase includes its own third-party notices. |
 | LibRaw | [0.22.3](https://www.libraw.org/news/libraw-0-22-3-release) | CDDL 1.0 for the shared decoder in Darkroom ZIPs. See LibRaw's `COPYRIGHT` for incorporated code. |
+| LittleCMS | [2.19](https://github.com/mm2/Little-CMS/releases/tag/lcms2.19) | MIT. Darkroom links the base engine statically and includes its `LICENSE` in the package. |
+| sRGB2014.icc | [ICC RGB registry](https://registry.color.org/rgb-registry/srgbprofiles) | The ICC's general profile license permits copying, distribution, and embedding. Darkroom preserves the original profile bytes. |
 | SQLite | [3.54.1](https://www.sqlite.org/copyright.html) | Public domain |
 | Stephan Brumme's hash-library | [Pinned source](https://github.com/stbrumme/hash-library/tree/d389d18112bcf7e4786ec5e8723f3658a7f433d7) | zlib license |
 | GoogleTest | [v1.14.0](https://github.com/google/googletest/tree/v1.14.0) | BSD 3-Clause. Used for testing. |

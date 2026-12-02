@@ -277,6 +277,16 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion10To11(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                ALTER TABLE photo_variants ADD COLUMN encoded_color_version INTEGER NOT NULL DEFAULT 1
+                    CHECK(encoded_color_version IN (0, 1));
+                UPDATE photo_variants SET encoded_color_version = 0;
+                PRAGMA user_version = 11;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -307,7 +317,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 9> schemas;
+                std::array<std::vector<SchemaObject>, 10> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -326,6 +336,8 @@ namespace darkroom {
                 schemas[7] = readSchema(reference);
                 migrateVersion9To10(reference);
                 schemas[8] = readSchema(reference);
+                migrateVersion10To11(reference);
+                schemas[9] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -428,6 +440,9 @@ namespace darkroom {
             }
             if (version < 10) {
                 migrateVersion9To10(database);
+            }
+            if (version < 11) {
+                migrateVersion10To11(database);
             }
             transaction.commit();
         }

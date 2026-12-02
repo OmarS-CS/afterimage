@@ -21,6 +21,8 @@ The edit-variant tests cover exact recipe migration, rollback of a failed migrat
 
 The RAW-native tests exercise independently persisted source versions and modes, the legacy companion-first resolver and fixed legacy pixel, two Bayer arrangements, per-site black subtraction, white levels, as-shot and daylight balance, orientation, signed ROMM conversion, full-resolution histogram headroom, malformed calibration, and size budgets. The offscreen lifecycle also exercises temporary proxies, explicit companion and embedded fallback export, embedded thumbnails, repeated edit rendering, stale source rejection, native JPEG parity, and original-file preservation. The optional CC0 corpus and demosaic comparison command are documented in [RAW support](raw-support.md).
 
+The color tests exercise embedded ICC v2 and v4, sRGB, Display P3, Adobe RGB, and linear ROMM profiles, distinct missing and invalid fallbacks, malformed/truncated/oversized profile input, and JPEG APP2 reassembly. The numerical cases compare reference color patches and signed working-coordinate round trips. The lifecycle test switches simulated monitor targets and validates display colors, canonical and histogram retention, the exact destination ICC bytes in the export, and schema-10 compatibility. [Reference tolerances](color-management.md#export-and-precision)
+
 Use these configurations when validating platform-sensitive changes:
 
 | Host | Configurations |
@@ -98,3 +100,18 @@ The November 27, 2026 validation started from commit `504793a`. The desktop buil
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 168 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 165 tests passed |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 165 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Color Management v1 validation
+
+The December 2, 2026 validation started from commit `b1f5a88`. The builds used the pinned LittleCMS 2.19 base engine, with Qt 5.15.19 and LibRaw 0.22.3 for the desktop. All configurations matched the working-profile SHA-256 and the independent numerical reference tolerances. The lifecycle suite replayed migrated encoded and RAW renders, checked managed JPEG export and no-overwrite publication, and confirmed that a simulated monitor change preserves the working preview, histogram, and export authorization.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x86 and x64, Debug and Release | 173 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 174 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 171 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 171 backend cases, offscreen smoke and lifecycle, and native Qt smoke passed |
+
+On Ubuntu, the system colord service resolved the active output and reported no assigned profile. A private D-Bus service exercised a default profile with an apostrophe in its filename. An isolated Xvfb session verified profile discovery through the X11 root atom and precedence for the named XRandR output. The optional X11 adapters were built for that check with a separate SDK. The automated monitor switch used simulated destinations. Physical multi-monitor movement and association changes were outside this test run.
+
+The Windows x64, Windows x86, and Ubuntu x64 Release ZIPs each passed packaging checks, contained the LittleCMS MIT notice, and launched offscreen after extraction using their own Qt and LibRaw libraries.

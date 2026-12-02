@@ -5,6 +5,9 @@
 #include "frontend/photo_histogram_view.hpp"
 #include "frontend/thumbnail_delegate.hpp"
 #include "frontend/qt_path.hpp"
+#include "frontend/managed_render.hpp"
+#include "frontend/monitor_profile_provider.hpp"
+#include "imaging/jpeg_icc.hpp"
 #include "imaging/romm_rgb.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
 
@@ -77,6 +80,19 @@ namespace {
         return file.readAll();
     }
 
+    darkroom::imaging::ProfileInput readJpegProfile(const QString& path)
+    {
+        const auto bytes = readFixture(path);
+        return darkroom::imaging::jpegIccProfile(bytes.constData(), bytes.size());
+    }
+
+    void makeSchemaTenFixture(const QString& catalog)
+    {
+        darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
+        legacy.execute("ALTER TABLE photo_variants DROP COLUMN encoded_color_version;"
+                       "PRAGMA user_version = 10;");
+    }
+
     template <typename Ready> void waitFor(Ready ready, const char* message)
     {
         QEventLoop loop;
@@ -97,7 +113,8 @@ namespace {
     void makeSchemaNineFixture(const QString& catalog)
     {
         darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
-        legacy.execute("ALTER TABLE photo_variants DROP COLUMN raw_source_mode;"
+        legacy.execute("ALTER TABLE photo_variants DROP COLUMN encoded_color_version;"
+                       "ALTER TABLE photo_variants DROP COLUMN raw_source_mode;"
                        "ALTER TABLE photo_variants DROP COLUMN source_version;"
                        "PRAGMA user_version = 9;");
     }
@@ -1362,6 +1379,7 @@ namespace {
             check(result.imported.size() == 1, "Could not catalog the exposure fixture.");
         }
 
+        makeSchemaTenFixture(catalog);
         checkSuccess(window.openCatalog(catalog), "Opening the exposure catalog");
         auto* preview = dynamic_cast<frontend::PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
@@ -1431,7 +1449,8 @@ namespace {
         const QImage decoded { first };
         check(decoded.size() == grey.size() && std::abs(decoded.pixelColor(0, 0).red() - bright) <= 2,
             "Export did not use the saved exposure and full JPEG dimensions.");
-        check(decoded.colorSpace() == QColorSpace { QColorSpace::SRgb },
+        check(decoded.colorSpace().isValid()
+                && readJpegProfile(first).bytes == imaging::canonicalSrgbProfile(),
             "The exported JPEG did not decode with its sRGB profile.");
         check(readFixture(original) == originalBytes,
             "Successful export changed the source JPEG bytes.");
@@ -1526,6 +1545,7 @@ namespace {
             return id;
         }();
 
+        makeSchemaTenFixture(catalog);
         checkSuccess(window.openCatalog(catalog), "Opening the white-balance catalog");
         auto* preview = dynamic_cast<PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
@@ -1636,6 +1656,7 @@ namespace {
                     == renderPhoto(fixture, false, {}),
             "The default tone curve changed a pre-curve linear rendition.");
 
+        makeSchemaTenFixture(catalog);
         checkSuccess(window.openCatalog(catalog), "Opening the tone-curve catalog");
         auto* preview = dynamic_cast<PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
@@ -2221,8 +2242,8 @@ namespace {
         const QImage exported { output };
         const auto exportBytes = readFixture(output);
         check(exported.size() == QSize { 23, 37 } && exported.pixelColor(10, 4).red() > 240
-                && exported.pixelColor(10, 32).blue() > 240
-                && exported.colorSpace() == QColorSpace { QColorSpace::SRgb },
+                && exported.pixelColor(10, 32).blue() > 240 && exported.colorSpace().isValid()
+                && readJpegProfile(output).bytes == imaging::canonicalSrgbProfile(),
             "Export did not bake orientation into profiled pixels.");
         check(bytes.contains("private-source-comment")
                 && !exportBytes.contains("private-source-comment")
@@ -2247,12 +2268,104 @@ namespace {
             = LibrarySession::create(nativePath(root.filePath(QStringLiteral("maximum-size.db"))));
         const auto imported = library->importPlan(library->previewImport({ nativePath(original) }));
         const auto assets = library->assetsForPhoto(imported.imported.at(0).result.photoId);
-        const auto revision = SourceRevision {
-            assets.front().id(), assets.front().fingerprint().contentHash, PhotoFileType::Jpeg };
+        const auto revision = SourceRevision { assets.front().id(),
+            assets.front().fingerprint().contentHash, PhotoFileType::Jpeg,
+            { SourceInterpretationVersion::RawNativeV1, RawSourceMode::Canonical,
+                EncodedColorVersion::Legacy } };
         check(exportPhotoJpeg(assets, { ExposureAdjustment { 10 } }, revision, nativePath(output))
                     == JpegExportResult::Published
                 && QImageReader { output }.size() == dimensions,
             "A maximum-size JPEG did not export at its full dimensions.");
+    }
+
+    void checkColorManagement(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        using namespace darkroom::imaging;
+        class SimulatedMonitor final : public MonitorProfileProvider {
+        public:
+            ProfileInput selected;
+            ProfileInput profile(const QScreen&) const override { return selected; }
+        };
+
+        const auto catalog = root.filePath(QStringLiteral("color-managed.db"));
+        const auto original = root.filePath(QStringLiteral("linear-romm-input.jpg"));
+        const auto output = root.filePath(QStringLiteral("canonical-icc-output.jpg"));
+        QImage fixture { 1260, 620, QImage::Format_RGB888 };
+        fixture.fill(QColor { 64, 64, 64 });
+        check(fixture.save(original, "JPEG", 100), "Could not create the managed JPEG fixture.");
+        auto originalBytes = readFixture(original);
+        const auto& working = workingRommProfile();
+        const auto length = working.size() + 16;
+        QByteArray segment("\xff\xe2", 2);
+        segment.append(static_cast<char>(length >> 8));
+        segment.append(static_cast<char>(length & 255));
+        segment.append("ICC_PROFILE\0\x01\x01", 14);
+        segment.append(
+            reinterpret_cast<const char*>(working.data()), static_cast<int>(working.size()));
+        originalBytes.insert(2, segment);
+        writeFixture(original, originalBytes);
+        const auto photo = [&] {
+            const auto library = LibrarySession::create(nativePath(catalog));
+            const auto result
+                = library->importPlan(library->previewImport({ nativePath(original) }));
+            return result.imported.at(0).result.photoId;
+        }();
+
+        auto* view = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        auto* histogram = dynamic_cast<PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        check(view && exportButton && histogram,
+            "The color integration test needs the preview controls.");
+        auto monitor = std::make_unique<SimulatedMonitor>();
+        auto* simulated = monitor.get();
+        view->setMonitorProfileProvider(std::move(monitor));
+        checkSuccess(window.openCatalog(catalog), "Opening the color-managed catalog");
+        waitFor([&] { return exportButton->isEnabled(); },
+            "The ICC source did not become authoritative.");
+        const auto canonical = view->workingPreview();
+        check(canonical && canonical->size.width() == 1024 && !canonical->pixels.empty()
+                && std::abs(canonical->pixels.front().red - 64.0f / 255.0f) < .00005f
+                && histogram->histogram().totalPixels == 1260u * 620u,
+            "ICC or display scaling altered the linear source measurements.");
+        const auto fallback = view->image();
+        check(fallback.pixelColor(16, 16).red() >= 136 && fallback.pixelColor(16, 16).red() <= 138
+                && view->displayProfileFingerprint() == canonicalSrgbFingerprint()
+                && view->toolTip().contains(QStringLiteral("Embedded ICC")),
+            "The view did not use the embedded ROMM input and sRGB destination.");
+        const auto snapshot = canonical->pixels.front();
+        simulated->selected = { true, workingRommProfile() };
+        view->refreshDisplayProfile();
+        check(view->displayProfileFingerprint() == workingRommFingerprint()
+                && view->image().pixelColor(16, 16).red() == 64
+                && view->workingPreview() == canonical && exportButton->isEnabled(),
+            "A simulated monitor change reused the previous transform or invalidated the render.");
+        simulated->selected = { true, { 1, 2, 3 } };
+        view->refreshDisplayProfile();
+        check(view->displayProfileFingerprint() == canonicalSrgbFingerprint()
+                && view->image() == fallback && view->workingPreview() == canonical,
+            "An invalid monitor profile did not restore the sRGB fallback.");
+        exportWithDialog(window, output, QStringLiteral("JPEG exported"));
+        const auto exported = QImage(output);
+        check(exported.size() == fixture.size() && exported.colorSpace().isValid()
+                && std::abs(exported.pixelColor(16, 16).red() - fallback.pixelColor(16, 16).red())
+                    <= 1
+                && readJpegProfile(output).bytes == canonicalSrgbProfile(),
+            "Export did not encode and embed the canonical destination profile.");
+        check(canonical->pixels.front().red == snapshot.red && view->workingPreview() == canonical
+                && histogram->histogram().totalPixels == 1260u * 620u
+                && readFixture(original) == originalBytes,
+            "An output operation mutated the original, float preview, or histogram.");
+        window.closeCatalog();
+        makeSchemaTenFixture(catalog);
+        const auto legacy
+            = LibrarySession::open(nativePath(catalog))->variantsForPhoto(photo).front();
+        check(legacy.source.encodedColor == EncodedColorVersion::Legacy,
+            "An existing schema-10 variant was reinterpreted during migration.");
+        view->setMonitorProfileProvider(systemMonitorProfiles());
     }
 
     void checkPhotoCulling(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
@@ -2435,6 +2548,7 @@ int main(int argc, char** argv)
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);
         checkMaximumJpegExport(root);
+        checkColorManagement(window, root);
         checkPhotoCulling(window, root);
         return 0;
     }

@@ -307,10 +307,10 @@ namespace darkroom {
             return asset;
         }
 
-        constexpr std::string_view variantColumns =
-            "id, photo_id, copy_number, exposure_tenths, recipe_version, "
-            "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode";
+        constexpr std::string_view variantColumns
+            = "id, photo_id, copy_number, exposure_tenths, recipe_version, "
+              "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
+              "master_curve_points, source_version, raw_source_mode, encoded_color_version";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -327,11 +327,12 @@ namespace darkroom {
             }
             return Variant { { *photoId, *id }, statement.columnInt64(2),
                 EditRecipe { ExposureAdjustment { statement.columnInt(3) }, version,
-                    RenderedRgbGains { statement.columnInt(5), statement.columnInt(6),
-                        statement.columnInt(7) },
+                    RenderedRgbGains {
+                        statement.columnInt(5), statement.columnInt(6), statement.columnInt(7) },
                     MasterToneCurve::fromText(statement.columnText(8)) },
                 { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
-                    static_cast<RawSourceMode>(statement.columnInt(10)) } };
+                    static_cast<RawSourceMode>(statement.columnInt(10)),
+                    static_cast<EncodedColorVersion>(statement.columnInt(11)) } };
         }
     } // namespace
 
@@ -585,11 +586,12 @@ namespace darkroom {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode) SELECT source.photo_id, "
+            "master_curve_points, source_version, raw_source_mode, encoded_color_version) "
+            "SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
             "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
-            "source_version, raw_source_mode "
+            "source_version, raw_source_mode, encoded_color_version "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());

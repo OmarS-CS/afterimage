@@ -9,6 +9,7 @@
 | SQLite schema, migrations, and updates | [Catalog and persistence](catalog-and-persistence.md) |
 | File grouping, placement, and recovery | [Ingestion](ingestion.md) |
 | JPEG and RAW behavior | [Imaging](imaging.md) |
+| ICC source, display, and export transforms | [Color management](color-management.md) |
 | Qualified camera sample coverage | [RAW support](raw-support.md) |
 | Native and offscreen testing | [Testing](testing.md) |
 
