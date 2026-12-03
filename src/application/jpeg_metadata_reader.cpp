@@ -1,4 +1,5 @@
 #include "metadata_reader.hpp"
+#include "core/metadata_normalization.hpp"
 
 #include <algorithm>
 #include <array>
@@ -46,37 +47,9 @@ namespace darkroom {
             return result;
         }
 
-        bool validUtf8(Text text)
-        {
-            for (std::size_t i = 0; i < text.size();) {
-                auto first = byte(text, i++);
-                if (first < 0x80) {
-                    if (!first)
-                        return false;
-                    continue;
-                }
-                const unsigned count = first >= 0xf0 ? 3 : first >= 0xe0 ? 2 : 1;
-                if (first < 0xc2 || first > 0xf4 || count > text.size() - i)
-                    return false;
-                unsigned code = first & ((1u << (6 - count)) - 1);
-                for (unsigned j = 0; j < count; ++j) {
-                    auto next = byte(text, i++);
-                    if ((next & 0xc0) != 0x80)
-                        return false;
-                    code = (code << 6) | (next & 63);
-                }
-                if (code < (count == 1   ? 0x80u
-                            : count == 2 ? 0x800u
-                                         : 0x10000u)
-                    || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
-                    return false;
-            }
-            return true;
-        }
-
         std::string legacyIptc(Text text, bool declaredUtf8)
         {
-            if (declaredUtf8 || validUtf8(text))
+            if (declaredUtf8 || validMetadataUtf8(text))
                 return std::string(text);
             std::string result;
             for (std::size_t i = 0; i < text.size(); ++i) {
@@ -155,74 +128,6 @@ namespace darkroom {
             return std::isfinite(result) ? std::optional<double>(result) : std::nullopt;
         }
 
-        bool digits(Text t)
-        {
-            return !t.empty()
-                && std::all_of(t.begin(), t.end(), [](char c) { return c >= '0' && c <= '9'; });
-        }
-
-        bool validDate(Text text)
-        {
-            if (text.size() < 10 || text[4] != '-' || text[7] != '-' || !digits(text.substr(0, 4))
-                || !digits(text.substr(5, 2)) || !digits(text.substr(8, 2)))
-                return false;
-            const int year = *whole(text.substr(0, 4));
-            const int month = *whole(text.substr(5, 2));
-            const int day = *whole(text.substr(8, 2));
-            if (!year || month < 1 || month > 12 || day < 1)
-                return false;
-            constexpr int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-            return day <= days[month - 1]
-                + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
-        }
-
-        bool validClock(Text text)
-        {
-            return text.size() == 8 && text[2] == ':' && text[5] == ':' && digits(text.substr(0, 2))
-                && digits(text.substr(3, 2)) && digits(text.substr(6, 2))
-                && *whole(text.substr(0, 2)) < 24 && *whole(text.substr(3, 2)) < 60
-                && *whole(text.substr(6, 2)) < 60;
-        }
-
-        std::optional<std::string> zone(Text text)
-        {
-            if (text.empty() || text == "Z")
-                return std::string(text);
-            if (text.size() != 6 || (text[0] != '+' && text[0] != '-') || text[3] != ':'
-                || !digits(text.substr(1, 2)) || !digits(text.substr(4, 2)))
-                return { };
-            const int hours = *whole(text.substr(1, 2));
-            const int minutes = *whole(text.substr(4, 2));
-            if (hours > 23 || minutes > 59)
-                return { };
-            return hours || minutes ? std::string(text) : std::string("Z");
-        }
-
-        std::string capture(Text original, Text fraction, Text offset, bool& malformed)
-        {
-            if (!validDate(original)
-                || (original.size() != 10
-                    && (original.size() != 19 || original[10] != 'T'
-                        || !validClock(original.substr(11))))) {
-                malformed = true;
-                return { };
-            }
-            std::string result(original);
-            if (original.size() == 10)
-                return result;
-            if (!fraction.empty()) {
-                if (fraction.size() <= 18 && digits(fraction))
-                    result += '.' + std::string(fraction);
-                else
-                    malformed = true;
-            }
-            if (const auto normalized = zone(offset))
-                result += *normalized;
-            else
-                malformed = true;
-            return result;
-        }
-
         int precedence(Field field, Standard standard)
         {
             const bool technical = field <= Field::Flash || field >= Field::Latitude;
@@ -240,7 +145,8 @@ namespace darkroom {
             {
                 if (value.empty())
                     return;
-                if (value.size() > maxText || !validUtf8(value) || values.size() >= maxFields) {
+                if (value.size() > maxText || !validMetadataUtf8(value)
+                    || values.size() >= maxFields) {
                     malformed = true;
                     return;
                 }
@@ -381,14 +287,10 @@ namespace darkroom {
                 out.add(tag.field, Standard::Exif, tag.name, exifText(tiff, tag.ifd, tag.id));
             auto time = exifText(tiff, exif, 36867);
             if (!time.empty()) {
-                if (time.size() == 19 && time[4] == ':' && time[7] == ':' && time[10] == ' ') {
-                    time[4] = time[7] = '-';
-                    time[10] = 'T';
-                }
                 out.add(Field::Captured, Standard::Exif,
                     "DateTimeOriginal/SubSecTimeOriginal/OffsetTimeOriginal",
-                    capture(time, exifText(tiff, exif, 37521), exifText(tiff, exif, 36881),
-                        out.malformed));
+                    normalizeExifCapture(time, exifText(tiff, exif, 37521),
+                        exifText(tiff, exif, 36881), out.malformed));
             }
             constexpr Tag ratios[] = { { Field::ExposureTime, exif, 33434, "ExposureTime" },
                 { Field::Aperture, exif, 33437, "FNumber" },
@@ -555,7 +457,7 @@ namespace darkroom {
                 if (time.size() == 11)
                     offset = time.substr(6, 3) + ':' + time.substr(9, 2);
                 out.add(Field::Captured, Standard::Iptc, "2:55/2:60",
-                    capture(wall, { }, offset, out.malformed));
+                    normalizeCaptureTime(wall, { }, offset, out.malformed));
             }
             else if (!date.empty() || !time.empty()) {
                 out.malformed = true;
@@ -606,8 +508,8 @@ namespace darkroom {
                 if (fraction.empty())
                     out.malformed = true;
             }
-            out.add(
-                Field::Captured, Standard::Xmp, tag, capture(wall, fraction, rest, out.malformed));
+            out.add(Field::Captured, Standard::Xmp, tag,
+                normalizeCaptureTime(wall, fraction, rest, out.malformed));
         }
 
         std::string xmpCoordinate(Text text, bool latitude)

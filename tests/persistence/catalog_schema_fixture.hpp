@@ -4,17 +4,44 @@
 
 namespace darkroom::test {
 
-    inline void removeMetadataFilterStorage(SqliteDatabase& database)
+    inline void dropMetadataFilterObjects(SqliteDatabase& database)
     {
-        database.execute("DROP VIEW photo_metadata_v1;"
+        database.execute("DROP VIEW photo_metadata_fields_v2;"
+                         "DROP VIEW photo_metadata_sources_v2;"
+                         "DROP VIEW photo_metadata_v1;"
                          "DROP TRIGGER invalidate_metadata_on_asset_revision;"
                          "DROP TABLE asset_metadata_unavailable;"
                          "DROP INDEX asset_metadata_key_v1;");
     }
 
+    inline void removeMetadataFilterStorage(SqliteDatabase& database)
+    {
+        dropMetadataFilterObjects(database);
+        const auto schema12Definition = [&](const char* table) {
+            auto query = database.prepare("SELECT sql FROM sqlite_schema WHERE name = ?1");
+            query.bindText(1, table);
+            if (!query.step())
+                throw std::runtime_error("Missing metadata fixture table");
+            auto sql = query.columnText(0);
+            const std::string check = "standard BETWEEN 0 AND 3";
+            sql.replace(sql.find(check), check.size(), "standard BETWEEN 0 AND 2");
+            return sql;
+        };
+        const auto values = schema12Definition("asset_metadata_values");
+        const auto origins = schema12Definition("asset_metadata_origins");
+        database.execute("ALTER TABLE asset_metadata DROP COLUMN container;"
+                         "ALTER TABLE asset_metadata_origins RENAME TO fixture_origins;"
+                         "ALTER TABLE asset_metadata_values RENAME TO fixture_values;");
+        database.execute(values);
+        database.execute(origins);
+        database.execute("INSERT INTO asset_metadata_values SELECT * FROM fixture_values;"
+                         "INSERT INTO asset_metadata_origins SELECT * FROM fixture_origins;"
+                         "DROP TABLE fixture_origins; DROP TABLE fixture_values;");
+    }
+
     inline void removeAssetMetadataStorage(SqliteDatabase& database)
     {
-        removeMetadataFilterStorage(database);
+        dropMetadataFilterObjects(database);
         database.execute("DROP TABLE asset_metadata_origins;"
                          "DROP TABLE asset_metadata_values;"
                          "DROP TABLE asset_metadata;");

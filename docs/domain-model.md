@@ -11,4 +11,4 @@
 
 See [the catalog mapping](catalog-and-persistence.md) for the stored representations and [ingestion](ingestion.md) for the grouping rules.
 
-Photo-level metadata filtering selects one representative Asset, then evaluates the persisted discovery result. Its comparison keys are derived from Asset values. The original text, capture offset, and provenance remain available to Details. [Metadata filtering](metadata-filtering.md)
+Photo-level metadata filtering resolves the approved camera fields independently for RAW primaries. A resolved field carries the value and provenance of its source Asset and retains the representative JPEG candidate when both provide a value. Comparison keys derive from Asset values. [Metadata filtering](metadata-filtering.md)

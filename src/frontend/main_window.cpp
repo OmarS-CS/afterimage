@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "asset_metadata_view.hpp"
+#include "application/asset_metadata_discovery.hpp"
 #include "catalog_photo_model.hpp"
 #include "import_preview_dialog.hpp"
 #include "import_recovery_dialog.hpp"
@@ -1208,20 +1209,48 @@ namespace darkroom::frontend {
 
     void MainWindow::refreshAssetMetadata()
     {
-        const auto show = [&](const Asset& asset) {
+        const auto show = [&](const Asset& asset, bool resolvePhoto = false) {
             const bool discover = !suppressMetadataDiscovery_ && !photoFilter_.metadata.active();
+            const auto type = classifyPhotoFile(asset.path());
             std::optional<DiscoveredMetadata> cached;
-            if (!discover && classifyPhotoFile(asset.path()) == PhotoFileType::Jpeg) {
-                if (auto snapshot = library_->assetMetadata(asset.id());
-                    snapshot && snapshot->discoveryVersion == metadataDiscoveryVersion) {
+            std::optional<Asset> companion;
+            if (resolvePhoto) {
+                if (const auto jpeg = library_->metadataJpeg(asset.photoId())) {
+                    const auto found
+                        = std::find_if(displayedAssets_.begin(), displayedAssets_.end(),
+                            [&jpeg](const Asset& item) { return item.id() == *jpeg; });
+                    if (found != displayedAssets_.end())
+                        companion = *found;
+                }
+                if (!discover) {
+                    auto saved = readResolvedCameraMetadata(*library_, asset.photoId());
+                    if (!saved.values.empty())
+                        cached = std::move(saved);
+                }
+            }
+            else if (!discover && (type == PhotoFileType::Jpeg || type == PhotoFileType::Raw)) {
+                const auto version = type == PhotoFileType::Raw ? rawMetadataDiscoveryVersion
+                                                                : metadataDiscoveryVersion;
+                const auto container
+                    = type == PhotoFileType::Raw ? MetadataContainer::Raw : MetadataContainer::Jpeg;
+                if (auto snapshot = library_->assetMetadata(asset.id()); snapshot
+                    && snapshot->discoveryVersion == version && snapshot->container == container) {
                     cached = std::move(snapshot->metadata);
                 }
             }
-            assetMetadata_->showAsset(library_->catalogPath(), asset, discover, std::move(cached));
+            assetMetadata_->showAsset(library_->catalogPath(), asset, discover, std::move(cached),
+                resolvePhoto, std::move(companion));
         };
         const auto row = assetList_->indexOfTopLevelItem(assetList_->currentItem());
         if (library_ && row >= 0 && static_cast<std::size_t>(row) < displayedAssets_.size()) {
             show(displayedAssets_[static_cast<std::size_t>(row)]);
+            return;
+        }
+        const auto primary = std::find_if(displayedAssets_.begin(), displayedAssets_.end(),
+            [](const Asset& asset) { return asset.role() == AssetRole::Primary; });
+        if (library_ && primary != displayedAssets_.end()
+            && classifyPhotoFile(primary->path()) == PhotoFileType::Raw) {
+            show(*primary, true);
             return;
         }
         const auto jpeg = std::find_if(

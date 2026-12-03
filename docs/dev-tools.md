@@ -53,6 +53,8 @@ DevTools configurations build and test the desktop. For a backend-only build, us
 
 The desktop lifecycle suite includes generated RAW fixtures. For camera qualification, run the tested `darkroom-qt-shell-test` with the configured Qt runtime and the corpus arguments described in [RAW support](raw-support.md). Keep the sample inputs and comparison output in an ignored or external directory.
 
+Use `--verify-raw-metadata <corpus-directory>` with the same runtime to qualify the read-only camera fields, their provenance, and the Photo resolver. This command checks the supplied files without writing render output. [RAW metadata qualification](raw-metadata.md#qualification-and-next-phase)
+
 Desktop and backend tests include LittleCMS reference patches and profile validation. Windows and Linux packages ship the MIT notice in `lcms-notices/LICENSE`, while the executable embeds the pinned sRGB destination profile. See [color management](color-management.md) for the optional Linux monitor providers and the profile fingerprints.
 
 The Qt catalog lifecycle test exercises the thumbnail cache in a temporary root. To see the fixture's source-generation and disk-hit times, run `ctest -V -R DarkroomQt.CatalogLifecycle` in a tested build environment. [Library thumbnail cache](library-thumbnail-cache.md)

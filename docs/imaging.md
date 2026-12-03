@@ -55,6 +55,6 @@ The worker creates a unique temporary file in the destination directory, writes 
 
 The implemented order is source interpretation, rendered-RGB white balance, exposure, master point tone curve, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline.
 
-Color Management v1 adds versioned encoded-color interpretation and destination transforms. The Library offers list and grid views, import review, a persistent source-thumbnail cache, and read-only EXIF, IPTC, and XMP discovery for JPEG Assets. Library metadata filters use persisted camera, capture date, and flat keyword values. The proposed next increment is read-only native RAW metadata discovery. [Phase scope and decisions](metadata-filtering.md#next-phase-for-review)
+Color Management v1 adds versioned encoded-color interpretation and destination transforms. The Library offers list and grid views, import review, and a persistent source-thumbnail cache. Library metadata filters use persisted camera, capture date, and flat keyword values. For RAW primaries, the three qualified camera fields prefer native RAW discovery. The proposed next increment is read-only RAW capture settings. [Phase scope and decisions](raw-metadata.md#qualification-and-next-phase)
 
 A display-referred histogram remains a separate semantic decision.

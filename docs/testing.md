@@ -159,3 +159,20 @@ Validation started from commit `d384767`.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 184 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 181 tests passed without Qt |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 181 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Native RAW metadata discovery validation
+
+The deterministic DNG cases cover EXIF tag order, malformed timestamps, invalid optional offsets and subseconds, wrong tag types, oversized callback text, and unqualified offset tags. They check the same local capture metadata under three process timezones. The Fuji S9500 fixture preserves its reported model through the adapter despite LibRaw's S9000 alias mapping.
+
+The offscreen catalog flow checks discovery in Library Details, original-byte preservation, exact native float pixel equality before and after discovery, reopen, source revision invalidation, and filtering after an edit and virtual copy. Repository tests exercise per-field fallback, losing JPEG values, unknown and unavailable sources, outdated RAW discovery versions, and preserved JPEG filtering. [Corpus qualification and reproduction](raw-metadata.md#qualification-and-next-phase)
+
+The existing 10,000-Photo filter fixture returned the same match counts with resolver v2. Three standalone Windows x86 Release runs measured a median of 18.5 ms for the first page and 141.1 ms for exact counts. The earlier resolver v1 measurements on this fixture were 7.2 ms and 73.9 ms.
+
+Validation started from commit `0e8d5b8`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 184 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 185 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 182 tests passed without Qt or LibRaw |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 182 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

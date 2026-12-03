@@ -14,6 +14,7 @@
 | Embedded JPEG EXIF, IPTC, and XMP | [Asset metadata](metadata.md) |
 | Representative Assets, comparison keys, and Library metadata filters | [Metadata filtering](metadata-filtering.md) |
 | Qualified camera sample coverage | [RAW support](raw-support.md) |
+| Native RAW camera metadata and companion fallback | [RAW metadata](raw-metadata.md) |
 | Native and offscreen testing | [Testing](testing.md) |
 
 ## Commits

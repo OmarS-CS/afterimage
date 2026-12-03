@@ -17,7 +17,8 @@ namespace darkroom::frontend {
         AssetMetadataView(QWidget* parent, std::function<void()> discoveryFinished);
         ~AssetMetadataView() override;
         void showAsset(std::filesystem::path catalog, std::optional<Asset> asset,
-            bool discover = true, std::optional<DiscoveredMetadata> cached = { });
+            bool discover = true, std::optional<DiscoveredMetadata> cached = { },
+            bool resolvePhoto = false, std::optional<Asset> companion = { });
 
     private:
         void start(bool retry = false);
@@ -28,6 +29,8 @@ namespace darkroom::frontend {
         QPushButton* retryButton_;
         std::filesystem::path catalog_;
         std::optional<Asset> asset_;
+        std::optional<Asset> companion_;
+        bool resolvePhoto_ { false };
         QThread* active_ { nullptr };
         bool pending_ { false };
         bool retry_ { false };

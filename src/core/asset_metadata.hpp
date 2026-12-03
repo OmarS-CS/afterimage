@@ -3,11 +3,13 @@
 #include "file_hash.hpp"
 #include "strong_id.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace darkroom {
     inline constexpr int metadataDiscoveryVersion = 1;
+    inline constexpr int rawMetadataDiscoveryVersion = 1;
 
     // These ordinals are persisted in catalog snapshots.
     enum class MetadataField {
@@ -35,7 +37,8 @@ namespace darkroom {
         Altitude
     };
 
-    enum class MetadataStandard { Exif, Iptc, Xmp };
+    enum class MetadataStandard { Exif, Iptc, Xmp, LibRaw };
+    enum class MetadataContainer { Jpeg, Raw };
     enum class MetadataLocation { Embedded, Sidecar };
     enum class MetadataStatus { Ready, Absent, Malformed, Unavailable, Unsupported };
 
@@ -71,5 +74,17 @@ namespace darkroom {
         FileHash contentHash;
         int discoveryVersion { metadataDiscoveryVersion };
         DiscoveredMetadata metadata;
+        MetadataContainer container { MetadataContainer::Jpeg };
+    };
+
+    struct ResolvedMetadataValue final {
+        AssetId asset;
+        MetadataContainer container;
+        MetadataValue value;
+    };
+
+    struct PhotoMetadataField final {
+        ResolvedMetadataValue selected;
+        std::optional<ResolvedMetadataValue> companion;
     };
 }

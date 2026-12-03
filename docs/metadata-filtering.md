@@ -4,11 +4,11 @@ Open **Metadata filters** in the Library and enter one value per active text fie
 
 Opening the panel offers up to 100 discovered values for each text field. Suggestions come from successful representative snapshots, use original spelling, and group equivalent comparison keys. Values outside the suggestion list can be entered directly.
 
-## Photo-level resolution v1
+## Photo-level resolution v2
 
-The catalog uses the Primary Asset when it is a JPEG. For a RAW Primary Asset, it considers JPEG companions in the same ascending Asset ID order used for source resolution and selects the first JPEG. The representative is fixed by the catalog relationship and file classification. The presence of a metadata snapshot never promotes another companion. This keeps results stable when discovery is incomplete. THM and embedded previews remain presentation sources. Their metadata does not participate. A Photo with a different primary type or without an eligible JPEG is unevaluated.
+The catalog uses the Primary Asset when it is a JPEG. For a RAW primary, make, model, and capture time each prefer a valid, current native RAW value. The first JPEG companion in Asset ID order supplies a fallback for a field the RAW cannot establish. The representative JPEG is fixed by the catalog relationship and file classification. Flat keywords use that JPEG. THM and embedded preview metadata remain outside this resolver. A RAW Photo may match a camera facet without a JPEG companion.
 
-The policy lives in the versioned `photo_metadata_v1` view. It reuses the Qt-free file classifier. Future changes to eligible file types, representative ordering, RAW metadata, or sidecar precedence require a resolver-policy review.
+The policy lives in versioned v2 SQL views and reuses the Qt-free file classifier. The historical v1 view supplies the same representative JPEG selection. Future changes to eligible types, field scope, or sidecar precedence require resolver-policy review. [RAW field and conflict rules](raw-metadata.md#photo-metadata-resolver-v2)
 
 ## Comparison keys v1
 
@@ -30,6 +30,4 @@ Schema 13 adds `asset_metadata_key_v1`, a partial expression index over the four
 
 The versioned SQL key function and index define which comparison semantics a database contains. A future Unicode or key-policy change requires a new version and a transactional index rebuild. Pages use indexed membership checks before the page limit, and exact counts evaluate the culling-qualified Photo set in the database. [Qualification](testing.md)
 
-## Next phase for review
-
-Extend read-only discovery to a small set of already-supported RAW-native sources. Start with native camera make, model, and capture time where the pinned LibRaw adapter can establish them. Review which RAW fields have enough provenance, how to model RAW metadata discovery versions, how native and companion knowledge contribute to the representative, and how to roll out a new resolver policy without silently changing existing Library matches. Sidecar discovery and precedence can follow as a separate decision.
+See the [next phase for review](raw-metadata.md#qualification-and-next-phase).

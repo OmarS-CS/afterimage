@@ -1,5 +1,6 @@
 #include "asset_metadata_view.hpp"
 #include "application/asset_metadata_discovery.hpp"
+#include "application/library_session.hpp"
 #include "core/photo_file_type.hpp"
 #include "qt_path.hpp"
 
@@ -49,10 +50,13 @@ namespace darkroom::frontend {
     }
 
     void AssetMetadataView::showAsset(std::filesystem::path catalog, std::optional<Asset> asset,
-        bool discover, std::optional<DiscoveredMetadata> cached)
+        bool discover, std::optional<DiscoveredMetadata> cached, bool resolvePhoto,
+        std::optional<Asset> companion)
     {
         catalog_ = std::move(catalog);
         asset_ = std::move(asset);
+        companion_ = std::move(companion);
+        resolvePhoto_ = resolvePhoto;
         discover_ = discover;
         cached_ = std::move(cached);
         start();
@@ -68,7 +72,8 @@ namespace darkroom::frontend {
             pending_ = true;
             retry_ = retry;
         }
-        if (!asset_ || classifyPhotoFile(asset_->path()) != PhotoFileType::Jpeg) {
+        const auto kind = asset_ ? classifyPhotoFile(asset_->path()) : PhotoFileType::Other;
+        if (kind != PhotoFileType::Jpeg && kind != PhotoFileType::Raw) {
             hide();
             return;
         }
@@ -81,7 +86,7 @@ namespace darkroom::frontend {
                         tr("Saved metadata for %1").arg(displayPath(asset_->path().filename())));
             }
             else {
-                status_->setText(tr("Use Refresh metadata to discover this JPEG’s metadata."));
+                status_->setText(tr("Use Refresh metadata to discover this photo’s metadata."));
                 retryButton_->show();
             }
             return;
@@ -92,10 +97,22 @@ namespace darkroom::frontend {
             return;
         const auto result = std::make_shared<DiscoveredMetadata>(
             DiscoveredMetadata { MetadataStatus::Unavailable, { } });
-        auto* worker = QThread::create([catalog = catalog_, asset = *asset_, result, retry] {
+        auto* worker = QThread::create([catalog = catalog_, asset = *asset_, companion = companion_,
+                                           resolvePhoto = resolvePhoto_, result, retry] {
             try {
-                *result = discoverAssetMetadata(catalog, asset, retry,
-                    [] { return QThread::currentThread()->isInterruptionRequested(); });
+                const auto cancelled
+                    = [] { return QThread::currentThread()->isInterruptionRequested(); };
+                *result = discoverAssetMetadata(catalog, asset, retry, cancelled);
+                if (resolvePhoto && !cancelled()) {
+                    if (companion)
+                        (void)discoverAssetMetadata(catalog, *companion, retry, cancelled);
+                    if (cancelled())
+                        return;
+                    auto session = LibrarySession::open(catalog);
+                    auto resolved = readResolvedCameraMetadata(*session, asset.photoId());
+                    if (!resolved.values.empty())
+                        *result = std::move(resolved);
+                }
             }
             catch (const std::exception&) {
                 // A source or catalog failure is local to the metadata view.
@@ -186,7 +203,9 @@ namespace darkroom::frontend {
         const auto name = displayPath(asset_->path().filename());
         switch (result.status) {
         case MetadataStatus::Ready:
-            status_->setText(tr("Embedded metadata for %1").arg(name));
+            status_->setText((resolvePhoto_ ? tr("Resolved camera metadata for %1")
+                                            : tr("Embedded metadata for %1"))
+                    .arg(name));
             break;
         case MetadataStatus::Absent:
             status_->setText(tr("No supported embedded metadata in %1.").arg(name));

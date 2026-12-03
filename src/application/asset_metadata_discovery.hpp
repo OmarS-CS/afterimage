@@ -6,6 +6,9 @@
 #include <functional>
 
 namespace darkroom {
+    class LibrarySession;
     [[nodiscard]] DiscoveredMetadata discoverAssetMetadata(const std::filesystem::path& catalog,
         const Asset& asset, bool retry, const std::function<bool()>& cancelled = { });
+    [[nodiscard]] DiscoveredMetadata readResolvedCameraMetadata(
+        LibrarySession& session, const PhotoId& id);
 }

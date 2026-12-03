@@ -91,6 +91,7 @@ add_library(darkroom-core
     src/core/file_publication.cpp
     src/core/photo_file_type.cpp
     src/core/metadata_filter.cpp
+    src/core/metadata_normalization.cpp
     src/core/asset.cpp
     src/core/photo.cpp
 
@@ -281,6 +282,9 @@ if(DARKROOM_BUILD_DESKTOP)
     add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp src/imaging/raw_source.cpp)
     target_include_directories(darkroom-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw darkroom-core darkroom-render)
+    target_sources(darkroom-imaging PRIVATE src/imaging/raw_asset_metadata.cpp)
+    target_link_libraries(darkroom-metadata PRIVATE darkroom-imaging)
+    target_compile_definitions(darkroom-metadata PUBLIC DARKROOM_NATIVE_METADATA=1)
     if(MSVC)
         target_compile_options(darkroom-imaging PRIVATE /W4 /permissive-)
     else()

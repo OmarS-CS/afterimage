@@ -366,6 +366,98 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion13To14(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                ALTER TABLE asset_metadata ADD COLUMN container INTEGER NOT NULL DEFAULT 0
+                    CHECK(container IN (0, 1));
+                DROP INDEX asset_metadata_key_v1;
+                ALTER TABLE asset_metadata_origins RENAME TO asset_metadata_origins_v13;
+                ALTER TABLE asset_metadata_values RENAME TO asset_metadata_values_v13;
+                CREATE TABLE asset_metadata_values (
+                    asset_id TEXT NOT NULL REFERENCES asset_metadata(asset_id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 511),
+                    field INTEGER NOT NULL CHECK(field BETWEEN 0 AND 21),
+                    value TEXT NOT NULL CHECK(length(value) BETWEEN 1 AND 8192),
+                    standard INTEGER NOT NULL CHECK(standard BETWEEN 0 AND 3),
+                    location INTEGER NOT NULL CHECK(location BETWEEN 0 AND 1),
+                    property TEXT NOT NULL CHECK(length(property) BETWEEN 1 AND 256),
+                    conflict INTEGER NOT NULL CHECK(conflict IN (0, 1)),
+                    PRIMARY KEY(asset_id, position)
+                ) STRICT;
+                CREATE TABLE asset_metadata_origins (
+                    asset_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 511),
+                    standard INTEGER NOT NULL CHECK(standard BETWEEN 0 AND 3),
+                    location INTEGER NOT NULL CHECK(location BETWEEN 0 AND 1),
+                    property TEXT NOT NULL CHECK(length(property) BETWEEN 1 AND 256),
+                    PRIMARY KEY(asset_id, position, ordinal),
+                    FOREIGN KEY(asset_id, position) REFERENCES asset_metadata_values(asset_id, position)
+                        ON DELETE CASCADE
+                ) STRICT;
+                INSERT INTO asset_metadata_values SELECT * FROM asset_metadata_values_v13;
+                INSERT INTO asset_metadata_origins SELECT * FROM asset_metadata_origins_v13;
+                DROP TABLE asset_metadata_origins_v13;
+                DROP TABLE asset_metadata_values_v13;
+                CREATE INDEX asset_metadata_key_v1 ON asset_metadata_values
+                    (asset_id, field, darkroom_metadata_key_v1(field, value))
+                    WHERE field IN (0, 1, 2, 17);
+
+                CREATE VIEW photo_metadata_sources_v2 AS
+                    SELECT jpeg.photo_id, jpeg.asset_id AS jpeg_id, primary_raw.id AS raw_id,
+                           COALESCE(jpeg.availability = 0 AND NOT jpeg.unavailable
+                               AND j.container = 0 AND jpeg.discovery_version = 1
+                               AND jpeg.status IN (0, 1), 0) AS jpeg_ready,
+                           COALESCE(primary_raw.availability = 0 AND ru.asset_id IS NULL
+                               AND r.container = 1 AND r.discovery_version = 1, 0) AS raw_current,
+                           COALESCE(r.status IN (0, 1), 0) AS raw_complete,
+                           COALESCE(jpeg.unavailable OR jpeg.availability = 1, 0) AS jpeg_unavailable,
+                           COALESCE(jpeg.availability = 0 AND jpeg.discovery_version = 1
+                               AND jpeg.status = 2, 0) AS jpeg_malformed,
+                           COALESCE(ru.asset_id IS NOT NULL OR primary_raw.availability = 1, 0)
+                               AS raw_unavailable,
+                           COALESCE(primary_raw.availability = 0 AND r.discovery_version = 1
+                               AND r.status = 2, 0) AS raw_malformed
+                    FROM photo_metadata_v1 jpeg
+                    LEFT JOIN asset_metadata j ON j.asset_id = jpeg.asset_id
+                    LEFT JOIN assets primary_raw ON primary_raw.id = (
+                        SELECT a.id FROM assets a WHERE a.photo_id = jpeg.photo_id AND a.role = 0
+                        ORDER BY a.id LIMIT 1
+                    ) AND darkroom_metadata_source_v1(primary_raw.path) = 1
+                    LEFT JOIN asset_metadata r ON r.asset_id = primary_raw.id
+                    LEFT JOIN asset_metadata_unavailable ru ON ru.asset_id = primary_raw.id;
+
+                CREATE VIEW photo_metadata_fields_v2 AS
+                    WITH fields(field) AS (VALUES (0), (1), (2), (17)),
+                    candidates AS (
+                        SELECT s.*, fields.field,
+                            s.raw_current AND fields.field <> 17 AND EXISTS (
+                                SELECT 1 FROM asset_metadata_values v
+                                WHERE v.asset_id = s.raw_id AND v.field = fields.field
+                                  AND v.field IN (0, 1, 2, 17)
+                                  AND darkroom_metadata_key_v1(v.field, v.value) IS NOT NULL
+                            ) AS raw_has,
+                            s.jpeg_ready AND EXISTS (
+                                SELECT 1 FROM asset_metadata_values v
+                                WHERE v.asset_id = s.jpeg_id AND v.field = fields.field
+                                  AND v.field IN (0, 1, 2, 17)
+                                  AND darkroom_metadata_key_v1(v.field, v.value) IS NOT NULL
+                            ) AS jpeg_has
+                        FROM photo_metadata_sources_v2 s CROSS JOIN fields
+                    )
+                    SELECT photo_id, field,
+                        CASE WHEN raw_has THEN raw_id WHEN jpeg_has THEN jpeg_id END AS asset_id,
+                        CASE WHEN raw_has AND jpeg_has THEN jpeg_id END AS companion_id,
+                        CASE WHEN raw_has OR jpeg_has THEN 1
+                             WHEN field = 17 OR raw_id IS NULL THEN jpeg_ready
+                             ELSE raw_current AND raw_complete AND (jpeg_id IS NULL OR jpeg_ready)
+                        END AS known
+                    FROM candidates;
+                PRAGMA user_version = 14;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -396,7 +488,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 12> schemas;
+                std::array<std::vector<SchemaObject>, 13> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -421,6 +513,8 @@ namespace darkroom {
                 schemas[10] = readSchema(reference);
                 migrateVersion12To13(reference);
                 schemas[11] = readSchema(reference);
+                migrateVersion13To14(reference);
+                schemas[12] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -532,6 +626,9 @@ namespace darkroom {
             }
             if (version < 13) {
                 migrateVersion12To13(database);
+            }
+            if (version < 14) {
+                migrateVersion13To14(database);
             }
             transaction.commit();
         }

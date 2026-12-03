@@ -1,6 +1,6 @@
 # Untitled Digital Darkroom
 
-Untitled Digital Darkroom is a desktop photo catalog and editor. It groups RAW originals with companion files and develops supported RAW files from native sensor data. Each photo has a default edit variant and can have virtual copies with independent exposure, rendered-RGB white balance, and master tone curves. SQLite stores the edits and the source interpretation. Library Details discovers EXIF, IPTC, and XMP metadata from JPEG Assets, and Library filters use the stored camera, capture date, and flat keyword values. Variants share the photo's source files, and JPEG export creates a new file.
+Untitled Digital Darkroom is a desktop photo catalog and editor. It groups RAW originals with companion files and develops supported RAW files from native sensor data. Each photo has a default edit variant and can have virtual copies with independent exposure, rendered-RGB white balance, and master tone curves. SQLite stores the edits and the source interpretation. Library Details discovers JPEG EXIF, IPTC, and XMP, plus make, model, and capture time from native RAW Assets. Library filters use persisted metadata. Variants share the photo's source files, and JPEG export creates a new file.
 
 ## Requirements
 

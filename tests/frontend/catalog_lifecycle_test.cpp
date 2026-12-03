@@ -10,8 +10,10 @@
 #include "frontend/monitor_profile_provider.hpp"
 #include "imaging/jpeg_icc.hpp"
 #include "imaging/romm_rgb.hpp"
+#include "imaging/raw_asset_metadata.hpp"
 #include "core/file_hasher.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
+#include "application/asset_metadata_discovery.hpp"
 #include "../persistence/catalog_schema_fixture.hpp"
 #include "../application/metadata_fixture.hpp"
 
@@ -50,6 +52,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -1162,15 +1165,23 @@ namespace {
         window.closeCatalog();
     }
 
+    struct RawExifFixtureTag {
+        quint16 id;
+        QByteArray text;
+        quint16 type = 2;
+    };
+
     QByteArray makeRawPreviewFixture(bool calibrated = false, quint32 cfa = 0x02010100,
-        quint16 orientation = 1, const std::function<quint16(int, int)>& sample = {},
-        quint32 white = 4095, const QByteArray& embedded = {})
+        quint16 orientation = 1, const std::function<quint16(int, int)>& sample = { },
+        quint32 white = 4095, const QByteArray& embedded = { },
+        const std::vector<RawExifFixtureTag>& exif = { }, const QByteArray& cameraMake = "Darkroom",
+        const QByteArray& cameraModel = "Synthetic")
     {
         constexpr quint16 width = 162;
         constexpr quint16 height = 96;
-        const QByteArray make("Darkroom", 9);
-        const QByteArray model("Synthetic", 10);
-        const QByteArray uniqueModel("Darkroom Synthetic", 19);
+        const auto make = cameraMake + '\0';
+        const auto model = cameraModel + '\0';
+        const auto uniqueModel = cameraMake + ' ' + cameraModel + '\0';
         struct Field {
             quint16 tag;
             quint16 type;
@@ -1206,6 +1217,13 @@ namespace {
             std::sort(fields.begin(), fields.end(),
                 [](const Field& a, const Field& b) { return a.tag < b.tag; });
         }
+        if (!exif.empty()) {
+            check(embedded.isEmpty(), "The EXIF fixture does not need a thumbnail IFD.");
+            fields.push_back({ 34665, 4, 1,
+                (calibrated ? neutralOffset + 3 * 8 : blackOffset) + width * height * 2, true });
+            std::sort(fields.begin(), fields.end(),
+                [](const auto& a, const auto& b) { return a.tag < b.tag; });
+        }
         const auto dataOffset = static_cast<quint32>(8 + 2 + fields.size() * 12 + 4);
         QByteArray bytes;
         QDataStream stream { &bytes, QIODevice::WriteOnly };
@@ -1237,6 +1255,25 @@ namespace {
                 stream << (sample ? sample(x, y) : static_cast<quint16>(128 + 10 * x + 17 * y));
             }
         }
+        if (!exif.empty()) {
+            QByteArray payload;
+            const auto start = thumbnailIfd + static_cast<quint32>(6 + 12 * exif.size());
+            stream << static_cast<quint16>(exif.size());
+            for (const auto& tag : exif) {
+                auto text = tag.text + '\0';
+                stream << tag.id << tag.type << static_cast<quint32>(text.size());
+                if (text.size() <= 4) {
+                    text.append(QByteArray(4 - text.size(), '\0'));
+                    stream.writeRawData(text.constData(), 4);
+                }
+                else {
+                    stream << start + static_cast<quint32>(payload.size());
+                    payload += text;
+                }
+            }
+            stream << quint32 { 0 };
+            stream.writeRawData(payload.constData(), payload.size());
+        }
         if (!embedded.isEmpty()) {
             const auto dimensions = QImage::fromData(embedded, "jpeg").size();
             constexpr quint32 count = 9;
@@ -1256,6 +1293,154 @@ namespace {
         }
         check(stream.status() == QDataStream::Ok, "Cannot encode the synthetic RAW fixture.");
         return bytes;
+    }
+
+    void checkRawMetadataTimestamps()
+    {
+        using namespace darkroom;
+        const auto originalZone = qgetenv("TZ");
+        const auto zone = [](const QByteArray& value) {
+            if (value.isNull())
+                qunsetenv("TZ");
+            else
+                qputenv("TZ", value);
+#ifdef _WIN32
+            _tzset();
+#else
+            tzset();
+#endif
+        };
+        const RawExifFixtureTag date { 0x9003, "2026:11:27 14:32:17" };
+        const RawExifFixtureTag fraction { 0x9291, "0123" };
+        const RawExifFixtureTag offset { 0x9011, "-04:30" };
+        struct Case {
+            std::vector<RawExifFixtureTag> tags;
+            std::string time;
+            MetadataStatus status = MetadataStatus::Ready;
+        };
+        const std::vector<Case> cases { { { date }, "2026-11-27T14:32:17" },
+            { { date, fraction }, "2026-11-27T14:32:17.0123" },
+            { { date, offset }, "2026-11-27T14:32:17-04:30" },
+            { { date, fraction, offset }, "2026-11-27T14:32:17.0123-04:30" },
+            { { offset, fraction, date }, "2026-11-27T14:32:17.0123-04:30" },
+            { { date, { 0x9010, "+10:00" }, { 0x9012, "+09:00" } }, "2026-11-27T14:32:17" },
+            { { date, { 0x9291, "12x" } }, "2026-11-27T14:32:17", MetadataStatus::Malformed },
+            { { date, { 0x9011, "+24:30" } }, "2026-11-27T14:32:17", MetadataStatus::Malformed },
+            { { date, { 0x9011, QByteArray(80, '1') } }, "2026-11-27T14:32:17",
+                MetadataStatus::Malformed },
+            { { date, { 0x9011, "+05:45", 7 } }, "2026-11-27T14:32:17", MetadataStatus::Malformed },
+            { { { 0x9003, "2026:02:31 14:32:17" } }, { }, MetadataStatus::Malformed },
+            { { }, { } } };
+        for (const auto& test : cases) {
+            auto bytes = makeRawPreviewFixture(false, 0x02010100, 1, { }, 4095, { }, test.tags);
+            for (const auto* tz : { "UTC0", "PST8PDT", "JST-9" }) {
+                zone(tz);
+                const auto result = imaging::readRawAssetMetadata(
+                    bytes.data(), static_cast<std::size_t>(bytes.size()));
+                zone(originalZone);
+                check(result.status == test.status, "Unexpected synthetic RAW metadata status.");
+                const auto capture = std::find_if(
+                    result.values.begin(), result.values.end(), [](const MetadataValue& value) {
+                        return value.field == MetadataField::Captured;
+                    });
+                if (test.time.empty()) {
+                    check(capture == result.values.end(),
+                        "Synthetic RAW acquired a fabricated timestamp.");
+                }
+                else {
+                    check(capture != result.values.end() && capture->value == test.time
+                            && capture->winner.standard == MetadataStandard::Exif,
+                        "Synthetic RAW lost original capture time or provenance.");
+                }
+            }
+        }
+    }
+
+    void checkRawMetadataBranding()
+    {
+        using namespace darkroom;
+        auto alias
+            = makeRawPreviewFixture(false, 0x02010100, 1, { }, 4095, { }, { }, "FUJIFILM", "S9500");
+        const auto identity
+            = imaging::readRawAssetMetadata(alias.data(), static_cast<std::size_t>(alias.size()));
+        const auto model = std::find_if(identity.values.begin(), identity.values.end(),
+            [](const MetadataValue& value) { return value.field == MetadataField::CameraModel; });
+        check(model != identity.values.end() && model->value == "S9500"
+                && model->winner.property == "imgdata.idata.model",
+            "A rebadged Fuji source model was replaced by its S9000 normalized alias.");
+    }
+
+    void checkRawMetadataPersistence(
+        darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::imaging;
+        using darkroom::frontend::nativePath;
+        const auto path = root.filePath(QStringLiteral("metadata-camera.DNG"));
+        const auto catalogPath = root.filePath(QStringLiteral("raw-camera-metadata.db"));
+        const auto fixture = [](const char* date) {
+            return makeRawPreviewFixture(
+                true, 0x02010100, 1, { }, 4095, { }, { { 0x9003, date }, { 0x9291, "05" } });
+        };
+        const auto original = fixture("2026:11:27 14:32:17");
+        writeFixture(path, original);
+        const auto source = nativePath(path);
+        const auto catalog = nativePath(catalogPath);
+        auto session = LibrarySession::create(catalog);
+        const auto imported = session->importPlan(session->previewImport({ source }));
+        check(imported.imported.size() == 1, "Could not import the camera metadata DNG.");
+        const auto photo = imported.imported.front().result.photoId;
+        const auto asset = session->assetsForPhoto(photo).front();
+        const auto before = processRawSource(source, RawSourceRequest::Native);
+        check(before.image.has_value(), "Could not render the RAW metadata fixture.");
+        checkSuccess(window.openCatalog(catalogPath), "Opening the RAW metadata fixture catalog");
+        const auto* values = window.findChild<QTreeWidget*>(QStringLiteral("assetMetadataValues"));
+        check(values != nullptr, "Library Details missing in RAW metadata test.");
+        waitFor(
+            [&] {
+                const auto matches
+                    = values->findItems(QStringLiteral("Captured"), Qt::MatchExactly);
+                return !matches.isEmpty()
+                    && matches.front()->text(1).startsWith(QStringLiteral("2026-11-27"));
+            },
+            "RAW capture time was not shown in Library Details.");
+        const auto after = processRawSource(source, RawSourceRequest::Native);
+        const auto equal = [](const LinearRgb& a, const LinearRgb& b) {
+            return a.red == b.red && a.green == b.green && a.blue == b.blue;
+        };
+        check(after.image && before.image->pixels.size() == after.image->pixels.size()
+                && std::equal(before.image->pixels.begin(), before.image->pixels.end(),
+                    after.image->pixels.begin(), equal),
+            "RAW metadata discovery changed render output.");
+        check(readFixture(path) == original, "RAW metadata discovery modified the original.");
+        window.closeCatalog();
+        session = LibrarySession::open(catalog);
+        const auto saved = session->assetMetadata(asset.id());
+        check(saved && saved->container == MetadataContainer::Raw
+                && saved->discoveryVersion == rawMetadataDiscoveryVersion
+                && saved->contentHash == asset.fingerprint().contentHash,
+            "RAW snapshot did not survive reopen.");
+        CatalogPhotoFilter filter;
+        filter.metadata.fromDate = "2026-11-27";
+        filter.metadata.throughDate = "2026-11-27";
+        check(session->listPhotos(5, { }, filter).size() == 1,
+            "Reopened RAW metadata did not match its date.");
+        const auto variant = session->variantsForPhoto(photo).front();
+        auto copy = session->createVirtualCopy(variant.key.id);
+        copy.recipe.exposure = ExposureAdjustment { 10 };
+        session->setVariantRecipe(copy.key.id, copy.recipe);
+        check(session->listPhotos(5, { }, filter).size() == 1,
+            "A variant edit changed RAW filter membership.");
+        writeFixture(path, fixture("2026:11:28 14:32:17"));
+        check(discoverAssetMetadata(catalog, asset, false).status == MetadataStatus::Ready,
+            "Could not discover the revised DNG metadata.");
+        const auto revised = session->assetMetadata(asset.id());
+        check(revised && revised->contentHash != saved->contentHash
+                && session->listPhotos(5, { }, filter).empty(),
+            "Source revision did not update the RAW filter.");
+        filter.metadata.throughDate = "2026-11-28";
+        check(session->listPhotos(5, { }, filter).size() == 1,
+            "Revised RAW date did not enter its range.");
     }
 
     void exportWithDialog(darkroom::frontend::MainWindow& window, const QString& path,
@@ -1948,6 +2133,102 @@ namespace {
         if (y < 64) return x < 78 ? 0.012 + (x % 5) * 0.003
                                  : (x + y) % 7 < 3 ? 0.45 : 0.7;
         return x < 70 ? 0.04 + 0.005 * x : 1.15;
+    }
+
+    int qualifyRawMetadata(const QString& corpus)
+    {
+        using namespace darkroom;
+        using darkroom::frontend::nativePath;
+        const QDir images(corpus);
+        const auto files = images.entryInfoList(
+            { "*.CR2", "*.CR3", "*.DNG", "*.NEF", "*.ARW", "*.RAF", "*.MRW" }, QDir::Files);
+        check(files.size() == 8, "Expected all eight qualified RAW files.");
+        QTemporaryDir temporary;
+        check(temporary.isValid(), "Could not create the qualification catalog directory.");
+        const auto catalog = nativePath(temporary.filePath(QStringLiteral("metadata.db")));
+        auto library = LibrarySession::create(catalog);
+        SqliteCatalogRepository repository(catalog);
+        const Sha256FileHasher hasher;
+        struct Expected {
+            const char* make;
+            const char* model;
+            const char* time;
+        };
+        const std::array expected { Expected { "Canon", "EOS 350D", "2008-05-23T14:51:02" },
+            Expected { "Canon", "EOS M50", "2018-07-01T11:07:39.46+02:00" },
+            Expected { "Canon", "PowerShot SX100 IS", "1980-01-01T00:04:45.04" },
+            Expected { "Fujifilm", "X-T1", "2017-12-29T11:09:16" },
+            Expected { "Leica", "M9", "2017-01-03T16:47:22" },
+            Expected { "Minolta", "DiMAGE A2", "2021-03-09T12:14:27" },
+            Expected { "Nikon", "D40", "2019-12-25T11:50:21.50" },
+            Expected { "Sony", "ILCE-6000", "2017-10-14T12:47:29" } };
+        std::size_t sample = 0;
+        for (const auto& file : files) {
+            const auto& reference = expected[sample++];
+            const auto path = nativePath(file.absoluteFilePath());
+            const auto fingerprint = FileInspector { hasher }.inspect(path);
+            const Photo photo { PhotoId::generate() };
+            const Asset raw { AssetId::generate(), photo.id(), path, AssetRole::Primary,
+                fingerprint };
+            const Asset jpeg { AssetId::generate(), photo.id(), "qualification-companion.jpg",
+                AssetRole::Companion, fingerprint };
+            repository.addPhotoWithAssets(photo, { raw, jpeg });
+            const MetadataOrigin exif { MetadataStandard::Exif, MetadataLocation::Embedded,
+                "Synthetic companion" };
+            library->saveAssetMetadata(jpeg,
+                { jpeg.id(), fingerprint.contentHash, metadataDiscoveryVersion,
+                    { MetadataStatus::Ready,
+                        { { MetadataField::CameraMake, "Companion", exif, false, { } },
+                            { MetadataField::CameraModel, "Companion model", exif, false, { } },
+                            { MetadataField::Captured, "2000-01-01T00:00:00", exif, false,
+                                { } } } } });
+            const auto discovered = discoverAssetMetadata(catalog, raw, false);
+            const auto saved = library->assetMetadata(raw.id());
+            check(saved && saved->container == MetadataContainer::Raw
+                    && saved->contentHash == fingerprint.contentHash,
+                "RAW metadata was not persisted.");
+            check(discovered.status == MetadataStatus::Ready
+                    || discovered.status == MetadataStatus::Malformed,
+                "RAW metadata identification failed.");
+            const auto resolved = library->resolvedCameraMetadata(photo.id());
+            check(resolved.size() == 3, "Expected three resolved camera fields.");
+            std::cout << file.fileName().toStdString()
+                      << " | status=" << static_cast<int>(discovered.status);
+            unsigned nativeIdentityFields = 0;
+            for (const auto& field : resolved) {
+                const auto expectedValue = field.selected.value.field == MetadataField::Captured
+                    ? reference.time
+                    : field.selected.value.field == MetadataField::CameraMake ? reference.make
+                                                                              : reference.model;
+                check(field.selected.value.value == expectedValue,
+                    "A corpus source camera value or capture stamp differed from the reference.");
+                const auto native = std::find_if(discovered.values.begin(), discovered.values.end(),
+                    [&](const auto& value) { return value.field == field.selected.value.field; });
+                const bool usesRaw = native != discovered.values.end();
+                check(field.selected.asset == (usesRaw ? raw.id() : jpeg.id()),
+                    "Incorrect RAW metadata precedence.");
+                if (usesRaw) {
+                    check(field.selected.value.value == native->value && field.companion
+                            && field.companion->asset == jpeg.id() && field.selected.value.conflict,
+                        "RAW metadata provenance or conflict was lost.");
+                    if (native->field != MetadataField::Captured) {
+                        check(native->winner.standard == MetadataStandard::LibRaw,
+                            "RAW camera identity has incorrect extraction provenance.");
+                        ++nativeIdentityFields;
+                    }
+                }
+                std::cout << " | " << static_cast<int>(field.selected.value.field) << '='
+                          << field.selected.value.value << " ["
+                          << field.selected.value.winner.property
+                          << (usesRaw ? ", RAW]" : ", JPEG fallback]");
+            }
+            check(
+                nativeIdentityFields == 2, "A corpus camera did not report source make and model.");
+            check(Sha256FileHasher { }.hashFile(path) == fingerprint.contentHash,
+                "RAW original was changed.");
+            std::cout << '\n';
+        }
+        return 0;
     }
 
     int qualifyRaw(const QString& corpus, const QString& output, bool compare)
@@ -2795,6 +3076,8 @@ int main(int argc, char** argv)
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication application { argc, argv };
     try {
+        if (argc == 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--verify-raw-metadata"))
+            return qualifyRawMetadata(QString::fromLocal8Bit(argv[2]));
         if (argc == 4) {
             const auto action = QString::fromLocal8Bit(argv[1]);
             if (action == QStringLiteral("--qualify-raw") || action == QStringLiteral("--verify-raw")) {
@@ -2869,6 +3152,9 @@ int main(int argc, char** argv)
         checkMasterToneCurve(window, root);
         checkEditVariants(window, root);
         checkNativeRaw(window, root);
+        checkRawMetadataTimestamps();
+        checkRawMetadataBranding();
+        checkRawMetadataPersistence(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);

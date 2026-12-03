@@ -51,3 +51,5 @@ Exiv2 covers the format set but is GPL-licensed and was not linked. libexif was 
 ## Using discoveries in the Library
 
 The Library filters camera make and model, inclusive local capture dates, and flat keywords using persisted JPEG discoveries. [Photo-level resolver and filter rules](metadata-filtering.md)
+
+RAW Asset discovery shares the normalized capture-time rules and supplies make, model, and capture time to the RAW-primary resolver. [Native RAW metadata](raw-metadata.md)

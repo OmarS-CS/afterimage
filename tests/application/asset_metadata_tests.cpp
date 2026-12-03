@@ -495,3 +495,81 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
     std::cout << "Metadata filter, 10,000 photos, first 100 results: " << micros(paged - start)
               << " us, complete counts: " << micros(counted - paged) << " us\n";
 }
+
+TEST(RawMetadataResolution, ResolvesEachFieldAndRetainsCompanionCandidates)
+{
+    SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
+    const Photo photo { PhotoId::generate() };
+    const auto raw = testAsset(photo, "camera.NEF");
+    const auto jpeg = testAsset(photo, "camera.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000001"));
+    const auto alternate = testAsset(photo, "alternate.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000002"));
+    catalog.addPhotoWithAssets(photo, { raw, alternate, jpeg });
+    saveFixture(catalog, alternate, { metadataValue(Field::CameraMake, "Alternate") });
+    saveFixture(catalog, jpeg,
+        { metadataValue(Field::CameraMake, "Camera A"),
+            metadataValue(Field::CameraModel, "Shared model"),
+            metadataValue(Field::Captured, "2026-11-27T12:00:00"),
+            metadataValue(Field::Keyword, "Street") });
+    EXPECT_EQ(catalog.metadataJpeg(photo.id()), jpeg.id());
+    CatalogPhotoFilter filter;
+    filter.metadata.cameraMake = "camera a";
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 1);
+    const auto saveRaw
+        = [&](std::vector<MetadataValue> values, MetadataStatus status = MetadataStatus::Ready,
+              int version = rawMetadataDiscoveryVersion) {
+              for (auto& field : values)
+                  field.winner.standard = field.field == Field::Captured ? MetadataStandard::Exif
+                                                                         : MetadataStandard::LibRaw;
+              catalog.saveAssetMetadata(raw,
+                  { raw.id(), raw.fingerprint().contentHash, version, { status, std::move(values) },
+                      MetadataContainer::Raw });
+          };
+    auto make = metadataValue(Field::CameraMake, "Camera B");
+    auto model = metadataValue(Field::CameraModel, "Shared model");
+    saveRaw({ make, model });
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).knownNonMatch, 1);
+    filter.metadata.cameraMake = "camera b";
+    filter.metadata.flatKeyword = "street";
+    filter.metadata.fromDate = "2026-11-27";
+    filter.metadata.throughDate = "2026-11-27";
+    EXPECT_EQ(catalog.listPhotoSummaries(10, { }, filter).size(), 1u);
+    auto fields = catalog.resolvedCameraMetadata(photo.id());
+    ASSERT_EQ(fields.size(), 3u);
+    EXPECT_EQ(fields[0].selected.asset, jpeg.id());
+    EXPECT_EQ(fields[0].selected.container, MetadataContainer::Jpeg);
+    EXPECT_EQ(fields[1].selected.asset, raw.id());
+    EXPECT_EQ(fields[1].selected.container, MetadataContainer::Raw);
+    EXPECT_TRUE(fields[1].selected.value.conflict);
+    ASSERT_TRUE(fields[1].companion);
+    EXPECT_EQ(fields[1].companion->asset, jpeg.id());
+    EXPECT_EQ(fields[1].companion->value.value, "Camera A");
+    EXPECT_FALSE(fields[2].selected.value.conflict);
+    EXPECT_TRUE(fields[2].companion);
+
+    saveRaw({ make, metadataValue(Field::CameraModel, "Native model"),
+                metadataValue(Field::Captured, "2026-11-28T10:30:00+03:00") },
+        MetadataStatus::Malformed);
+    EXPECT_TRUE(catalog.listPhotoSummaries(10, { }, filter).empty());
+    fields = catalog.resolvedCameraMetadata(photo.id());
+    ASSERT_EQ(fields.size(), 3u);
+    EXPECT_TRUE(fields[0].selected.value.conflict);
+    EXPECT_TRUE(fields[2].selected.value.conflict);
+    EXPECT_EQ(fields[0].selected.asset, raw.id());
+    EXPECT_EQ(fields[0].selected.value.winner.standard, MetadataStandard::Exif);
+
+    catalog.setAssetMetadataUnavailable(raw, true);
+    filter.metadata.cameraMake = "camera a";
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 1);
+    catalog.setAssetMetadataUnavailable(jpeg, true);
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).unknown, 1);
+    filter.metadata = { };
+    filter.metadata.cameraMake = "camera b";
+    saveRaw({ make });
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 1);
+    saveRaw({ make }, MetadataStatus::Ready, rawMetadataDiscoveryVersion + 1);
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).unknown, 1);
+    catalog.setAssetMetadataUnavailable(jpeg, false);
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).knownNonMatch, 1);
+}
