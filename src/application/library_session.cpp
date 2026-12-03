@@ -42,6 +42,22 @@ namespace darkroom {
         return repository_->countPhotosThrough(id, filter);
     }
 
+    MetadataFilterCounts LibrarySession::metadataFilterCounts(
+        const CatalogPhotoFilter& filter) const
+    {
+        return repository_->metadataFilterCounts(filter);
+    }
+
+    void LibrarySession::setAssetMetadataUnavailable(const Asset& asset, bool unavailable) const
+    {
+        repository_->setAssetMetadataUnavailable(asset, unavailable);
+    }
+
+    std::vector<std::string> LibrarySession::metadataFacetOptions(MetadataField field) const
+    {
+        return repository_->metadataFacetOptions(field);
+    }
+
     Photo LibrarySession::updatePhotoCulling(
         const PhotoId& id, const PhotoCullingChange& change) const
     {

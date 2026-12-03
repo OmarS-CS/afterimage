@@ -54,6 +54,65 @@ namespace darkroom {
                                         " AND (?3 = 0 OR favourite = 1)"
                                         " AND (?4 IS NULL OR pick_state = ?4)";
 
+        constexpr auto readyMetadata = "m.availability = 0 AND m.unavailable = 0"
+                                       " AND m.discovery_version = ?13 AND m.status IN (0, 1)";
+        enum class MetadataEvaluation { Match, KnownNonMatch, Unknown, Unavailable, Malformed };
+        constexpr auto metadataCriteria = R"sql(
+            (?8 IS NULL OR EXISTS (
+                SELECT 1 FROM asset_metadata_values v WHERE v.asset_id = m.asset_id
+                  AND v.field IN (0, 1, 2, 17) AND v.field = 1
+                  AND darkroom_metadata_key_v1(v.field, v.value) = ?8))
+            AND (?9 IS NULL OR EXISTS (
+                SELECT 1 FROM asset_metadata_values v WHERE v.asset_id = m.asset_id
+                  AND v.field IN (0, 1, 2, 17) AND v.field = 2
+                  AND darkroom_metadata_key_v1(v.field, v.value) = ?9))
+            AND (?10 IS NULL OR EXISTS (
+                SELECT 1 FROM asset_metadata_values v WHERE v.asset_id = m.asset_id
+                  AND v.field IN (0, 1, 2, 17) AND v.field = 17
+                  AND darkroom_metadata_key_v1(v.field, v.value) = ?10))
+            AND (?11 IS NULL OR EXISTS (
+                SELECT 1 FROM asset_metadata_values v WHERE v.asset_id = m.asset_id
+                  AND v.field IN (0, 1, 2, 17) AND v.field = 0
+                  AND darkroom_metadata_key_v1(v.field, v.value) BETWEEN ?11 AND ?12))
+        )sql";
+
+        std::string metadataMatchSql(const MetadataFilter& filter)
+        {
+            if (!filter.active())
+                return { };
+            return std::string(" AND EXISTS (SELECT 1 FROM photo_metadata_v1 m "
+                               "WHERE m.photo_id = photos.id AND ")
+                + readyMetadata + " AND " + metadataCriteria + ")";
+        }
+
+        void bindMetadataFilter(SqliteStatement& query, const MetadataFilter& filter)
+        {
+            if (!filter.active())
+                return;
+            const auto bindTextKey = [&](int position, const std::string& text) {
+                if (text.empty())
+                    return;
+                const auto key = metadataTextKeyV1(text);
+                if (!key)
+                    throw std::invalid_argument("Metadata filter text is not valid UTF-8.");
+                query.bindText(position, *key);
+            };
+            bindTextKey(8, filter.cameraMake);
+            bindTextKey(9, filter.cameraModel);
+            bindTextKey(10, filter.flatKeyword);
+            if (!filter.fromDate.empty() || !filter.throughDate.empty()) {
+                const std::string from = filter.fromDate.empty() ? "0001-01-01" : filter.fromDate;
+                const std::string through
+                    = filter.throughDate.empty() ? "9999-12-31" : filter.throughDate;
+                if (!isLocalMetadataDate(from) || !isLocalMetadataDate(through) || from > through)
+                    throw std::invalid_argument(
+                        "Use an ordered capture date range in YYYY-MM-DD format.");
+                query.bindText(11, from);
+                query.bindText(12, through);
+            }
+            query.bindInt(13, metadataDiscoveryVersion);
+        }
+
         void bindPhotoFilter(SqliteStatement& statement, const CatalogPhotoFilter& filter)
         {
             if (filter.rating) {
@@ -668,10 +727,12 @@ namespace darkroom {
     std::uint32_t SqliteCatalogRepository::countPhotosThrough(
         const PhotoId& id, const CatalogPhotoFilter& filter)
     {
-        auto statement = database_.prepare(
-            std::string { "SELECT COUNT(*) FROM photos WHERE id <= ?1" } + photoFilterSql);
+        auto statement
+            = database_.prepare(std::string { "SELECT COUNT(*) FROM photos WHERE id <= ?1" }
+                + photoFilterSql + metadataMatchSql(filter.metadata));
         statement.bindText(1, id.toString());
         bindPhotoFilter(statement, filter);
+        bindMetadataFilter(statement, filter.metadata);
         if (!statement.step()) {
             throw std::runtime_error("The catalog did not return a photo count.");
         }
@@ -691,7 +752,7 @@ namespace darkroom {
             WITH page AS (
                 SELECT id, rating, favourite, pick_state FROM photos
                 WHERE id > ?1)sql" }
-            + photoFilterSql +
+            + photoFilterSql + metadataMatchSql(filter.metadata) +
             R"sql(
                 ORDER BY id LIMIT ?5
             )
@@ -709,6 +770,7 @@ namespace darkroom {
         )sql");
         statement.bindText(1, afterId ? afterId->toString() : std::string { });
         bindPhotoFilter(statement, filter);
+        bindMetadataFilter(statement, filter.metadata);
         statement.bindInt64(5, limit);
         statement.bindInt(6, serializeAssetRole(AssetRole::Primary));
         statement.bindInt(7, serializeAssetRole(AssetRole::Companion));
@@ -735,6 +797,68 @@ namespace darkroom {
             }
         }
         return photos;
+    }
+
+    MetadataFilterCounts SqliteCatalogRepository::metadataFilterCounts(
+        const CatalogPhotoFilter& filter)
+    {
+        if (!filter.metadata.active())
+            return { };
+        auto query = database_.prepare(std::string { R"sql(
+            SELECT evaluation, count(*) FROM (
+                SELECT CASE
+                    WHEN m.unavailable OR m.availability = 1 THEN 3
+                    WHEN m.availability = 0 AND m.discovery_version = ?13 AND m.status = 2 THEN 4
+                    WHEN )sql" }
+            + readyMetadata + " THEN CASE WHEN " + metadataCriteria
+            + R"sql( THEN 0 ELSE 1 END ELSE 2 END AS evaluation
+                FROM photos JOIN photo_metadata_v1 m ON m.photo_id = photos.id WHERE 1)sql"
+            + photoFilterSql + ") GROUP BY evaluation");
+        bindPhotoFilter(query, filter);
+        bindMetadataFilter(query, filter.metadata);
+        MetadataFilterCounts counts;
+        while (query.step()) {
+            const auto count = query.columnInt64(1);
+            switch (static_cast<MetadataEvaluation>(query.columnInt(0))) {
+            case MetadataEvaluation::Match:
+                counts.matched += count;
+                break;
+            case MetadataEvaluation::KnownNonMatch:
+                counts.knownNonMatch += count;
+                break;
+            case MetadataEvaluation::Unavailable:
+                counts.unavailable += count;
+                counts.unknown += count;
+                break;
+            case MetadataEvaluation::Malformed:
+                counts.malformed += count;
+                counts.unknown += count;
+                break;
+            case MetadataEvaluation::Unknown:
+                counts.unknown += count;
+                break;
+            }
+        }
+        return counts;
+    }
+
+    std::vector<std::string> SqliteCatalogRepository::metadataFacetOptions(MetadataField field)
+    {
+        if (field != MetadataField::CameraMake && field != MetadataField::CameraModel
+            && field != MetadataField::Keyword) {
+            return { };
+        }
+        auto query = database_.prepare(std::string { R"sql(
+            SELECT min(v.value), darkroom_metadata_key_v1(v.field, v.value) AS key
+            FROM photo_metadata_v1 m JOIN asset_metadata_values v ON v.asset_id = m.asset_id
+            WHERE v.field IN (0, 1, 2, 17) AND v.field = ?1 AND )sql" }
+            + readyMetadata + " AND key IS NOT NULL GROUP BY key ORDER BY key LIMIT 100");
+        query.bindInt(1, static_cast<int>(field));
+        query.bindInt(13, metadataDiscoveryVersion);
+        std::vector<std::string> values;
+        while (query.step())
+            values.push_back(query.columnText(0));
+        return values;
     }
 
     std::optional<AssetMetadataSnapshot> SqliteCatalogRepository::findAssetMetadata(
@@ -780,6 +904,22 @@ namespace darkroom {
         return result;
     }
 
+    void SqliteCatalogRepository::setAssetMetadataUnavailable(const Asset& asset, bool unavailable)
+    {
+        constexpr auto current
+            = "SELECT id FROM assets WHERE id = ?1 AND path = ?2 AND content_hash = ?3";
+        const std::string sql = unavailable
+            ? std::string("INSERT OR IGNORE INTO asset_metadata_unavailable ") + current
+            : std::string("DELETE FROM asset_metadata_unavailable WHERE asset_id IN (") + current
+                + ")";
+        auto query = database_.prepare(sql);
+        query.bindText(1, asset.id().toString());
+        query.bindText(2, pathToUtf8(asset.path()));
+        const auto& expected = asset.fingerprint().contentHash.digest();
+        query.bindBlob(3, expected.data(), expected.size());
+        (void)query.step();
+    }
+
     void SqliteCatalogRepository::saveAssetMetadata(
         const Asset& asset, const AssetMetadataSnapshot& snapshot)
     {
@@ -796,6 +936,7 @@ namespace darkroom {
             if (!current.step())
                 return;
         }
+        setAssetMetadataUnavailable(asset, false);
         auto remove = database_.prepare("DELETE FROM asset_metadata WHERE asset_id = ?1;");
         remove.bindText(1, asset.id().toString());
         (void)remove.step();

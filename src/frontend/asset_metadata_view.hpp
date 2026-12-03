@@ -4,6 +4,7 @@
 #include "core/asset_metadata.hpp"
 
 #include <QWidget>
+#include <functional>
 
 class QLabel;
 class QPushButton;
@@ -13,9 +14,10 @@ class QTreeWidget;
 namespace darkroom::frontend {
     class AssetMetadataView final : public QWidget {
     public:
-        explicit AssetMetadataView(QWidget* parent);
+        AssetMetadataView(QWidget* parent, std::function<void()> discoveryFinished);
         ~AssetMetadataView() override;
-        void showAsset(std::filesystem::path catalog, std::optional<Asset> asset);
+        void showAsset(std::filesystem::path catalog, std::optional<Asset> asset,
+            bool discover = true, std::optional<DiscoveredMetadata> cached = { });
 
     private:
         void start(bool retry = false);
@@ -29,5 +31,8 @@ namespace darkroom::frontend {
         QThread* active_ { nullptr };
         bool pending_ { false };
         bool retry_ { false };
+        bool discover_ { true };
+        std::optional<DiscoveredMetadata> cached_;
+        std::function<void()> discoveryFinished_;
     };
 }

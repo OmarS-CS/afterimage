@@ -142,3 +142,20 @@ Validation started from commit `8265e97`. The separate parser qualification chec
 | Windows 11, MSVC v142, x64 Release backend-only | 176 tests passed without Qt |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 179 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 176 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Library metadata filter validation
+
+The filter suite covers canonical Unicode equivalence, full case folding in Latin, Greek and Cyrillic, accent distinctions, date bounds with known and unknown offsets, and timezone-independent membership. It checks primary and deterministic companion selection, metadata conflicts and flat keyword provenance, catalog reopen and migration, revision invalidation, and matching at Photo granularity after a virtual copy is edited.
+
+The offscreen lifecycle checks exact filter entry, incomplete counts with zero and nonzero matches, original display spelling, original bytes, and preservation of an already authorized preview for a surviving selection. The 10,000-Photo in-memory benchmark measures the first page of 100 results and complete counts separately after populating the fixture. Run `darkroom-tests --gtest_filter=MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos` to reproduce it. [Filter semantics](metadata-filtering.md)
+
+Windows x86 Release measured 7.2 ms for the first page and 73.9 ms for complete counts. Ubuntu GCC x64 Release measured 8.2 ms and 74.9 ms respectively. The fixture returned 1,333 matches, 7,667 known non-matches, and 1,000 unevaluated Photos. The timings cover SQLite queries and construction of the returned page, with no source I/O.
+
+Validation started from commit `d384767`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 183 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 184 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 181 tests passed without Qt |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 181 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

@@ -48,6 +48,6 @@ The build uses XMPCore and XMPFiles with the optional C++ DOM and prebuilt plug-
 
 Exiv2 covers the format set but is GPL-licensed and was not linked. libexif was evaluated as an EXIF-only component and does not cover IPTC or XMP. Adobe's static libraries give direct access to all three standards at a boundary where Darkroom can preserve provenance. Dependency changes require parser qualification and review of the discovery version.
 
-## Next phase for review
+## Using discoveries in the Library
 
-The proposed next increment is read-only catalog search over already-discovered metadata. Start with camera make and model, capture date ranges, and flat keywords. Review exact versus case-insensitive matching, treatment of wall-clock dates with unknown offsets, and how to signal results that omit undiscovered or offline Assets. Define Photo-level matching and deduplication before indexing multiple Assets. RAW metadata, XMP sidecars and their precedence, discovery jobs, and writeback remain separate phases.
+The Library filters camera make and model, inclusive local capture dates, and flat keywords using persisted JPEG discoveries. [Photo-level resolver and filter rules](metadata-filtering.md)

@@ -1,4 +1,6 @@
 #include "sqlite_database.hpp"
+#include "core/metadata_filter.hpp"
+#include "core/photo_file_type.hpp"
 
 #include <sqlite3.h>
 
@@ -28,6 +30,48 @@ namespace darkroom {
         sqlite3* statementDatabase(sqlite3_stmt* statement) noexcept
         {
             return sqlite3_db_handle(statement);
+        }
+
+        std::string_view sqlText(sqlite3_value* value)
+        {
+            const auto* text = reinterpret_cast<const char*>(sqlite3_value_text(value));
+            if (!text)
+                throw std::bad_alloc { };
+            return { text, static_cast<std::size_t>(sqlite3_value_bytes(value)) };
+        }
+
+        void metadataKey(sqlite3_context* context, int, sqlite3_value** args) noexcept
+        {
+            try {
+                const auto key = metadataSearchKeyV1(
+                    static_cast<MetadataField>(sqlite3_value_int(args[0])), sqlText(args[1]));
+                if (key)
+                    sqlite3_result_text(
+                        context, key->data(), static_cast<int>(key->size()), SQLITE_TRANSIENT);
+            }
+            catch (const std::bad_alloc&) {
+                sqlite3_result_error_nomem(context);
+            }
+            catch (...) {
+                sqlite3_result_error(context, "Could not normalize metadata search value", -1);
+            }
+        }
+
+        void sourceKind(sqlite3_context* context, int, sqlite3_value** args) noexcept
+        {
+            try {
+                const auto type = classifyPhotoFile(std::filesystem::u8path(sqlText(args[0])));
+                sqlite3_result_int(context,
+                    type == PhotoFileType::Raw        ? 1
+                        : type == PhotoFileType::Jpeg ? 2
+                                                      : 0);
+            }
+            catch (const std::bad_alloc&) {
+                sqlite3_result_error_nomem(context);
+            }
+            catch (...) {
+                sqlite3_result_error(context, "Could not classify catalog asset path", -1);
+            }
         }
 
     } // namespace
@@ -73,6 +117,16 @@ namespace darkroom {
 
             throwSqliteError(database, foreignKeyResult, "Failed to enable SQLite foreign keys");
         }
+        constexpr auto functionFlags = SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_INNOCUOUS;
+        const auto addFunction = [&](const char* name, int parameters,
+                                     void (*function)(sqlite3_context*, int, sqlite3_value**)) {
+            const auto code = sqlite3_create_function_v2(database, name, parameters, functionFlags,
+                nullptr, function, nullptr, nullptr, nullptr);
+            if (code != SQLITE_OK)
+                throwSqliteError(database, code, "Could not register catalog function");
+        };
+        addFunction("darkroom_metadata_key_v1", 2, metadataKey);
+        addFunction("darkroom_metadata_source_v1", 1, sourceKind);
         database_ = connection.release();
     }
 

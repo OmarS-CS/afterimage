@@ -57,4 +57,4 @@ Desktop and backend tests include LittleCMS reference patches and profile valida
 
 The Qt catalog lifecycle test exercises the thumbnail cache in a temporary root. To see the fixture's source-generation and disk-hit times, run `ctest -V -R DarkroomQt.CatalogLifecycle` in a tested build environment. [Library thumbnail cache](library-thumbnail-cache.md)
 
-Metadata discovery tests run in desktop and backend-only builds. CMake 3.17 or later is required by the pinned Expat build. Both release packages include the Adobe, Expat, zlib, and RSA Data Security, Inc. MD5 Message-Digest Algorithm notices in `metadata-notices`. [Asset metadata](metadata.md)
+Metadata discovery and filtering tests run in desktop and backend-only builds. CMake 3.17 or later is required by the pinned Expat build. Release packages include the Adobe, Expat, zlib, utf8proc, and RSA Data Security, Inc. MD5 Message-Digest Algorithm notices in `metadata-notices`. [Asset metadata](metadata.md) · [Metadata filtering](metadata-filtering.md)

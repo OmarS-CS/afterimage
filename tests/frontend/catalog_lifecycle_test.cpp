@@ -21,6 +21,7 @@
 #include <QCheckBox>
 #include <QColorSpace>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDataStream>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -170,6 +171,49 @@ namespace {
             "Library Details did not persist source-scoped metadata.");
         check(library->listPhotos().front().photo.rating() == 0,
             "Embedded rating changed the catalog rating.");
+        const Photo unknown { PhotoId::generate() };
+        const Asset undiscovered { AssetId::generate(), unknown.id(), nativePath(path),
+            AssetRole::Primary, asset.fingerprint() };
+        SqliteCatalogRepository(nativePath(catalog)).addPhotoWithAssets(unknown, { undiscovered });
+        const Photo knownNonMatch { PhotoId::generate() };
+        const Asset known { AssetId::generate(), knownNonMatch.id(), nativePath(path),
+            AssetRole::Primary, asset.fingerprint() };
+        SqliteCatalogRepository(nativePath(catalog)).addPhotoWithAssets(knownNonMatch, { known });
+        library->saveAssetMetadata(known,
+            { known.id(), known.fingerprint().contentHash, metadataDiscoveryVersion,
+                { MetadataStatus::Absent, { } } });
+        auto* modelFilter = window.findChild<QLineEdit*>(QStringLiteral("metadataModel"));
+        auto* apply = window.findChild<QPushButton*>(QStringLiteral("applyMetadataFilters"));
+        auto* toggle = window.findChild<QPushButton*>(QStringLiteral("toggleMetadataFilters"));
+        auto* message = window.findChild<QLabel*>(QStringLiteral("browserMessage"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        check(modelFilter && apply && toggle && message && list && exportButton,
+            "Metadata filter controls are missing.");
+        toggle->click();
+        const auto* suggestions = modelFilter->completer()->model();
+        check(suggestions->rowCount() == 1
+                && suggestions->index(0, 0).data().toString() == QStringLiteral("D40"),
+            "Camera filter suggestions did not use original representative metadata.");
+        waitFor([&] { return exportButton->isEnabled(); },
+            "Metadata fixture preview did not authorize export.");
+        modelFilter->setText(QStringLiteral("d40"));
+        apply->click();
+        check(list->model()->rowCount() == 1 && exportButton->isEnabled(),
+            "Metadata filtering lost a matching photo or its current preview authorization.");
+        check(message->text().contains(QStringLiteral("Matching photos: 1"))
+                && message->text().contains(QStringLiteral("evaluated for 1")),
+            "Metadata filtering did not report the one unevaluated photo.");
+        check(lookup(QStringLiteral("Camera model")) == QStringLiteral("D40"),
+            "Metadata filtering changed the original camera model spelling.");
+        modelFilter->setText(QStringLiteral("another camera"));
+        apply->click();
+        check(list->model()->rowCount() == 0
+                && message->text().contains(QStringLiteral("Matching photos: 0"))
+                && message->text().contains(QStringLiteral("evaluated for 1")),
+            "A zero-match metadata query hid incomplete discovery.");
+        check(
+            !library->assetMetadata(undiscovered.id()), "Filtering discovered an unselected JPEG.");
         check(readFixture(path) == bytes, "Library Details modified the original JPEG.");
         window.closeCatalog();
     }

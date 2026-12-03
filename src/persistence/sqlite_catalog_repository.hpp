@@ -29,6 +29,10 @@ namespace darkroom {
             const std::optional<PhotoId>& afterId, const CatalogPhotoFilter& filter = { }) override;
         [[nodiscard]] std::uint32_t countPhotosThrough(
             const PhotoId& id, const CatalogPhotoFilter& filter) override;
+        [[nodiscard]] MetadataFilterCounts metadataFilterCounts(
+            const CatalogPhotoFilter& filter) override;
+        [[nodiscard]] std::vector<std::string> metadataFacetOptions(MetadataField field) override;
+        void setAssetMetadataUnavailable(const Asset& asset, bool unavailable) override;
 
         [[nodiscard]] std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) override;
         [[nodiscard]] std::optional<AssetMetadataSnapshot> findAssetMetadata(

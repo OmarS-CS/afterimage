@@ -2,6 +2,7 @@
 
 #include "core/asset.hpp"
 #include "core/asset_metadata.hpp"
+#include "core/metadata_filter.hpp"
 #include "core/photo.hpp"
 #include "core/variant.hpp"
 
@@ -33,8 +34,9 @@ namespace darkroom {
         std::optional<int> rating;
         bool favouritesOnly { false };
         std::optional<PickState> pickState;
+        MetadataFilter metadata;
 
-        [[nodiscard]] bool matches(const Photo& photo) const noexcept
+        [[nodiscard]] bool matchesCulling(const Photo& photo) const noexcept
         {
             return (!rating || photo.rating() == *rating) && (!favouritesOnly || photo.favourite())
                 && (!pickState || photo.pickState() == *pickState);
@@ -42,7 +44,8 @@ namespace darkroom {
 
         [[nodiscard]] bool active() const noexcept
         {
-            return rating.has_value() || favouritesOnly || pickState.has_value();
+            return rating.has_value() || favouritesOnly || pickState.has_value()
+                || metadata.active();
         }
     };
 
@@ -122,6 +125,14 @@ namespace darkroom {
         {
             throw std::logic_error("This catalog does not support counting filtered photos.");
         }
+        [[nodiscard]] virtual MetadataFilterCounts metadataFilterCounts(const CatalogPhotoFilter&)
+        {
+            throw std::logic_error("This catalog does not support metadata filtering.");
+        }
+        [[nodiscard]] virtual std::vector<std::string> metadataFacetOptions(MetadataField)
+        {
+            return { };
+        }
 
         [[nodiscard]] virtual std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) = 0;
         [[nodiscard]] virtual std::optional<AssetMetadataSnapshot> findAssetMetadata(const AssetId&)
@@ -129,6 +140,7 @@ namespace darkroom {
             return { };
         }
         virtual void saveAssetMetadata(const Asset&, const AssetMetadataSnapshot&) { }
+        virtual void setAssetMetadataUnavailable(const Asset&, bool) { }
 
         // Update location and observed metadata only if the reviewed asset is still current.
         [[nodiscard]] virtual bool relinkAsset(const Asset&, const Asset&)

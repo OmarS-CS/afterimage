@@ -15,10 +15,12 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -34,6 +36,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QStringListModel>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QSpinBox>
@@ -91,7 +94,11 @@ namespace darkroom::frontend {
           refreshPreviewButton_ { new QPushButton { tr("Refresh Preview"), browser_ } },
           jpegQuality_ { new QSpinBox { browser_ } }, jpegResizeEdge_ { new QSpinBox { browser_ } },
           assetList_ { new QTreeWidget { browser_ } },
-          assetMetadata_ { new AssetMetadataView { browser_ } },
+          assetMetadata_ { new AssetMetadataView { browser_,
+              [this] {
+                  if (photoFilter_.metadata.active())
+                      applyPhotoFilters();
+              } } },
           relinkAssetButton_ { new QPushButton { tr("Relink Missing Asset..."), browser_ } },
           showAllPhotos_ { new QPushButton { tr("Show all photos"), browser_ } },
           recoveryNotice_ { new QPushButton { browser_ } },
@@ -459,6 +466,7 @@ namespace darkroom::frontend {
         thumbnailDelegate_->setCatalog({ });
         pendingImport_.reset();
         photoFilter_ = { };
+        metadataFilterToggle_->setChecked(false);
         syncPhotoFilters();
         photoModel_->replace({ });
         morePhotos_ = false;
@@ -518,6 +526,7 @@ namespace darkroom::frontend {
         thumbnailDelegate_->setCatalog(catalogPath());
         pendingImport_.reset();
         photoFilter_ = { };
+        metadataFilterToggle_->setChecked(false);
         syncPhotoFilters();
         showCatalogPage(std::move(photos));
         refreshCatalogState();
@@ -732,13 +741,61 @@ namespace darkroom::frontend {
         filterPickState_->addItems(flags);
         photoPickState_->addItems(flags);
 
-        auto* filters = new QHBoxLayout { photoFilters_ };
-        filters->setContentsMargins(0, 0, 0, 0);
+        auto* filterLayout = new QVBoxLayout { photoFilters_ };
+        filterLayout->setContentsMargins(0, 0, 0, 0);
+        auto* filters = new QHBoxLayout;
+        filterLayout->addLayout(filters);
         filters->addWidget(new QLabel { tr("Filter"), photoFilters_ });
         filters->addWidget(filterRating_);
         filters->addWidget(filterPickState_);
         filters->addWidget(filterFavourites_);
+        metadataFilterToggle_ = new QPushButton(tr("Metadata filters"), photoFilters_);
+        metadataFilterToggle_->setObjectName(QStringLiteral("toggleMetadataFilters"));
+        metadataFilterToggle_->setCheckable(true);
+        filters->addWidget(metadataFilterToggle_);
         filters->addStretch();
+        metadataFilters_ = new QWidget(photoFilters_);
+        auto* metadataLayout = new QGridLayout(metadataFilters_);
+        metadataLayout->setContentsMargins(0, 0, 0, 0);
+        const std::array<QString, 5> labels { tr("Camera make"), tr("Camera model"),
+            tr("Flat keyword"), tr("From (YYYY-MM-DD)"), tr("Through (YYYY-MM-DD)") };
+        const std::array<const char*, 5> names { "metadataMake", "metadataModel", "metadataKeyword",
+            "metadataFrom", "metadataThrough" };
+        for (std::size_t i = 0; i < metadataInputs_.size(); ++i) {
+            auto* input = new QLineEdit(metadataFilters_);
+            input->setObjectName(QString::fromLatin1(names[i]));
+            if (i < 3) {
+                auto* completion = new QCompleter(input);
+                completion->setCaseSensitivity(Qt::CaseInsensitive);
+                completion->setModel(new QStringListModel(completion));
+                input->setCompleter(completion);
+            }
+            auto* label = new QLabel(labels[i], metadataFilters_);
+            label->setBuddy(input);
+            const int column = static_cast<int>(i);
+            metadataLayout->addWidget(label, 0, column);
+            metadataLayout->addWidget(input, 1, column);
+            metadataInputs_[i] = input;
+            connect(input, &QLineEdit::returnPressed, this, &MainWindow::applyPhotoFilters);
+        }
+        auto* apply = new QPushButton(tr("Apply"), metadataFilters_);
+        apply->setObjectName(QStringLiteral("applyMetadataFilters"));
+        auto* clear = new QPushButton(tr("Clear"), metadataFilters_);
+        metadataLayout->addWidget(apply, 2, 0);
+        metadataLayout->addWidget(clear, 2, 1);
+        connect(apply, &QPushButton::clicked, this, &MainWindow::applyPhotoFilters);
+        connect(clear, &QPushButton::clicked, this, [this] {
+            for (auto* input : metadataInputs_)
+                input->clear();
+            applyPhotoFilters();
+        });
+        connect(metadataFilterToggle_, &QPushButton::toggled, this, [this](bool visible) {
+            if (visible)
+                refreshMetadataFacetOptions();
+            metadataFilters_->setVisible(visible);
+        });
+        metadataFilters_->hide();
+        filterLayout->addWidget(metadataFilters_);
         browser.insertWidget(1, photoFilters_);
 
         auto* culling = new QHBoxLayout { cullingControls_ };
@@ -809,7 +866,7 @@ namespace darkroom::frontend {
         }
         try {
             const auto updated = library_->updatePhotoCulling(selected->photo.id(), change);
-            if (showingImported_ || photoFilter_.matches(updated)) {
+            if (showingImported_ || photoFilter_.matchesCulling(updated)) {
                 photoModel_->updateCulling(index, updated);
             }
             else {
@@ -827,12 +884,45 @@ namespace darkroom::frontend {
                 }
                 updatePageControls();
             }
+            if (!showingImported_ && photoFilter_.metadata.active()) {
+                metadataCounts_ = library_->metadataFilterCounts(photoFilter_);
+                updatePageControls();
+            }
         }
         catch (const std::exception& error) {
             statusBar()->showMessage(
                 tr("Could not save photo changes. %1").arg(QString::fromUtf8(error.what())), 7000);
         }
         updateCullingControls();
+    }
+
+    void MainWindow::refreshMetadataFacetOptions()
+    {
+        constexpr std::array fields { MetadataField::CameraMake, MetadataField::CameraModel,
+            MetadataField::Keyword };
+        try {
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                auto* model
+                    = static_cast<QStringListModel*>(metadataInputs_[i]->completer()->model());
+                model->setStringList({ });
+            }
+            if (!library_ || catalogBusy())
+                return;
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                QStringList values;
+                for (const auto& value : library_->metadataFacetOptions(fields[i])) {
+                    values.push_back(QString::fromStdString(value));
+                }
+                auto* model
+                    = static_cast<QStringListModel*>(metadataInputs_[i]->completer()->model());
+                model->setStringList(values);
+            }
+        }
+        catch (const std::exception& error) {
+            statusBar()->showMessage(
+                tr("Could not load metadata suggestions. %1").arg(QString::fromUtf8(error.what())),
+                7000);
+        }
     }
 
     void MainWindow::syncPhotoFilters()
@@ -844,6 +934,11 @@ namespace darkroom::frontend {
         filterFavourites_->setChecked(photoFilter_.favouritesOnly);
         filterPickState_->setCurrentIndex(
             photoFilter_.pickState ? static_cast<int>(*photoFilter_.pickState) + 1 : 0);
+        const auto& metadata = photoFilter_.metadata;
+        const std::array values { &metadata.cameraMake, &metadata.cameraModel,
+            &metadata.flatKeyword, &metadata.fromDate, &metadata.throughDate };
+        for (std::size_t i = 0; i < values.size(); ++i)
+            metadataInputs_[i]->setText(QString::fromStdString(*values[i]));
     }
 
     void MainWindow::applyPhotoFilters()
@@ -860,18 +955,26 @@ namespace darkroom::frontend {
         if (filterPickState_->currentIndex() > 0) {
             filter.pickState = static_cast<PickState>(filterPickState_->currentIndex() - 1);
         }
+        const auto input = [&](std::size_t index) {
+            return metadataInputs_[index]->text().toUtf8().toStdString();
+        };
+        filter.metadata = { input(0), input(1), input(2), input(3), input(4) };
         try {
             const auto* selected = photoModel_->photoAt(photoList_->currentIndex());
             std::optional<PhotoId> preferred;
             auto limit = pageSize;
-            if (selected && filter.matches(selected->photo)) {
+            if (selected && filter.matchesCulling(selected->photo)) {
                 preferred = selected->photo.id();
                 // Keep the matching prefix so a surviving selection stays visible without a gap.
                 limit = std::max(limit, library_->countPhotosThrough(*preferred, filter));
             }
             auto photos = library_->listPhotos(limit + 1, std::nullopt, filter);
+            const auto counts = filter.metadata.active() ? library_->metadataFilterCounts(filter)
+                                                         : MetadataFilterCounts { };
             photoFilter_ = filter;
-            showCatalogPage(std::move(photos), limit, preferred);
+            metadataCounts_ = counts;
+            const QScopedValueRollback<bool> noDiscovery(suppressMetadataDiscovery_, true);
+            showCatalogPage(std::move(photos), limit, preferred, true);
             updatePageControls();
         }
         catch (const std::exception& error) {
@@ -887,6 +990,8 @@ namespace darkroom::frontend {
             return;
         }
         try {
+            if (photoFilter_.metadata.active())
+                metadataCounts_ = library_->metadataFilterCounts(photoFilter_);
             showCatalogPage(library_->listPhotos(pageSize + 1, std::nullopt, photoFilter_));
             updatePageControls();
         }
@@ -898,12 +1003,25 @@ namespace darkroom::frontend {
     }
 
     void MainWindow::showCatalogPage(std::vector<CatalogPhotoSummary> photos, std::uint32_t limit,
-        const std::optional<PhotoId>& preferred)
+        const std::optional<PhotoId>& preferred, bool preserveDetails)
     {
         showingImported_ = false;
         morePhotos_ = photos.size() > limit;
         if (morePhotos_) {
             photos.pop_back();
+        }
+        if (preserveDetails && preferred) {
+            const auto match = std::find_if(photos.begin(), photos.end(),
+                [&](const auto& summary) { return summary.photo.id() == *preferred; });
+            if (match != photos.end()) {
+                const auto row = static_cast<int>(std::distance(photos.begin(), match));
+                const QSignalBlocker blocker(photoList_->selectionModel());
+                photoModel_->replace(photos);
+                const auto index = photoModel_->index(row, 0);
+                photoList_->setCurrentIndex(index);
+                photoList_->scrollTo(index);
+                return;
+            }
         }
         photoModel_->replace(photos);
         selectFirstPhoto(preferred);
@@ -972,6 +1090,18 @@ namespace darkroom::frontend {
                 : empty                           ? tr("This catalog has no photos.")
                                                   : QString { });
         browserMessage_->setVisible(empty || showingImported_);
+        if (!showingImported_ && photoFilter_.metadata.active()) {
+            auto message = tr("Matching photos: %1").arg(metadataCounts_.matched);
+            if (metadataCounts_.unknown != 0) {
+                message += tr(". Metadata could not be evaluated for %1 photos "
+                              "(%2 unavailable, %3 malformed).")
+                               .arg(metadataCounts_.unknown)
+                               .arg(metadataCounts_.unavailable)
+                               .arg(metadataCounts_.malformed);
+            }
+            browserMessage_->setText(message);
+            browserMessage_->show();
+        }
         showAllPhotos_->setVisible(showingImported_);
         showAllPhotos_->setText(
             photoFilter_.active() ? tr("Back to Filtered Catalog") : tr("Show all photos"));
@@ -1078,10 +1208,20 @@ namespace darkroom::frontend {
 
     void MainWindow::refreshAssetMetadata()
     {
+        const auto show = [&](const Asset& asset) {
+            const bool discover = !suppressMetadataDiscovery_ && !photoFilter_.metadata.active();
+            std::optional<DiscoveredMetadata> cached;
+            if (!discover && classifyPhotoFile(asset.path()) == PhotoFileType::Jpeg) {
+                if (auto snapshot = library_->assetMetadata(asset.id());
+                    snapshot && snapshot->discoveryVersion == metadataDiscoveryVersion) {
+                    cached = std::move(snapshot->metadata);
+                }
+            }
+            assetMetadata_->showAsset(library_->catalogPath(), asset, discover, std::move(cached));
+        };
         const auto row = assetList_->indexOfTopLevelItem(assetList_->currentItem());
         if (library_ && row >= 0 && static_cast<std::size_t>(row) < displayedAssets_.size()) {
-            assetMetadata_->showAsset(
-                library_->catalogPath(), displayedAssets_[static_cast<std::size_t>(row)]);
+            show(displayedAssets_[static_cast<std::size_t>(row)]);
             return;
         }
         const auto jpeg = std::find_if(
@@ -1089,7 +1229,7 @@ namespace darkroom::frontend {
                 return classifyPhotoFile(asset.path()) == PhotoFileType::Jpeg;
             });
         if (library_ && jpeg != displayedAssets_.end()) {
-            assetMetadata_->showAsset(library_->catalogPath(), *jpeg);
+            show(*jpeg);
             return;
         }
         assetMetadata_->showAsset({ }, { });

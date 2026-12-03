@@ -13,15 +13,26 @@ namespace darkroom {
         if (classifyPhotoFile(asset.path()) != PhotoFileType::Jpeg) {
             return { MetadataStatus::Unsupported, { } };
         }
+        const auto unavailable = [&] {
+            if (!interrupted())
+                LibrarySession::open(catalog)->setAssetMetadataUnavailable(asset, true);
+            return DiscoveredMetadata { MetadataStatus::Unavailable, { } };
+        };
         std::error_code error;
         const auto resolved = std::filesystem::canonical(asset.path(), error);
         const auto before
             = error ? std::optional<MoveSourceState> { } : readMoveSourceState(resolved);
         if (!before || interrupted())
-            return { MetadataStatus::Unavailable, { } };
+            return unavailable();
         std::vector<char> data;
-        const auto hash = Sha256FileHasher { }.hashFileWithPrefix(
-            resolved, maxMetadataHeaderBytes, data, cancelled);
+        std::optional<FileHash> hash;
+        try {
+            hash = Sha256FileHasher { }.hashFileWithPrefix(
+                resolved, maxMetadataHeaderBytes, data, cancelled);
+        }
+        catch (const std::runtime_error&) {
+            return unavailable();
+        }
         const auto stable = [&] {
             if (interrupted())
                 return false;
@@ -29,17 +40,19 @@ namespace darkroom {
             return !error && current == resolved && readMoveSourceState(resolved) == before;
         };
         if (!hash || !stable())
-            return { MetadataStatus::Unavailable, { } };
+            return unavailable();
         auto session = LibrarySession::open(catalog);
         if (const auto existing = session->assetMetadata(asset.id()); existing && !retry
             && existing->discoveryVersion == metadataDiscoveryVersion
             && existing->contentHash == *hash) {
-            return stable() ? existing->metadata
-                            : DiscoveredMetadata { MetadataStatus::Unavailable, { } };
+            if (!stable())
+                return unavailable();
+            session->setAssetMetadataUnavailable(asset, false);
+            return existing->metadata;
         }
         auto result = jpegMetadataReader()->read(data.data(), data.size());
         if (!stable())
-            return { MetadataStatus::Unavailable, { } };
+            return unavailable();
         if (result.status == MetadataStatus::Unsupported)
             result.status = MetadataStatus::Malformed;
         session->saveAssetMetadata(asset, { asset.id(), *hash, metadataDiscoveryVersion, result });

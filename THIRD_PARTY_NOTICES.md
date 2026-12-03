@@ -13,6 +13,7 @@ Darkroom's Apache 2.0 license covers the project's own source. These dependencie
 | Adobe XMP Toolkit SDK | [2025.03](https://github.com/adobe/XMP-Toolkit-SDK/releases/tag/v2025.03) | BSD 3-Clause. Darkroom links XMPCore and XMPFiles statically. |
 | Expat | [2.11.0](https://github.com/libexpat/libexpat/releases/tag/R_2_11_0) | MIT. Statically linked for metadata XML parsing. |
 | zlib | [1.4](https://github.com/madler/zlib/releases/tag/v1.4) | zlib license. Statically linked for Adobe XMP Toolkit. |
+| utf8proc | [2.12.0](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.12.0) | MIT for the static library and the Unicode data license for its tables. The package includes the upstream notice in `metadata-notices/utf8proc.txt`. |
 | RSA Data Security, Inc. MD5 Message-Digest Algorithm | Adobe SDK `third-party/zuid/interfaces/MD5.*` | RSA attribution and license reproduced in `metadata-notices/RSA-MD5.txt`. Used for the Adobe Extended XMP packet digest. |
 | GoogleTest | [v1.14.0](https://github.com/google/googletest/tree/v1.14.0) | BSD 3-Clause. Used for testing. |
 | Microsoft Visual C++ runtime | v142 release redistributable | [Microsoft redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files) |

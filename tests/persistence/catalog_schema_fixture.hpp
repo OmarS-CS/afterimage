@@ -4,8 +4,17 @@
 
 namespace darkroom::test {
 
+    inline void removeMetadataFilterStorage(SqliteDatabase& database)
+    {
+        database.execute("DROP VIEW photo_metadata_v1;"
+                         "DROP TRIGGER invalidate_metadata_on_asset_revision;"
+                         "DROP TABLE asset_metadata_unavailable;"
+                         "DROP INDEX asset_metadata_key_v1;");
+    }
+
     inline void removeAssetMetadataStorage(SqliteDatabase& database)
     {
+        removeMetadataFilterStorage(database);
         database.execute("DROP TABLE asset_metadata_origins;"
                          "DROP TABLE asset_metadata_values;"
                          "DROP TABLE asset_metadata;");

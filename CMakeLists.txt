@@ -70,6 +70,18 @@ target_include_directories(darkroom-sha256
 # Core
 # ---------------------------------------------------------
 
+FetchContent_Declare(utf8proc
+    URL https://codeload.github.com/JuliaStrings/utf8proc/tar.gz/refs/tags/v2.12.0
+    URL_HASH SHA256=f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111)
+FetchContent_GetProperties(utf8proc)
+if(NOT utf8proc_POPULATED)
+    FetchContent_Populate(utf8proc)
+endif()
+add_library(darkroom-utf8proc STATIC "${utf8proc_SOURCE_DIR}/utf8proc.c")
+target_include_directories(darkroom-utf8proc SYSTEM PUBLIC "${utf8proc_SOURCE_DIR}")
+target_compile_definitions(darkroom-utf8proc PUBLIC UTF8PROC_STATIC)
+configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "metadata-notices/utf8proc.txt" COPYONLY)
+
 add_library(darkroom-core
     src/core/uuid.cpp
     src/core/file_hash.cpp
@@ -78,6 +90,7 @@ add_library(darkroom-core
     src/core/master_tone_curve.cpp
     src/core/file_publication.cpp
     src/core/photo_file_type.cpp
+    src/core/metadata_filter.cpp
     src/core/asset.cpp
     src/core/photo.cpp
 
@@ -103,6 +116,7 @@ target_link_libraries(darkroom-core
     PRIVATE
         darkroom-sha256
         darkroom-sqlite
+        darkroom-utf8proc
 )
 
 if(WIN32)

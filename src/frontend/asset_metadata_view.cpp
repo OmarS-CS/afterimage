@@ -14,9 +14,10 @@
 #include <memory>
 
 namespace darkroom::frontend {
-    AssetMetadataView::AssetMetadataView(QWidget* parent)
+    AssetMetadataView::AssetMetadataView(QWidget* parent, std::function<void()> discoveryFinished)
         : QWidget(parent), status_(new QLabel(this)), values_(new QTreeWidget(this)),
-          retryButton_(new QPushButton(tr("Refresh metadata"), this))
+          retryButton_(new QPushButton(tr("Refresh metadata"), this)),
+          discoveryFinished_(std::move(discoveryFinished))
     {
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -47,10 +48,13 @@ namespace darkroom::frontend {
         }
     }
 
-    void AssetMetadataView::showAsset(std::filesystem::path catalog, std::optional<Asset> asset)
+    void AssetMetadataView::showAsset(std::filesystem::path catalog, std::optional<Asset> asset,
+        bool discover, std::optional<DiscoveredMetadata> cached)
     {
         catalog_ = std::move(catalog);
         asset_ = std::move(asset);
+        discover_ = discover;
+        cached_ = std::move(cached);
         start();
     }
 
@@ -69,6 +73,19 @@ namespace darkroom::frontend {
             return;
         }
         show();
+        if (!discover_ && !retry) {
+            if (cached_) {
+                showResult(*cached_);
+                if (cached_->status == MetadataStatus::Ready)
+                    status_->setText(
+                        tr("Saved metadata for %1").arg(displayPath(asset_->path().filename())));
+            }
+            else {
+                status_->setText(tr("Use Refresh metadata to discover this JPEG’s metadata."));
+                retryButton_->show();
+            }
+            return;
+        }
         status_->setText(tr("Discovering embedded metadata for %1…")
                 .arg(displayPath(asset_->path().filename())));
         if (active_)
@@ -96,6 +113,7 @@ namespace darkroom::frontend {
             }
             else {
                 showResult(*result);
+                discoveryFinished_();
             }
         });
         worker->start();

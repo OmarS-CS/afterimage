@@ -5,10 +5,15 @@
 #include "application/metadata_reader.hpp"
 #include "core/file_hasher.hpp"
 #include "core/uuid.hpp"
+#include "persistence/sqlite_catalog_repository.hpp"
 #include "../persistence/catalog_schema_fixture.hpp"
 #include "metadata_fixture.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <ctime>
+#include <iostream>
 #include <fstream>
 #include <map>
 
@@ -236,4 +241,257 @@ TEST(AssetMetadata, DiscoversLazilyAndPersistsByExactAssetContent)
     std::filesystem::remove(root.jpeg);
     EXPECT_EQ(
         discoverAssetMetadata(root.catalog, asset, false).status, MetadataStatus::Unavailable);
+}
+
+namespace {
+    MetadataValue metadataValue(Field field, std::string value)
+    {
+        return { field, std::move(value), { Standard::Xmp, MetadataLocation::Embedded, "fixture" },
+            false, { } };
+    }
+
+    Asset testAsset(const Photo& photo, const char* path, AssetRole role = AssetRole::Primary,
+        AssetId id = AssetId::generate())
+    {
+        return { id, photo.id(), path, role,
+            FileFingerprint { 0, 0, hashBytes(path, std::char_traits<char>::length(path)) } };
+    }
+
+    void saveFixture(SqliteCatalogRepository& catalog, const Asset& asset,
+        std::vector<MetadataValue> fields, MetadataStatus status = MetadataStatus::Ready)
+    {
+        catalog.saveAssetMetadata(asset,
+            { asset.id(), asset.fingerprint().contentHash, metadataDiscoveryVersion,
+                { status, std::move(fields) } });
+    }
+
+    void setTimezone(const char* zone)
+    {
+#ifdef _WIN32
+        _putenv_s("TZ", zone ? zone : "");
+        _tzset();
+#else
+        if (zone)
+            setenv("TZ", zone, 1);
+        else
+            unsetenv("TZ");
+        tzset();
+#endif
+    }
+}
+
+TEST(MetadataFilter, UsesCanonicalUnicodeAndFullLocaleIndependentFolding)
+{
+    const auto key = metadataTextKeyV1;
+    EXPECT_EQ(key("NIKON CORPORATION"), key("Nikon Corporation"));
+    EXPECT_EQ(key(u8"CAF\u00c9"), key(u8"Cafe\u0301"));
+    EXPECT_EQ(key(u8"Stra\u00dfe"), key("STRASSE"));
+    EXPECT_EQ(key(u8"\u039f\u03a3"), key(u8"\u03bf\u03c2"));
+    EXPECT_EQ(key(u8"\u041a\u0418\u0407\u0412"), key(u8"\u043a\u0438\u0457\u0432"));
+    EXPECT_NE(key(u8"Caf\u00e9"), key("Cafe"));
+    EXPECT_NE(key(u8"\uff21"), key("A"));
+    EXPECT_FALSE(key("\xc0\xaf"));
+}
+
+TEST(MetadataFilter, UsesOneRepresentativeAndAccountsForUnknowns)
+{
+    SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
+    const Photo jpeg { PhotoId::generate() };
+    const auto primary = testAsset(jpeg, "primary.JPG");
+    const auto alternate = testAsset(jpeg, "alternate.jpg", AssetRole::Companion);
+    catalog.addPhotoWithAssets(jpeg, { primary, alternate });
+    auto model = metadataValue(Field::CameraModel, "X-T1");
+    model.conflict = true;
+    model.winner = { Standard::Exif, MetadataLocation::Embedded, "Model" };
+    model.otherOrigins.push_back({ Standard::Xmp, MetadataLocation::Embedded, "tiff:Model" });
+    auto keyword = metadataValue(Field::Keyword, u8"Caf\u00e9");
+    keyword.otherOrigins.push_back({ Standard::Iptc, MetadataLocation::Embedded, "2:25" });
+    saveFixture(catalog, primary,
+        { metadataValue(Field::CameraMake, "FUJIFILM"), model, keyword,
+            metadataValue(Field::Keyword, "New York") });
+    saveFixture(catalog, alternate, { metadataValue(Field::CameraModel, "Alternate") });
+
+    const Photo raw { PhotoId::generate() };
+    const auto first = testAsset(raw, "raw-first.JpE", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000001"));
+    const auto later = testAsset(raw, "raw-later.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000002"));
+    catalog.addPhotoWithAssets(raw,
+        { testAsset(raw, "raw.NEF"), later, first,
+            testAsset(raw, "raw.thm", AssetRole::Companion,
+                *AssetId::parse("00000000-0000-0000-0000-000000000000")) });
+    saveFixture(catalog, later, { metadataValue(Field::CameraModel, "X-T1") });
+
+    const Photo absent { PhotoId::generate() };
+    const auto empty = testAsset(absent, "empty.jpg");
+    catalog.addPhotoWithAssets(absent, { empty });
+    saveFixture(catalog, empty, { }, MetadataStatus::Absent);
+    const Photo malformed { PhotoId::generate() };
+    const auto broken = testAsset(malformed, "broken.jpg");
+    catalog.addPhotoWithAssets(malformed, { broken });
+    saveFixture(catalog, broken, { model }, MetadataStatus::Malformed);
+    const Photo offline { PhotoId::generate() };
+    const auto missing = testAsset(offline, "missing.jpg");
+    catalog.addPhotoWithAssets(offline, { missing });
+    saveFixture(catalog, missing, { model });
+    catalog.setAssetMetadataUnavailable(missing, true);
+
+    CatalogPhotoFilter filter;
+    filter.metadata.cameraModel = "x-t1";
+    auto counts = catalog.metadataFilterCounts(filter);
+    EXPECT_EQ(counts.matched, 1);
+    EXPECT_EQ(counts.knownNonMatch, 1);
+    EXPECT_EQ(counts.unknown, 3);
+    EXPECT_EQ(counts.malformed, 1);
+    EXPECT_EQ(counts.unavailable, 1);
+    const auto matching = catalog.listPhotoSummaries(1, { }, filter);
+    ASSERT_EQ(matching.size(), 1u);
+    EXPECT_EQ(matching.front().photo.id(), jpeg.id());
+
+    filter.metadata.cameraModel = "Alternate";
+    EXPECT_TRUE(catalog.listPhotoSummaries(10, { }, filter).empty());
+    saveFixture(catalog, first, { metadataValue(Field::CameraModel, "D40") });
+    filter.metadata.cameraModel = "D40";
+    EXPECT_EQ(catalog.listPhotoSummaries(10, { }, filter).front().photo.id(), raw.id());
+    filter.metadata = { "fujifilm", "X-T1", u8"cafe\u0301", { }, { } };
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 1);
+    filter.metadata.flatKeyword = "York";
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 0);
+    filter.metadata.flatKeyword = "Cafe";
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 0);
+    const auto saved = catalog.findAssetMetadata(primary.id());
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(field(saved->metadata, Field::Keyword).value, u8"Caf\u00e9");
+    EXPECT_EQ(field(saved->metadata, Field::Keyword).otherOrigins.front().standard, Standard::Iptc);
+    EXPECT_TRUE(field(saved->metadata, Field::CameraModel).conflict);
+    EXPECT_EQ(catalog.metadataFacetOptions(Field::CameraModel),
+        (std::vector<std::string> { "D40", "X-T1" }));
+    EXPECT_EQ(catalog.metadataFacetOptions(Field::Keyword),
+        (std::vector<std::string> { u8"Caf\u00e9", "New York" }));
+}
+
+TEST(MetadataFilter, UsesInclusiveLocalDatesAcrossOffsetsAndHostTimezones)
+{
+    const auto* previous = std::getenv("TZ");
+    struct Restore {
+        std::optional<std::string> zone;
+        ~Restore() { setTimezone(zone ? zone->c_str() : nullptr); }
+    };
+    const Restore original { previous ? std::optional<std::string>(previous) : std::nullopt };
+    SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
+    for (const auto value : { "2026-11-01T00:02:00+14:00", "2026-11-30T23:59:59.999999-09:00",
+             "2026-11-27T14:32:17Z", "2026-11-15T12:00:00", "2026-11-30",
+             "2026-12-01T00:00:00+14:00", "2026-10-31T23:59:59-09:00", "", "undiscovered" }) {
+        const Photo photo { PhotoId::generate() };
+        const auto asset = testAsset(photo, "fixture.jpg");
+        catalog.addPhotoWithAssets(photo, { asset });
+        if (*value == '\0')
+            saveFixture(catalog, asset, { });
+        else if (std::string_view(value) != "undiscovered")
+            saveFixture(catalog, asset, { metadataValue(Field::Captured, value) });
+    }
+    CatalogPhotoFilter filter;
+    filter.metadata.fromDate = "2026-11-01";
+    filter.metadata.throughDate = "2026-11-30";
+    for (const auto zone : { "UTC0", "PST8PDT", "JST-9" }) {
+        setTimezone(zone);
+        const auto counts = catalog.metadataFilterCounts(filter);
+        EXPECT_EQ(counts.matched, 5);
+        EXPECT_EQ(counts.knownNonMatch, 3);
+        EXPECT_EQ(counts.unknown, 1);
+        EXPECT_EQ(catalog.listPhotoSummaries(10, { }, filter).size(), 5u);
+    }
+    filter.metadata.throughDate = "2026-11-31";
+    EXPECT_THROW((void)catalog.metadataFilterCounts(filter), std::invalid_argument);
+}
+
+TEST(MetadataFilter, MigratesAndReopensWithoutReadingSourcesAndRefreshesObservedChanges)
+{
+    TemporaryCatalog root;
+    const auto makeJpeg = [](const char* model) {
+        return metadataJpeg(metadataXmp(std::string("<tiff:Model>") + model + "</tiff:Model>"));
+    };
+    root.write(makeJpeg("X-T1"));
+    auto session = LibrarySession::create(root.catalog);
+    const auto result = session->importPlan(session->previewImport({ root.jpeg }));
+    ASSERT_EQ(result.imported.size(), 1u);
+    const auto id = result.imported.front().result.photoId;
+    auto asset = session->assetsForPhoto(id).front();
+    ASSERT_EQ(discoverAssetMetadata(root.catalog, asset, false).status, MetadataStatus::Ready);
+    std::filesystem::remove(root.jpeg);
+    session.reset();
+    {
+        SqliteDatabase schema12(root.catalog);
+        removeMetadataFilterStorage(schema12);
+        schema12.execute("PRAGMA user_version = 12;");
+    }
+    session = LibrarySession::open(root.catalog);
+    CatalogPhotoFilter filter;
+    filter.metadata.cameraModel = "x-t1";
+    EXPECT_EQ(session->listPhotos(10, { }, filter).size(), 1u);
+    EXPECT_EQ(session->metadataFilterCounts(filter).matched, 1);
+    const auto variant = session->variantsForPhoto(id).front();
+    auto copy = session->createVirtualCopy(variant.key.id);
+    copy.recipe.exposure = ExposureAdjustment { 12 };
+    session->setVariantRecipe(copy.key.id, copy.recipe);
+    EXPECT_EQ(session->listPhotos(10, { }, filter).size(), 1u);
+    EXPECT_EQ(
+        discoverAssetMetadata(root.catalog, asset, false).status, MetadataStatus::Unavailable);
+    EXPECT_EQ(session->metadataFilterCounts(filter).unavailable, 1);
+    root.write(makeJpeg("D40"));
+    {
+        SqliteDatabase database(root.catalog);
+        auto update = database.prepare("UPDATE assets SET content_hash = ?1 WHERE id = ?2");
+        const auto fingerprint = Sha256FileHasher { }.hashFile(root.jpeg);
+        update.bindBlob(1, fingerprint.digest().data(), fingerprint.digest().size());
+        update.bindText(2, asset.id().toString());
+        (void)update.step();
+    }
+    EXPECT_EQ(session->metadataFilterCounts(filter).unknown, 1);
+    EXPECT_FALSE(session->assetMetadata(asset.id()));
+    asset = session->assetsForPhoto(id).front();
+    ASSERT_EQ(discoverAssetMetadata(root.catalog, asset, false).status, MetadataStatus::Ready);
+    EXPECT_EQ(session->metadataFilterCounts(filter).knownNonMatch, 1);
+    filter.metadata.cameraModel = "D40";
+    EXPECT_EQ(session->listPhotos(10, { }, filter).size(), 1u);
+    EXPECT_EQ(session->countPhotosThrough(id, filter), 1u);
+    {
+        SqliteDatabase database(root.catalog);
+        database.execute("UPDATE asset_metadata SET discovery_version = discovery_version + 1;");
+    }
+    EXPECT_EQ(session->metadataFilterCounts(filter).unknown, 1);
+    EXPECT_TRUE(session->listPhotos(10, { }, filter).empty());
+    ASSERT_EQ(discoverAssetMetadata(root.catalog, asset, false).status, MetadataStatus::Ready);
+    EXPECT_EQ(session->metadataFilterCounts(filter).matched, 1);
+}
+
+TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
+{
+    SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
+    for (int i = 0; i < 10000; ++i) {
+        const Photo photo { PhotoId::generate() };
+        const auto asset = testAsset(photo, "fixture.jpg");
+        catalog.addPhotoWithAssets(photo, { asset });
+        if (i % 10 != 0)
+            saveFixture(catalog, asset,
+                { metadataValue(Field::CameraMake, "NIKON"),
+                    metadataValue(Field::CameraModel, i % 3 == 0 ? "D40" : "D50"),
+                    metadataValue(Field::Keyword, i % 2 == 0 ? "Street" : "Portrait") });
+    }
+    CatalogPhotoFilter filter;
+    filter.metadata = { "nikon", "D40", "street", { }, { } };
+    const auto start = std::chrono::steady_clock::now();
+    const auto page = catalog.listPhotoSummaries(100, { }, filter);
+    const auto paged = std::chrono::steady_clock::now();
+    const auto counts = catalog.metadataFilterCounts(filter);
+    const auto counted = std::chrono::steady_clock::now();
+    EXPECT_EQ(page.size(), 100u);
+    EXPECT_EQ(counts.matched, 1333);
+    EXPECT_EQ(counts.unknown, 1000);
+    EXPECT_EQ(counts.knownNonMatch, 7667);
+    const auto micros = [](auto delta) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(delta).count();
+    };
+    std::cout << "Metadata filter, 10,000 photos, first 100 results: " << micros(paged - start)
+              << " us, complete counts: " << micros(counted - paged) << " us\n";
 }

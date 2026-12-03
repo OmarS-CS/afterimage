@@ -1,4 +1,5 @@
 #include "catalog_schema.hpp"
+#include "core/asset_metadata.hpp"
 
 #include <algorithm>
 #include <array>
@@ -322,6 +323,49 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion12To13(SqliteDatabase& database)
+        {
+            static_assert(static_cast<int>(MetadataField::Captured) == 0
+                && static_cast<int>(MetadataField::CameraMake) == 1
+                && static_cast<int>(MetadataField::CameraModel) == 2
+                && static_cast<int>(MetadataField::Keyword) == 17);
+            database.execute(R"sql(
+                CREATE INDEX asset_metadata_key_v1 ON asset_metadata_values
+                    (asset_id, field, darkroom_metadata_key_v1(field, value))
+                    WHERE field IN (0, 1, 2, 17);
+                CREATE TABLE asset_metadata_unavailable (
+                    asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets(id) ON DELETE CASCADE
+                ) STRICT;
+                CREATE TRIGGER invalidate_metadata_on_asset_revision
+                AFTER UPDATE OF content_hash ON assets
+                WHEN NEW.content_hash <> OLD.content_hash BEGIN
+                    DELETE FROM asset_metadata WHERE asset_id = OLD.id;
+                    DELETE FROM asset_metadata_unavailable WHERE asset_id = OLD.id;
+                END;
+                CREATE VIEW photo_metadata_v1 AS
+                    SELECT ph.id AS photo_id, representative.id AS asset_id,
+                           representative.availability, snapshot.discovery_version,
+                           snapshot.status, unavailable.asset_id IS NOT NULL AS unavailable
+                    FROM photos ph
+                    LEFT JOIN assets primary_asset ON primary_asset.id = (
+                        SELECT a.id FROM assets a WHERE a.photo_id = ph.id AND a.role = 0
+                        ORDER BY a.id LIMIT 1
+                    )
+                    LEFT JOIN assets representative ON representative.id = CASE
+                        darkroom_metadata_source_v1(COALESCE(primary_asset.path, ''))
+                        WHEN 2 THEN primary_asset.id
+                        WHEN 1 THEN (
+                            SELECT c.id FROM assets c WHERE c.photo_id = ph.id AND c.role = 1
+                              AND darkroom_metadata_source_v1(c.path) = 2
+                            ORDER BY c.id LIMIT 1
+                        ) END
+                    LEFT JOIN asset_metadata snapshot ON snapshot.asset_id = representative.id
+                    LEFT JOIN asset_metadata_unavailable unavailable
+                        ON unavailable.asset_id = representative.id;
+                PRAGMA user_version = 13;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -352,7 +396,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 11> schemas;
+                std::array<std::vector<SchemaObject>, 12> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -375,6 +419,8 @@ namespace darkroom {
                 schemas[9] = readSchema(reference);
                 migrateVersion11To12(reference);
                 schemas[10] = readSchema(reference);
+                migrateVersion12To13(reference);
+                schemas[11] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -483,6 +529,9 @@ namespace darkroom {
             }
             if (version < 12) {
                 migrateVersion11To12(database);
+            }
+            if (version < 13) {
+                migrateVersion12To13(database);
             }
             transaction.commit();
         }

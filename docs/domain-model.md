@@ -10,3 +10,5 @@
 - An `AssetMetadataSnapshot` describes discovered content for one Asset and SHA-256 revision. It holds a discovery version, normalized values, provenance, and discovery status. Embedded EXIF, IPTC, and XMP retain distinct origins, and the origin model reserves a distinct sidecar location. Embedded rating and label are descriptive values separate from Photo culling state. [Asset metadata](metadata.md)
 
 See [the catalog mapping](catalog-and-persistence.md) for the stored representations and [ingestion](ingestion.md) for the grouping rules.
+
+Photo-level metadata filtering selects one representative Asset, then evaluates the persisted discovery result. Its comparison keys are derived from Asset values. The original text, capture offset, and provenance remain available to Details. [Metadata filtering](metadata-filtering.md)

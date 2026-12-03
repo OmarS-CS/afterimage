@@ -279,7 +279,7 @@ package_app() {
     cp -- "$attachment" "$bundle/sources/Corresponding-source.zip"
     for file in COPYRIGHT LICENSE.CDDL; do cp -- "$build/libraw-notices/$file" "$bundle/libraw-notices/"; done
     cp -- "$build/lcms-notices/LICENSE" "$bundle/lcms-notices/"
-    for file in Adobe-XMP.txt RSA-MD5.txt Expat.txt zlib.txt; do
+    for file in Adobe-XMP.txt RSA-MD5.txt Expat.txt zlib.txt utf8proc.txt; do
         cp -- "$build/metadata-notices/$file" "$bundle/metadata-notices/"
     done
     cp -R -- "$build/libraw-compat" "$bundle/sources/modified-libraw-files"

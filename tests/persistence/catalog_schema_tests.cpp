@@ -361,10 +361,19 @@ TEST(CatalogSchemaTests, RejectsSameColumnNamesWithoutCatalogConstraints)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    const auto triggerSql = [&] {
+        auto trigger = database.prepare(
+            "SELECT sql FROM sqlite_schema WHERE name = 'invalidate_metadata_on_asset_revision'");
+        if (!trigger.step())
+            throw std::runtime_error("Could not find the asset revision trigger");
+        return trigger.columnText(0);
+    }();
     database.execute(
+        "PRAGMA legacy_alter_table = ON;"
         "CREATE TABLE replacement AS SELECT * FROM assets;"
         "DROP TABLE assets; ALTER TABLE replacement RENAME TO assets;"
         "CREATE INDEX assets_photo_id_index ON assets(photo_id);"
         "CREATE INDEX assets_content_hash_index ON assets(hash_algorithm, content_hash);");
+    database.execute(triggerSql);
     EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
 }

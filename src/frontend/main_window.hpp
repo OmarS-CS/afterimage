@@ -17,6 +17,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QListView;
 class QMenu;
 class QModelIndex;
@@ -75,13 +76,15 @@ namespace darkroom::frontend {
         void updateImportControls();
         void showAllPhotos();
         void showCatalogPage(std::vector<CatalogPhotoSummary> photos,
-            std::uint32_t limit = pageSize, const std::optional<PhotoId>& preferred = { });
+            std::uint32_t limit = pageSize, const std::optional<PhotoId>& preferred = { },
+            bool preserveDetails = false);
         void selectFirstPhoto(const std::optional<PhotoId>& preferred = { });
         void configurePhotoCulling(QVBoxLayout& browser, QVBoxLayout& details);
         void updateCullingControls();
         void changePhotoCulling(const PhotoCullingChange& change);
         void applyPhotoFilters();
         void syncPhotoFilters();
+        void refreshMetadataFacetOptions();
         void refreshCatalogState();
         void loadMorePhotos();
         void showPhotoDetails(const QModelIndex& selected);
@@ -119,6 +122,8 @@ namespace darkroom::frontend {
         SourceInterpretation selectedInterpretation_;
         std::unique_ptr<PhotoPreviewResult> preview_;
         CatalogPhotoFilter photoFilter_;
+        MetadataFilterCounts metadataCounts_;
+        bool suppressMetadataDiscovery_ { false };
         QAction* newCatalogAction_;
         QAction* openCatalogAction_;
         QAction* closeCatalogAction_;
@@ -164,6 +169,9 @@ namespace darkroom::frontend {
         QWidget* photoFilters_;
         QWidget* cullingControls_;
         QComboBox* filterRating_;
+        std::array<QLineEdit*, 5> metadataInputs_ { };
+        QWidget* metadataFilters_ { nullptr };
+        QPushButton* metadataFilterToggle_ { nullptr };
         QCheckBox* filterFavourites_;
         QComboBox* filterPickState_;
         QComboBox* photoRating_;
