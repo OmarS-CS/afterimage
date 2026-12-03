@@ -737,6 +737,109 @@ namespace darkroom {
         return photos;
     }
 
+    std::optional<AssetMetadataSnapshot> SqliteCatalogRepository::findAssetMetadata(
+        const AssetId& id)
+    {
+        auto query = database_.prepare(R"sql(
+            SELECT m.content_hash, m.discovery_version, m.status,
+                   v.position, v.field, v.value, v.standard, v.location, v.property, v.conflict,
+                   o.standard, o.location, o.property
+            FROM asset_metadata m
+            LEFT JOIN asset_metadata_values v ON v.asset_id = m.asset_id
+            LEFT JOIN asset_metadata_origins o ON o.asset_id = v.asset_id AND o.position = v.position
+            WHERE m.asset_id = ?1 ORDER BY v.position, o.ordinal
+        )sql");
+        query.bindText(1, id.toString());
+        if (!query.step())
+            return { };
+        const auto hash = query.columnBlob(0);
+        FileHash::Digest digest { };
+        if (hash.size() != digest.size())
+            return { };
+        std::copy(hash.begin(), hash.end(), digest.begin());
+        AssetMetadataSnapshot result { id, FileHash(HashAlgorithm::Sha256, digest),
+            query.columnInt(1), { static_cast<MetadataStatus>(query.columnInt(2)), { } } };
+        const auto origin = [&](int column) {
+            return MetadataOrigin { static_cast<MetadataStandard>(query.columnInt(column)),
+                static_cast<MetadataLocation>(query.columnInt(column + 1)),
+                query.columnText(column + 2) };
+        };
+        int last = -1;
+        do {
+            if (query.columnIsNull(3))
+                break;
+            const auto position = query.columnInt(3);
+            if (position != last) {
+                result.metadata.values.push_back({ static_cast<MetadataField>(query.columnInt(4)),
+                    query.columnText(5), origin(6), query.columnInt(9) != 0, { } });
+                last = position;
+            }
+            if (!query.columnIsNull(10))
+                result.metadata.values.back().otherOrigins.push_back(origin(10));
+        } while (query.step());
+        return result;
+    }
+
+    void SqliteCatalogRepository::saveAssetMetadata(
+        const Asset& asset, const AssetMetadataSnapshot& snapshot)
+    {
+        if (asset.id() != snapshot.asset || snapshot.metadata.status > MetadataStatus::Malformed)
+            return;
+        SqliteTransaction transaction(database_);
+        {
+            auto current = database_.prepare(
+                "SELECT 1 FROM assets WHERE id = ?1 AND path = ?2 AND content_hash = ?3;");
+            current.bindText(1, asset.id().toString());
+            current.bindText(2, pathToUtf8(asset.path()));
+            const auto& expected = asset.fingerprint().contentHash.digest();
+            current.bindBlob(3, expected.data(), expected.size());
+            if (!current.step())
+                return;
+        }
+        auto remove = database_.prepare("DELETE FROM asset_metadata WHERE asset_id = ?1;");
+        remove.bindText(1, asset.id().toString());
+        (void)remove.step();
+        auto insert = database_.prepare("INSERT INTO asset_metadata VALUES (?1, ?2, ?3, ?4);");
+        insert.bindText(1, asset.id().toString());
+        const auto& digest = snapshot.contentHash.digest();
+        insert.bindBlob(2, digest.data(), digest.size());
+        insert.bindInt(3, snapshot.discoveryVersion);
+        insert.bindInt(4, static_cast<int>(snapshot.metadata.status));
+        (void)insert.step();
+        auto value = database_.prepare(
+            "INSERT INTO asset_metadata_values VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);");
+        auto source = database_.prepare(
+            "INSERT INTO asset_metadata_origins VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
+        const auto bindOrigin
+            = [](SqliteStatement& statement, int index, const MetadataOrigin& origin) {
+                  statement.bindInt(index, static_cast<int>(origin.standard));
+                  statement.bindInt(index + 1, static_cast<int>(origin.location));
+                  statement.bindText(index + 2, origin.property);
+              };
+        int position = 0;
+        for (const auto& field : snapshot.metadata.values) {
+            value.bindText(1, asset.id().toString());
+            value.bindInt(2, position);
+            value.bindInt(3, static_cast<int>(field.field));
+            value.bindText(4, field.value);
+            bindOrigin(value, 5, field.winner);
+            value.bindInt(8, field.conflict);
+            (void)value.step();
+            value.reset();
+            int ordinal = 0;
+            for (const auto& origin : field.otherOrigins) {
+                source.bindText(1, asset.id().toString());
+                source.bindInt(2, position);
+                source.bindInt(3, ordinal++);
+                bindOrigin(source, 4, origin);
+                (void)source.step();
+                source.reset();
+            }
+            ++position;
+        }
+        transaction.commit();
+    }
+
     std::vector<Asset> SqliteCatalogRepository::findAssetsForPhoto(const PhotoId& photoId)
     {
         auto statement = database_.prepare("SELECT "

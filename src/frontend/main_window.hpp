@@ -31,6 +31,7 @@ class QWidget;
 
 namespace darkroom::frontend {
 
+    class AssetMetadataView;
     class CatalogPhotoModel;
     class ImportWorker;
     class PhotoHistogramView;
@@ -84,6 +85,7 @@ namespace darkroom::frontend {
         void refreshCatalogState();
         void loadMorePhotos();
         void showPhotoDetails(const QModelIndex& selected);
+        void refreshAssetMetadata();
         void beginVariantPreview(const Variant& variant);
         void selectVariant();
         void createVirtualCopy();
@@ -151,6 +153,7 @@ namespace darkroom::frontend {
         QSpinBox* jpegQuality_;
         QSpinBox* jpegResizeEdge_;
         QTreeWidget* assetList_;
+        AssetMetadataView* assetMetadata_;
         QPushButton* relinkAssetButton_;
         QPushButton* showAllPhotos_;
         QPushButton* recoveryNotice_;

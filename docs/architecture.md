@@ -4,7 +4,7 @@
 | --- | --- |
 | [Core](../src/core) | Strong IDs, domain objects, file inspection, hashing, and no-replace publication |
 | [Catalog](../src/catalog) | Storage interfaces and query contracts |
-| [Application](../src/application) | Library sessions, import planning, placement, and recovery |
+| [Application](../src/application) | Library sessions, import planning, placement, recovery, and Asset metadata discovery |
 | [Persistence](../src/persistence) | SQLite connections, transactions, migrations, and repository queries |
 | [Composition](../src/bootstrap) | Library session creation and SQLite wiring |
 | [Imaging](../src/imaging) | Qt-free CPU white balance, exposure, master RGB tone curve, linear RGB histogram analysis, and bounded LibRaw adapter |
@@ -20,10 +20,12 @@ The preview worker accumulates a histogram from every rendered linear RGB pixel 
 
 Library thumbnail requests carry asset IDs, paths, and a disposable catalog namespace. The existing worker uses them to populate the memory and disk caches with pinned-sRGB source thumbnails. The grid maps those pixels to its current monitor profile. Authoritative previews and exports use their existing independent workers and render identities. [Library thumbnail cache](library-thumbnail-cache.md)
 
+Library Details keeps one metadata worker and the latest selection. The worker opens its own catalog session and reads the selected JPEG with a Qt-free parser adapter. A completed snapshot belongs to the Asset and is reused for a matching source digest and discovery version. Discovery and persistence are independent of import, edits, thumbnail caching, and authorizing export. [Asset metadata](metadata.md)
+
 The Qt-free color adapter owns the pinned LittleCMS transforms. New encoded RGB source interpretation converts decoded pixels into linear ROMM RGB. Native RAW enters in the same working space. The worker retains the edited float preview for destination conversion and measures the authoritative histogram before the preview downscale. Monitor association and cached ICC transforms live in the view. Export uses its own output configuration and reads the same edit semantics in float scanlines. [Color management](color-management.md)
 
 The recipe 4 curve evaluator computes its segment tangents once per render and evaluates the same scalar function independently on the three linear channels. Both preview and export call the canonical evaluator. Image quality and numerical correctness set the default. Any later interactive approximation needs an explicit preview mode, and optimization must preserve canonical output semantics.
 
 A filesystem publication and a SQLite commit are separate operations. Managed import verifies and publishes files before committing the catalog, then disarms its destination rollback guard. Export publishes a completed staging file without replacing an occupied destination. See the [ingestion](ingestion.md) and [catalog](catalog-and-persistence.md) guides for failure boundaries.
 
-[CMake](../CMakeLists.txt) links SHA-256 and SQLite into the Qt-free core. The desktop links the core, Qt Widgets, the CPU renderer, and the imaging adapter. A backend-only configuration builds the core and CPU renderer without Qt or LibRaw.
+[CMake](../CMakeLists.txt) links SHA-256 and SQLite into the Qt-free core. The desktop links the core, Qt Widgets, the CPU renderer, and the imaging and metadata adapters. A backend-only configuration builds the core, CPU renderer, and metadata discovery without Qt or LibRaw.

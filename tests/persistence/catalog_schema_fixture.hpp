@@ -4,8 +4,16 @@
 
 namespace darkroom::test {
 
+    inline void removeAssetMetadataStorage(SqliteDatabase& database)
+    {
+        database.execute("DROP TABLE asset_metadata_origins;"
+                         "DROP TABLE asset_metadata_values;"
+                         "DROP TABLE asset_metadata;");
+    }
+
     inline void removeVariantStorage(SqliteDatabase& database)
     {
+        removeAssetMetadataStorage(database);
         database.execute("DROP TRIGGER create_default_variant;"
                          "DROP TRIGGER protect_default_variant_delete;"
                          "DROP TRIGGER protect_default_variant_insert;"

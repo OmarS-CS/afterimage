@@ -31,6 +31,9 @@ namespace darkroom {
             const PhotoId& id, const CatalogPhotoFilter& filter) override;
 
         [[nodiscard]] std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) override;
+        [[nodiscard]] std::optional<AssetMetadataSnapshot> findAssetMetadata(
+            const AssetId& id) override;
+        void saveAssetMetadata(const Asset& asset, const AssetMetadataSnapshot& snapshot) override;
         [[nodiscard]] bool relinkAsset(const Asset& expected, const Asset& replacement) override;
 
         [[nodiscard]] std::vector<Asset> findAssetsByContentHash(const FileHash& hash) override;

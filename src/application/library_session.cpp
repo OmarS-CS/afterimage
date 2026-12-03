@@ -98,6 +98,17 @@ namespace darkroom {
         return repository_->findAssetsForPhoto(id);
     }
 
+    std::optional<AssetMetadataSnapshot> LibrarySession::assetMetadata(const AssetId& id) const
+    {
+        return repository_->findAssetMetadata(id);
+    }
+
+    void LibrarySession::saveAssetMetadata(
+        const Asset& asset, const AssetMetadataSnapshot& snapshot) const
+    {
+        repository_->saveAssetMetadata(asset, snapshot);
+    }
+
     Asset LibrarySession::relinkMissingAsset(
         const Asset& expected, const std::filesystem::path& replacement) const
     {

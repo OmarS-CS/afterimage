@@ -12,6 +12,8 @@
 #include "imaging/romm_rgb.hpp"
 #include "core/file_hasher.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
+#include "../persistence/catalog_schema_fixture.hpp"
+#include "../application/metadata_fixture.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -94,6 +96,7 @@ namespace {
     void makeSchemaTenFixture(const QString& catalog)
     {
         darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
+        darkroom::test::removeAssetMetadataStorage(legacy);
         legacy.execute("ALTER TABLE photo_variants DROP COLUMN encoded_color_version;"
                        "PRAGMA user_version = 10;");
     }
@@ -118,10 +121,57 @@ namespace {
     void makeSchemaNineFixture(const QString& catalog)
     {
         darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
+        darkroom::test::removeAssetMetadataStorage(legacy);
         legacy.execute("ALTER TABLE photo_variants DROP COLUMN encoded_color_version;"
                        "ALTER TABLE photo_variants DROP COLUMN raw_source_mode;"
                        "ALTER TABLE photo_variants DROP COLUMN source_version;"
                        "PRAGMA user_version = 9;");
+    }
+
+    void checkAssetMetadata(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using darkroom::frontend::nativePath;
+        const auto path = root.filePath(QStringLiteral("metadata.jpg"));
+        const auto catalog = root.filePath(QStringLiteral("metadata.db"));
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::lightGray);
+        check(image.save(path, "JPEG"), "Could not encode the metadata test photograph.");
+        auto bytes = readFixture(path);
+        const auto app = test::metadataExif("") + test::metadataXmp("<xmp:Rating>4</xmp:Rating>");
+        bytes.insert(2, QByteArray(app.data(), static_cast<int>(app.size())));
+        writeFixture(path, bytes);
+        auto library = LibrarySession::create(nativePath(catalog));
+        const auto result = library->importPlan(library->previewImport({ nativePath(path) }));
+        check(result.imported.size() == 1, "Could not import the metadata test photograph.");
+        const auto photo = result.imported.front().result.photoId;
+        const auto asset = library->assetsForPhoto(photo).front();
+        check(!library->assetMetadata(asset.id()), "Import should leave metadata undiscovered.");
+        checkSuccess(window.openCatalog(catalog), "Opening the metadata test catalog");
+        auto* values = window.findChild<QTreeWidget*>(QStringLiteral("assetMetadataValues"));
+        auto* status = window.findChild<QLabel*>(QStringLiteral("assetMetadataStatus"));
+        check(values && status, "Library Details is missing asset metadata controls.");
+        waitFor([&] { return values->topLevelItemCount() > 0; },
+            "Library Details did not show metadata.");
+        const auto lookup = [values](const QString& name) {
+            const auto found = values->findItems(name, Qt::MatchExactly);
+            return found.isEmpty() ? QString { } : found.front()->text(1);
+        };
+        check(lookup(QStringLiteral("Camera model")) == QStringLiteral("D40"),
+            "Camera model was incorrect.");
+        check(lookup(QStringLiteral("Exposure")) == QStringLiteral("1/250 s"),
+            "Shutter formatting was incorrect.");
+        check(lookup(QStringLiteral("Captured")).endsWith(QStringLiteral("(timezone unknown)")),
+            "Unknown capture offset was hidden or fabricated.");
+        check(lookup(QStringLiteral("Embedded rating")) == QStringLiteral("4"),
+            "Embedded rating was missing.");
+        const auto saved = library->assetMetadata(asset.id());
+        check(saved && saved->contentHash == Sha256FileHasher { }.hashFile(nativePath(path)),
+            "Library Details did not persist source-scoped metadata.");
+        check(library->listPhotos().front().photo.rating() == 0,
+            "Embedded rating changed the catalog rating.");
+        check(readFixture(path) == bytes, "Library Details modified the original JPEG.");
+        window.closeCatalog();
     }
 
     void checkBrowser(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
@@ -2762,6 +2812,7 @@ int main(int argc, char** argv)
         check(
             QFile::exists(first) && QFile::exists(second), "Close Catalog removed a catalog file.");
         checkBrowser(window, root, second);
+        checkAssetMetadata(window, root);
         checkImportPreview(window, root, first);
         checkImportExecution(window, root, second);
         checkManagedCopy(window, root);

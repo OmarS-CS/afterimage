@@ -55,7 +55,7 @@ function Assert-SetupPath([string]$Field, [string]$Path) {
                 'Git' { if ($version -notmatch '^git version \d') { throw 'Expected Git for Windows.' } }
                 'CMake' {
                     if ($version -notmatch '^cmake version ([0-9]+\.[0-9]+(?:\.[0-9]+)?)' -or
-                        [version]$Matches[1] -lt [version]'3.16') { throw 'CMake 3.16 or later is required.' }
+                        [version]$Matches[1] -lt [version]'3.17') { throw 'CMake 3.17 or later is required.' }
                     $ctest = Require-File (Join-Path (Split-Path -Parent $file) 'ctest.exe') 'CTest'
                     if ((Read-Tool $ctest @('--version')) -notmatch '^ctest version \d') { throw 'CTest could not be verified.' }
                 }
@@ -147,7 +147,7 @@ function Edit-LocalSettings {
         { Install-WinGetTool 'Git.Git' } 'Install Git for Windows from https://git-scm.com/download/win and select git.exe.'
     Edit-SetupDependency 'VisualStudio' 'MSVC v142 and a Windows SDK' 'Install standalone Build Tools with MSVC v142 and a Windows SDK (administrator approval may be required)?' `
         { Install-V142BuildTools } 'Install standalone Visual Studio Build Tools with the Desktop development with C++ workload, MSVC v142 (14.29), and a Windows SDK. Select the installation root.'
-    Edit-SetupDependency 'CMake' 'CMake 3.16 or later' 'Install CMake and CTest with WinGet and accept the package terms?' `
+    Edit-SetupDependency 'CMake' 'CMake 3.17 or later' 'Install CMake and CTest with WinGet and accept the package terms?' `
         { Install-WinGetTool 'Kitware.CMake' } 'Install CMake with CTest from https://cmake.org/download/, or select the copy bundled with the C++ CMake tools component.'
     Edit-SetupDependency 'Ninja' 'Ninja' 'Install Ninja with WinGet and accept the package terms?' `
         { Install-WinGetTool 'Ninja-build.Ninja' } 'Install Ninja from https://github.com/ninja-build/ninja/releases, or select the copy bundled with the C++ CMake tools component.'

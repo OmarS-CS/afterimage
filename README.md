@@ -1,12 +1,12 @@
 # Untitled Digital Darkroom
 
-Untitled Digital Darkroom is a desktop photo catalog and editor. It groups RAW originals with companion files and develops supported RAW files from native sensor data. Each photo has a default edit variant and can have virtual copies with independent exposure, rendered-RGB white balance, and master tone curves. SQLite stores the edits and the source interpretation. Variants share the photo's source files, and JPEG export creates a new file.
+Untitled Digital Darkroom is a desktop photo catalog and editor. It groups RAW originals with companion files and develops supported RAW files from native sensor data. Each photo has a default edit variant and can have virtual copies with independent exposure, rendered-RGB white balance, and master tone curves. SQLite stores the edits and the source interpretation. Library Details discovers and retains read-only EXIF, IPTC, and XMP metadata from JPEG Assets. Variants share the photo's source files, and JPEG export creates a new file.
 
 ## Requirements
 
 - **Windows:** Standalone [Visual Studio Build Tools](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#evergreen-bootstrappers) with the MSVC v142 x86/x64 toolset and a Windows SDK. An existing Visual Studio installation with those components also works. The optional developer menu runs on Windows 11.
 - **Linux:** GCC with C++17 support and the development package for libuuid, such as `uuid-dev` on Ubuntu.
-- **Both:** CMake 3.16 or later, Ninja, Git, and a matching shared QtBase 5.15.19 SDK with Qt Widgets and JPEG support. First configure downloads the pinned dependencies.
+- **Both:** CMake 3.17 or later, Ninja, Git, and a matching shared QtBase 5.15.19 SDK with Qt Widgets and JPEG support. First configure downloads the pinned dependencies.
 
 See [compatibility](docs/compatibility.md) for the supported build and runtime matrix and Qt setup.
 

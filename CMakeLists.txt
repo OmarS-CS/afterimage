@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.17)
 
 project(Darkroom
     VERSION 0.1.0
@@ -179,6 +179,21 @@ target_include_directories(darkroom-color PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/sr
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(darkroom-color PRIVATE darkroom-core lcms2)
 
+include(cmake/MetadataDependencies.cmake)
+add_library(darkroom-metadata STATIC
+    src/application/asset_metadata_discovery.cpp
+    src/application/jpeg_metadata_reader.cpp)
+target_include_directories(darkroom-metadata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(darkroom-metadata SYSTEM PRIVATE
+    "${adobe_xmp_SOURCE_DIR}" "${adobe_xmp_SOURCE_DIR}/public/include")
+target_compile_definitions(darkroom-metadata PRIVATE XMP_StaticBuild=1
+    $<$<PLATFORM_ID:Windows>:WIN_ENV=1> $<$<PLATFORM_ID:Linux>:UNIX_ENV=1>)
+target_link_libraries(darkroom-metadata PRIVATE darkroom-core XMPFilesStatic XMPCoreStatic expat zlibstatic)
+if(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(darkroom-metadata PRIVATE Threads::Threads "${CMAKE_DL_LIBS}")
+endif()
+
 if(DARKROOM_BUILD_DESKTOP)
     find_package(Qt5 5.15.19 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 
@@ -260,6 +275,7 @@ if(DARKROOM_BUILD_DESKTOP)
 
     add_library(darkroom-qt-shell STATIC
         src/frontend/catalog_photo_model.cpp
+        src/frontend/asset_metadata_view.cpp
         src/frontend/export_file.cpp
         src/frontend/import_preview_dialog.cpp
         src/frontend/import_recovery_dialog.cpp
@@ -274,7 +290,7 @@ if(DARKROOM_BUILD_DESKTOP)
         src/frontend/thumbnail_delegate.cpp
     )
     target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets
-        PRIVATE darkroom-imaging darkroom-render darkroom-color)
+        PRIVATE darkroom-imaging darkroom-render darkroom-color darkroom-metadata)
     if(WIN32)
         target_link_libraries(darkroom-qt-shell PRIVATE mscms gdi32)
     elseif(UNIX)
@@ -331,6 +347,7 @@ if(DARKROOM_BUILD_TESTS)
         tests/application/import_batch_planner_tests.cpp
         tests/application/batch_import_service_tests.cpp
         tests/application/library_session_tests.cpp
+        tests/application/asset_metadata_tests.cpp
 
         tests/persistence/sqlite_database_tests.cpp
         tests/persistence/catalog_schema_tests.cpp
@@ -349,6 +366,7 @@ if(DARKROOM_BUILD_TESTS)
             darkroom-core
             darkroom-render
             darkroom-color
+            darkroom-metadata
             lcms2
             GTest::gtest_main
     )

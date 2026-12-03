@@ -127,3 +127,18 @@ The performance fixture generates a 128 × 64 thumbnail from a synthetic 2048 ×
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 173 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 174 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 171 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Asset metadata discovery validation
+
+The metadata tests build controlled JPEG metadata segments for EXIF, IPTC, XMP, and Extended XMP. They cover field-level precedence, independent origins, overlapping keywords, GPS, local capture time with subseconds and signed offsets, and damaged APP, TIFF, IPTC, and XML input. Catalog tests verify lazy schema-11 migration, snapshot replacement by source digest and discovery version, transaction rollback, virtual-copy independence, and original-file hashes.
+
+The offscreen lifecycle embeds metadata into a decodable JPEG, imports it, and opens Library Details. It checks photographer-facing shutter and capture-time formatting, persisted metadata, a separate catalog rating, and byte-for-byte preservation of the source. [Discovery rules](metadata.md)
+
+Validation started from commit `8265e97`. The separate parser qualification checked the original embedded standards against Adobe's reconciled JPEG view and confirmed that the source hashes survived both ordinary and malformed XMP reads.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 178 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 176 tests passed without Qt |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 179 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 176 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

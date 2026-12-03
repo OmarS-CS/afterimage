@@ -6,7 +6,7 @@
 | Windows 7 SP1 | Runtime validation for the Windows 11-tested x64 Release build |
 | Ubuntu 24.04 x64 | GCC 13, Debug and Release |
 
-Use C++17, CMake 3.16 or later, Ninja, and shared QtBase 5.15.19. The pinned dependency revisions and archive hashes are in [CMakeLists.txt](../CMakeLists.txt). The desktop uses LibRaw 0.22.3 as a shared library. Optional LibRaw integrations such as RawSpeed, the Adobe DNG SDK, and OpenMP are disabled.
+Use C++17, CMake 3.17 or later, Ninja, and shared QtBase 5.15.19. Expat 2.11.0 requires the CMake floor. The desktop uses LibRaw 0.22.3 as a shared library. Optional LibRaw integrations such as RawSpeed, the Adobe DNG SDK, and OpenMP are disabled. [Main dependency pins](../CMakeLists.txt) · [Metadata pins](metadata.md#parser-and-limits)
 
 The color adapter statically links the base LittleCMS 2.19 engine. On Linux, colord discovery uses the optional `gdbus` runtime client. X11 and XRandR development files optionally enable the XCB session profile reader, which uses the host's X11 runtime libraries. The sRGB fallback is built in. [Color management](color-management.md)
 

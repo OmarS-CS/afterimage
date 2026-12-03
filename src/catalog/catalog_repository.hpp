@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/asset.hpp"
+#include "core/asset_metadata.hpp"
 #include "core/photo.hpp"
 #include "core/variant.hpp"
 
@@ -123,6 +124,11 @@ namespace darkroom {
         }
 
         [[nodiscard]] virtual std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) = 0;
+        [[nodiscard]] virtual std::optional<AssetMetadataSnapshot> findAssetMetadata(const AssetId&)
+        {
+            return { };
+        }
+        virtual void saveAssetMetadata(const Asset&, const AssetMetadataSnapshot&) { }
 
         // Update location and observed metadata only if the reviewed asset is still current.
         [[nodiscard]] virtual bool relinkAsset(const Asset&, const Asset&)

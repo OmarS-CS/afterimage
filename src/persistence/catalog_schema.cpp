@@ -287,6 +287,41 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion11To12(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE asset_metadata (
+                    asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                    content_hash BLOB NOT NULL CHECK(length(content_hash) = 32),
+                    discovery_version INTEGER NOT NULL CHECK(discovery_version > 0),
+                    status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 2)
+                ) STRICT;
+                CREATE TABLE asset_metadata_values (
+                    asset_id TEXT NOT NULL REFERENCES asset_metadata(asset_id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 511),
+                    field INTEGER NOT NULL CHECK(field BETWEEN 0 AND 21),
+                    value TEXT NOT NULL CHECK(length(value) BETWEEN 1 AND 8192),
+                    standard INTEGER NOT NULL CHECK(standard BETWEEN 0 AND 2),
+                    location INTEGER NOT NULL CHECK(location BETWEEN 0 AND 1),
+                    property TEXT NOT NULL CHECK(length(property) BETWEEN 1 AND 256),
+                    conflict INTEGER NOT NULL CHECK(conflict IN (0, 1)),
+                    PRIMARY KEY(asset_id, position)
+                ) STRICT;
+                CREATE TABLE asset_metadata_origins (
+                    asset_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 511),
+                    standard INTEGER NOT NULL CHECK(standard BETWEEN 0 AND 2),
+                    location INTEGER NOT NULL CHECK(location BETWEEN 0 AND 1),
+                    property TEXT NOT NULL CHECK(length(property) BETWEEN 1 AND 256),
+                    PRIMARY KEY(asset_id, position, ordinal),
+                    FOREIGN KEY(asset_id, position) REFERENCES asset_metadata_values(asset_id, position)
+                        ON DELETE CASCADE
+                ) STRICT;
+                PRAGMA user_version = 12;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -317,7 +352,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 10> schemas;
+                std::array<std::vector<SchemaObject>, 11> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -338,6 +373,8 @@ namespace darkroom {
                 schemas[8] = readSchema(reference);
                 migrateVersion10To11(reference);
                 schemas[9] = readSchema(reference);
+                migrateVersion11To12(reference);
+                schemas[10] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -443,6 +480,9 @@ namespace darkroom {
             }
             if (version < 11) {
                 migrateVersion10To11(database);
+            }
+            if (version < 12) {
+                migrateVersion11To12(database);
             }
             transaction.commit();
         }

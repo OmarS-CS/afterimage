@@ -221,7 +221,7 @@ configure() {
     fi
     verify_build || return
     cmake -S "$source" -B "$build" -G Ninja "-DCMAKE_BUILD_TYPE:STRING=$mode" \
-        "-DQt5_DIR:PATH=$qt/lib/cmake/Qt5" -DDARKROOM_BUILD_DESKTOP:BOOL=ON +        -DDARKROOM_BUILD_TESTS:BOOL=ON
+        "-DQt5_DIR:PATH=$qt/lib/cmake/Qt5" -DDARKROOM_BUILD_DESKTOP:BOOL=ON -DDARKROOM_BUILD_TESTS:BOOL=ON
 }
 
 verify_cache() {
@@ -272,12 +272,16 @@ package_app() {
     run_tests
     local bundle="$temporary/app"
     mkdir -p -- "$bundle/bin" "$bundle/lib" "$bundle/plugins/platforms" \
-        "$bundle/plugins/imageformats" "$bundle/libraw-notices" "$bundle/lcms-notices" "$bundle/sources"
+        "$bundle/plugins/imageformats" "$bundle/libraw-notices" "$bundle/lcms-notices" \
+        "$bundle/metadata-notices" "$bundle/sources"
     cp -p -- "$build/darkroom" "$bundle/bin/"
     cp -p -- "$build/libdarkroom-libraw.so" "$bundle/lib/"
     cp -- "$attachment" "$bundle/sources/Corresponding-source.zip"
     for file in COPYRIGHT LICENSE.CDDL; do cp -- "$build/libraw-notices/$file" "$bundle/libraw-notices/"; done
     cp -- "$build/lcms-notices/LICENSE" "$bundle/lcms-notices/"
+    for file in Adobe-XMP.txt RSA-MD5.txt Expat.txt zlib.txt; do
+        cp -- "$build/metadata-notices/$file" "$bundle/metadata-notices/"
+    done
     cp -R -- "$build/libraw-compat" "$bundle/sources/modified-libraw-files"
     cp -L -- "$qt/plugins/platforms/libqxcb.so" "$bundle/plugins/platforms/"
     cp -L -- "$qt/plugins/platforms/libqoffscreen.so" "$bundle/plugins/platforms/"

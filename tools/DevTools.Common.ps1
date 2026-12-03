@@ -325,7 +325,7 @@ function Test-LocalSettings {
             catch { $missing.Add("$tool (could not run)"); continue }
             if ($tool -eq 'CMake' -and
                 ($versionText -notmatch 'cmake version ([0-9]+\.[0-9]+(?:\.[0-9]+)?)' -or
-                    [version]$Matches[1] -lt [version]'3.16')) { $missing.Add('CMake 3.16+') }
+                    [version]$Matches[1] -lt [version]'3.17')) { $missing.Add('CMake 3.17+') }
         }
     }
     if (-not (Get-VsSetup $settings.VisualStudio)) { $missing.Add('MSVC v142 x86/x64') }

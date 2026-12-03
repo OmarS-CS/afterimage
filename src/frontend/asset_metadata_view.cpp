@@ -1,0 +1,188 @@
+#include "asset_metadata_view.hpp"
+#include "application/asset_metadata_discovery.hpp"
+#include "core/photo_file_type.hpp"
+#include "qt_path.hpp"
+
+#include <QHeaderView>
+#include <QLabel>
+#include <QPushButton>
+#include <QThread>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+#include <array>
+#include <memory>
+
+namespace darkroom::frontend {
+    AssetMetadataView::AssetMetadataView(QWidget* parent)
+        : QWidget(parent), status_(new QLabel(this)), values_(new QTreeWidget(this)),
+          retryButton_(new QPushButton(tr("Refresh metadata"), this))
+    {
+        auto* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        status_->setTextFormat(Qt::PlainText);
+        status_->setWordWrap(true);
+        status_->setObjectName(QStringLiteral("assetMetadataStatus"));
+        layout->addWidget(status_);
+        values_->setObjectName(QStringLiteral("assetMetadataValues"));
+        values_->setAccessibleName(tr("Embedded asset metadata"));
+        values_->setHeaderLabels({ tr("Metadata"), tr("Value") });
+        values_->setRootIsDecorated(false);
+        values_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        values_->setMaximumHeight(174);
+        values_->hide();
+        layout->addWidget(values_);
+        retryButton_->setObjectName(QStringLiteral("refreshAssetMetadata"));
+        retryButton_->hide();
+        layout->addWidget(retryButton_, 0, Qt::AlignLeft);
+        connect(retryButton_, &QPushButton::clicked, this, [this] { start(true); });
+        hide();
+    }
+
+    AssetMetadataView::~AssetMetadataView()
+    {
+        if (active_) {
+            active_->requestInterruption();
+            active_->wait();
+        }
+    }
+
+    void AssetMetadataView::showAsset(std::filesystem::path catalog, std::optional<Asset> asset)
+    {
+        catalog_ = std::move(catalog);
+        asset_ = std::move(asset);
+        start();
+    }
+
+    void AssetMetadataView::start(bool retry)
+    {
+        values_->clear();
+        values_->hide();
+        retryButton_->hide();
+        if (active_) {
+            active_->requestInterruption();
+            pending_ = true;
+            retry_ = retry;
+        }
+        if (!asset_ || classifyPhotoFile(asset_->path()) != PhotoFileType::Jpeg) {
+            hide();
+            return;
+        }
+        show();
+        status_->setText(tr("Discovering embedded metadata for %1…")
+                .arg(displayPath(asset_->path().filename())));
+        if (active_)
+            return;
+        const auto result = std::make_shared<DiscoveredMetadata>(
+            DiscoveredMetadata { MetadataStatus::Unavailable, { } });
+        auto* worker = QThread::create([catalog = catalog_, asset = *asset_, result, retry] {
+            try {
+                *result = discoverAssetMetadata(catalog, asset, retry,
+                    [] { return QThread::currentThread()->isInterruptionRequested(); });
+            }
+            catch (const std::exception&) {
+                // A source or catalog failure is local to the metadata view.
+            }
+        });
+        worker->setParent(this);
+        active_ = worker;
+        connect(worker, &QThread::finished, this, [this, worker, result] {
+            worker->wait();
+            worker->deleteLater();
+            active_ = nullptr;
+            if (pending_) {
+                pending_ = false;
+                start(retry_);
+            }
+            else {
+                showResult(*result);
+            }
+        });
+        worker->start();
+    }
+
+    void AssetMetadataView::showResult(const DiscoveredMetadata& result)
+    {
+        if (!asset_)
+            return;
+        const std::array<QString, 22> labels { { tr("Captured"), tr("Camera make"),
+            tr("Camera model"), tr("Lens make"), tr("Lens model"), tr("Exposure"), tr("Aperture"),
+            tr("ISO"), tr("Focal length"), tr("Exposure compensation"), tr("Flash"), tr("Title"),
+            tr("Caption"), tr("Creator"), tr("Copyright"), tr("Embedded rating"), tr("Label"),
+            tr("Keywords"), tr("Hierarchical keywords"), tr("Latitude"), tr("Longitude"),
+            tr("Altitude") } };
+        std::array<QString, 22> displayed;
+        for (const auto& item : result.values) {
+            const auto field = static_cast<std::size_t>(item.field);
+            if (field >= displayed.size())
+                continue;
+            auto text = QString::fromUtf8(item.value.data(), static_cast<int>(item.value.size()));
+            const auto rationalDecimal = [&] {
+                const auto slash = text.indexOf(QLatin1Char('/'));
+                if (slash >= 0 && text.mid(slash + 1).toDouble() != 0) {
+                    return QString::number(
+                        text.left(slash).toDouble() / text.mid(slash + 1).toDouble());
+                }
+                return text;
+            };
+            switch (item.field) {
+            case MetadataField::Captured:
+                if (text.size() > 10 && !text.endsWith(QLatin1Char('Z'))
+                    && !text.mid(19).contains(QLatin1Char('+'))
+                    && !text.mid(19).contains(QLatin1Char('-')))
+                    text += tr(" (timezone unknown)");
+                text.replace(QLatin1Char('T'), QLatin1Char(' '));
+                break;
+            case MetadataField::ExposureTime:
+                text = tr("%1 s").arg(text);
+                break;
+            case MetadataField::Aperture:
+                text = tr("f/%1").arg(rationalDecimal());
+                break;
+            case MetadataField::FocalLength:
+                text = tr("%1 mm").arg(rationalDecimal());
+                break;
+            case MetadataField::ExposureCompensation:
+                text = tr("%1 EV").arg(rationalDecimal());
+                break;
+            case MetadataField::Altitude:
+                text = tr("%1 m").arg(text);
+                break;
+            case MetadataField::Flash:
+                text = text == QLatin1String("1") ? tr("Fired") : tr("Did not fire");
+                break;
+            default:
+                break;
+            }
+            if (!displayed[field].isEmpty())
+                displayed[field] += QStringLiteral(", ");
+            displayed[field] += text;
+        }
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            if (!displayed[i].isEmpty()) {
+                auto* row = new QTreeWidgetItem(values_, { labels[i], displayed[i] });
+                row->setToolTip(1, displayed[i].toHtmlEscaped());
+            }
+        }
+        values_->setVisible(values_->topLevelItemCount() != 0);
+        const auto name = displayPath(asset_->path().filename());
+        switch (result.status) {
+        case MetadataStatus::Ready:
+            status_->setText(tr("Embedded metadata for %1").arg(name));
+            break;
+        case MetadataStatus::Absent:
+            status_->setText(tr("No supported embedded metadata in %1.").arg(name));
+            break;
+        case MetadataStatus::Malformed:
+            status_->setText(tr("Some metadata in %1 could not be read.").arg(name));
+            break;
+        case MetadataStatus::Unavailable:
+            status_->setText(tr("Metadata for %1 is unavailable.").arg(name));
+            break;
+        case MetadataStatus::Unsupported:
+            status_->setText(tr("Metadata discovery is unavailable for %1.").arg(name));
+            break;
+        }
+        retryButton_->show();
+    }
+}

@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "asset_metadata_view.hpp"
 #include "catalog_photo_model.hpp"
 #include "import_preview_dialog.hpp"
 #include "import_recovery_dialog.hpp"
@@ -8,6 +9,7 @@
 #include "photo_preview.hpp"
 #include "thumbnail_delegate.hpp"
 #include "qt_path.hpp"
+#include "core/photo_file_type.hpp"
 
 #include <QAction>
 #include <QCheckBox>
@@ -73,8 +75,7 @@ namespace darkroom::frontend {
           thumbnailDelegate_ { new ThumbnailDelegate { *photoList_, *photoModel_ } },
           loadMore_ { new QPushButton { tr("Load more photos"), browser_ } },
           browserMessage_ { new QLabel { browser_ } }, detailsMessage_ { new QLabel { browser_ } },
-          rawMetadata_ { new QLabel { browser_ } },
-          rawSourceStatus_ { new QLabel { browser_ } },
+          rawMetadata_ { new QLabel { browser_ } }, rawSourceStatus_ { new QLabel { browser_ } },
           companionFallback_ { new QPushButton { tr("Use companion fallback"), browser_ } },
           embeddedFallback_ { new QPushButton { tr("Use embedded fallback"), browser_ } },
           retryNativeRaw_ { new QPushButton { tr("Use RAW sensor"), browser_ } },
@@ -88,9 +89,9 @@ namespace darkroom::frontend {
           masterCurveButton_ { new QPushButton { tr("Master Tone Curve..."), browser_ } },
           exportJpegButton_ { new QPushButton { tr("Export JPEG..."), browser_ } },
           refreshPreviewButton_ { new QPushButton { tr("Refresh Preview"), browser_ } },
-          jpegQuality_ { new QSpinBox { browser_ } },
-          jpegResizeEdge_ { new QSpinBox { browser_ } },
+          jpegQuality_ { new QSpinBox { browser_ } }, jpegResizeEdge_ { new QSpinBox { browser_ } },
           assetList_ { new QTreeWidget { browser_ } },
+          assetMetadata_ { new AssetMetadataView { browser_ } },
           relinkAssetButton_ { new QPushButton { tr("Relink Missing Asset..."), browser_ } },
           showAllPhotos_ { new QPushButton { tr("Show all photos"), browser_ } },
           recoveryNotice_ { new QPushButton { browser_ } },
@@ -356,10 +357,13 @@ namespace darkroom::frontend {
         assetList_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         assetList_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         assetLayout->addWidget(assetList_, 1);
+        assetLayout->addWidget(assetMetadata_);
         relinkAssetButton_->setObjectName(QStringLiteral("relinkAsset"));
         assetLayout->addWidget(relinkAssetButton_, 0, Qt::AlignLeft);
         connect(
             assetList_, &QTreeWidget::currentItemChanged, this, &MainWindow::updateRelinkControl);
+        connect(
+            assetList_, &QTreeWidget::currentItemChanged, this, &MainWindow::refreshAssetMetadata);
         connect(
             relinkAssetButton_, &QPushButton::clicked, this, &MainWindow::chooseAssetReplacement);
         panes->setStretchFactor(1, 2);
@@ -1019,6 +1023,7 @@ namespace darkroom::frontend {
         rawMetadata_->hide();
         displayedAssets_.clear();
         assetList_->clear();
+        refreshAssetMetadata();
         updateRelinkControl();
         updateCullingControls();
         updateEditControls();
@@ -1052,6 +1057,7 @@ namespace darkroom::frontend {
             }
             detailsMessage_->setText(tr("No primary asset is recorded for this photo."));
             detailsMessage_->setVisible(!hasPrimary);
+            refreshAssetMetadata();
             variantSelector_->setCurrentIndex(active);
             beginVariantPreview(variants[static_cast<std::size_t>(active)]);
         }
@@ -1062,11 +1068,31 @@ namespace darkroom::frontend {
             updateEditControls();
             displayedAssets_.clear();
             assetList_->clear();
+            refreshAssetMetadata();
             detailsMessage_->setText(
                 tr("Could not load photo details. %1").arg(QString::fromUtf8(error.what())));
             detailsMessage_->show();
             photoPreview_->showPreview({ }, tr("Could not load preview."));
         }
+    }
+
+    void MainWindow::refreshAssetMetadata()
+    {
+        const auto row = assetList_->indexOfTopLevelItem(assetList_->currentItem());
+        if (library_ && row >= 0 && static_cast<std::size_t>(row) < displayedAssets_.size()) {
+            assetMetadata_->showAsset(
+                library_->catalogPath(), displayedAssets_[static_cast<std::size_t>(row)]);
+            return;
+        }
+        const auto jpeg = std::find_if(
+            displayedAssets_.begin(), displayedAssets_.end(), [](const Asset& asset) {
+                return classifyPhotoFile(asset.path()) == PhotoFileType::Jpeg;
+            });
+        if (library_ && jpeg != displayedAssets_.end()) {
+            assetMetadata_->showAsset(library_->catalogPath(), *jpeg);
+            return;
+        }
+        assetMetadata_->showAsset({ }, { });
     }
 
     void MainWindow::beginVariantPreview(const Variant& variant)

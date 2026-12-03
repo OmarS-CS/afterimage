@@ -55,4 +55,6 @@ The worker creates a unique temporary file in the destination directory, writes 
 
 The implemented order is source interpretation, rendered-RGB white balance, exposure, master point tone curve, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline.
 
-Color Management v1 adds versioned encoded-color interpretation and destination transforms. The Library offers list and grid views, filters, import review, and a persistent source-thumbnail cache. The proposed next phase is read-only source metadata discovery for a small set of EXIF, IPTC, and XMP fields. Field scope, supported sources, precedence, and persistence require review before implementation. A display-referred histogram remains a separate semantic decision.
+Color Management v1 adds versioned encoded-color interpretation and destination transforms. The Library offers list and grid views, filters, import review, a persistent source-thumbnail cache, and read-only EXIF, IPTC, and XMP discovery for JPEG Assets. The proposed next phase is read-only search over discovered metadata. [Phase scope and decisions](metadata.md#next-phase-for-review)
+
+A display-referred histogram remains a separate semantic decision.
