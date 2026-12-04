@@ -21,15 +21,20 @@ namespace darkroom::test {
             + integerBytes(static_cast<std::uint32_t>(payload.size() + 2), 2, false) + payload;
     }
 
-    inline std::string metadataXmp(std::string_view properties)
+    inline std::string xmpPacket(std::string_view properties)
     {
-        const auto packet = std::string(R"xml(<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        return std::string(R"xml(<x:xmpmeta xmlns:x="adobe:ns:meta/">
             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
               xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/"
               xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:lr="http://ns.adobe.com/lightroom/1.0/">)xml")
             + std::string(properties) + "</rdf:Description></rdf:RDF></x:xmpmeta>";
-        return jpegSegment(0xe1, std::string("http://ns.adobe.com/xap/1.0/") + '\0' + packet);
+    }
+
+    inline std::string metadataXmp(std::string_view properties)
+    {
+        return jpegSegment(
+            0xe1, std::string("http://ns.adobe.com/xap/1.0/") + '\0' + xmpPacket(properties));
     }
 
     inline std::string metadataIptc(std::string datasets)

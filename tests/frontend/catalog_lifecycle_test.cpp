@@ -200,6 +200,30 @@ namespace {
             "Camera filter suggestions did not use original representative metadata.");
         waitFor([&] { return exportButton->isEnabled(); },
             "Metadata fixture preview did not authorize export.");
+        auto* refresh = window.findChild<QPushButton*>(QStringLiteral("refreshAssetMetadata"));
+        check(refresh, "Metadata refresh is missing.");
+        const auto sidecar = path + QStringLiteral(".XMP");
+        const auto packet = QByteArray::fromStdString(test::xmpPacket(
+            "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\"/></rdf:Alt></dc:description>"
+            "<xmp:Rating>2</xmp:Rating><dc:subject><rdf:Bag>"
+            "<rdf:li>Sidecar keyword</rdf:li></rdf:Bag></dc:subject>"));
+        writeFixture(sidecar, packet);
+        refresh->click();
+        waitFor([&] { return lookup(QStringLiteral("Keywords")) == QStringLiteral("Sidecar keyword"); },
+            "Library Details did not show the sidecar keyword.");
+        check(lookup(QStringLiteral("Caption")) == QStringLiteral("(empty)")
+                && lookup(QStringLiteral("Embedded rating")) == QStringLiteral("2")
+                && exportButton->isEnabled(),
+            "Sidecar precedence or preview authorization is incorrect.");
+        check(readFixture(sidecar) == packet && readFixture(path) == bytes,
+            "Sidecar discovery wrote to the image or sidecar.");
+        check(QFile::remove(sidecar), "The sidecar fixture could not be removed.");
+        refresh->click();
+        waitFor([&] { return lookup(QStringLiteral("Embedded rating")) == QStringLiteral("4"); },
+            "A missing sidecar did not restore embedded metadata.");
+        check(lookup(QStringLiteral("XMP sidecar")).contains(QStringLiteral("missing"))
+                && exportButton->isEnabled(),
+            "Sidecar removal was not diagnosed or invalidated the preview.");
         modelFilter->setText(QStringLiteral("d40"));
         apply->click();
         check(list->model()->rowCount() == 1 && exportButton->isEnabled(),
@@ -1557,6 +1581,11 @@ namespace {
         };
         const auto original = fixture("2026:11:27 14:32:17", 257);
         writeFixture(path, original);
+        const auto sidecar = root.filePath(QStringLiteral("metadata-camera.xmp"));
+        const auto packet = QByteArray::fromStdString(test::xmpPacket(
+            "<dc:subject><rdf:Bag><rdf:li>RAW sidecar</rdf:li></rdf:Bag></dc:subject>"
+            "<exif:FNumber>64/1</exif:FNumber>"));
+        writeFixture(sidecar, packet);
         const auto source = nativePath(path);
         const auto catalog = nativePath(catalogPath);
         auto session = LibrarySession::create(catalog);
@@ -1594,6 +1623,10 @@ namespace {
                     after.image->pixels.begin(), equal),
             "RAW metadata discovery changed render output.");
         check(readFixture(path) == original, "RAW metadata discovery modified the original.");
+        const auto keywords = values->findItems(QStringLiteral("Keywords"), Qt::MatchExactly);
+        check(keywords.size() == 1 && keywords.front()->text(1) == QStringLiteral("RAW sidecar")
+                && readFixture(sidecar) == packet,
+            "RAW sidecar discovery failed or modified the source sidecar.");
         const auto lensRows = values->findItems(QStringLiteral("Lens model"), Qt::MatchExactly);
         check(lensRows.size() == 1 && lensRows.front()->text(1) == QStringLiteral("Original Lens"),
             "Library Details did not display the source lens name.");

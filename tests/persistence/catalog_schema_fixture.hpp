@@ -4,8 +4,15 @@
 
 namespace darkroom::test {
 
+    inline void dropSidecarStorage(SqliteDatabase& database)
+    {
+        database.execute("DROP VIEW photo_xmp_v1; DROP TABLE asset_xmp_values;"
+                         "DROP TABLE asset_xmp_sidecars;");
+    }
+
     inline void dropLensEvidenceStorage(SqliteDatabase& database)
     {
+        dropSidecarStorage(database);
         auto sql = [&] {
             auto query = database.prepare(
                 "SELECT sql FROM sqlite_schema WHERE name = 'photo_metadata_sources_v3'");
@@ -22,6 +29,7 @@ namespace darkroom::test {
 
     inline void dropCaptureSettingsStorage(SqliteDatabase& database)
     {
+        dropSidecarStorage(database);
         database.execute("DROP TABLE asset_lens_evidence;"
                          "DROP VIEW photo_metadata_fields_v3;"
                          "DROP VIEW photo_metadata_sources_v3;"

@@ -41,4 +41,4 @@ The observed numeric systems include Canon LensType, the Leica lens code with fr
 
 ## Next phase for review
 
-Proposed next is read-only XMP sidecar discovery. Review deterministic sidecar association and filename conventions, the first supported file types and field set, independent sidecar revision tracking, field-specific precedence for deliberate descriptive edits, and behavior for missing or conflicting sidecars.
+Read-only XMP sidecar discovery overlays the approved descriptive fields with independent source tracking. See the [sidecar policy and next phase for review](xmp-sidecars.md).

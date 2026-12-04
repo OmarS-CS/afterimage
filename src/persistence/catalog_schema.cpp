@@ -550,6 +550,42 @@ namespace darkroom {
             database.execute("PRAGMA user_version = 16;");
         }
 
+        void migrateVersion16To17(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE asset_xmp_sidecars (
+                    asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                    image_path TEXT NOT NULL CHECK(length(image_path) > 0),
+                    path TEXT NOT NULL CHECK(length(path) > 0),
+                    content_hash BLOB CHECK(content_hash IS NULL OR length(content_hash) = 32),
+                    discovery_version INTEGER NOT NULL CHECK(discovery_version > 0),
+                    status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 4),
+                    CHECK(status <> 0 OR content_hash IS NOT NULL)
+                ) STRICT;
+                CREATE UNIQUE INDEX asset_xmp_ready_path ON asset_xmp_sidecars(path)
+                    WHERE status = 0;
+                CREATE TABLE asset_xmp_values (
+                    asset_id TEXT NOT NULL REFERENCES asset_xmp_sidecars(asset_id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 511),
+                    field INTEGER NOT NULL CHECK(field BETWEEN 11 AND 17),
+                    value TEXT NOT NULL CHECK(length(value) <= 8192),
+                    property TEXT NOT NULL CHECK(length(property) > 0),
+                    PRIMARY KEY(asset_id, position)
+                ) STRICT;
+                CREATE INDEX asset_xmp_keyword_v1 ON asset_xmp_values(
+                    asset_id, darkroom_metadata_key_v1(field, value)) WHERE field = 17;
+                CREATE VIEW photo_xmp_v1 AS
+                    SELECT m.photo_id, s.asset_id,
+                           EXISTS(SELECT 1 FROM asset_xmp_values v
+                                  WHERE v.asset_id = s.asset_id AND v.field = 17) AS has_keywords
+                    FROM photo_metadata_sources_v3 m
+                    LEFT JOIN assets a ON a.id = COALESCE(m.raw_id, m.jpeg_id)
+                    LEFT JOIN asset_xmp_sidecars s ON s.asset_id = a.id AND s.image_path = a.path
+                        AND s.discovery_version = 1 AND s.status = 0;
+                PRAGMA user_version = 17;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -580,7 +616,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 15> schemas;
+                std::array<std::vector<SchemaObject>, 16> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -611,6 +647,8 @@ namespace darkroom {
                 schemas[13] = readSchema(reference);
                 migrateVersion15To16(reference);
                 schemas[14] = readSchema(reference);
+                migrateVersion16To17(reference);
+                schemas[15] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -731,6 +769,9 @@ namespace darkroom {
             }
             if (version < 16) {
                 migrateVersion15To16(database);
+            }
+            if (version < 17) {
+                migrateVersion16To17(database);
             }
             transaction.commit();
         }

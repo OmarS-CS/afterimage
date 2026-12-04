@@ -6,7 +6,7 @@ Opening the panel offers up to 100 discovered values for each text field. Sugges
 
 ## Photo-level resolution v3
 
-The catalog uses the Primary Asset when it is a JPEG. For a RAW primary, make, model, and capture time each prefer a valid, current native RAW value. The first JPEG companion in Asset ID order supplies a fallback for a field the RAW cannot establish. The representative JPEG is fixed by the catalog relationship and file classification. Flat keywords use that JPEG. THM and embedded preview metadata remain outside this resolver. A RAW Photo may match a camera facet without a JPEG companion.
+The catalog uses the Primary Asset when it is a JPEG. For a RAW primary, make, model, and capture time each prefer a valid, current native RAW value. The first JPEG companion in Asset ID order supplies a fallback for a field the RAW cannot establish. The representative JPEG is fixed by the catalog relationship and file classification. Flat keywords use the primary Asset’s XMP subject property when present, including explicit empty sets. Otherwise they use the existing JPEG snapshot. THM and embedded preview metadata remain outside this resolver. A RAW Photo may match a camera facet without a JPEG companion.
 
 The policy lives in versioned v3 SQL views and reuses the Qt-free file classifier. The historical v1 view supplies the same representative JPEG selection. The same resolver supplies capture settings to Details and keeps the existing four indexed filter fields. Future changes to eligible types, field scope, or sidecar precedence require resolver-policy review. [RAW field and conflict rules](raw-metadata.md#photo-metadata-resolver-v3)
 
@@ -30,4 +30,4 @@ Schema 13 adds `asset_metadata_key_v1`, a partial expression index over the four
 
 The versioned SQL key function and index define which comparison semantics a database contains. A future Unicode or key-policy change requires a new version and a transactional index rebuild. Pages use indexed membership checks before the page limit, and exact counts evaluate the culling-qualified Photo set in the database. [Qualification](testing.md)
 
-See the [next phase for review](raw-metadata.md#qualification-and-next-phase).
+See [XMP association, precedence, and the next phase](xmp-sidecars.md).

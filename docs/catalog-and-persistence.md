@@ -29,6 +29,7 @@ Catalog browsing combines an optional exact rating, favourites-only, and an opti
 | 14 | Extends Asset metadata provenance to RAW and adds field-level Photo metadata resolver v2 |
 | 15 | Stores photographic sensitivity kind and extends RAW-first Photo resolution to capture settings |
 | 16 | Persists RAW lens evidence and supports RAW discovery v3 with pair-aware lens resolution |
+| 17 | Persists independent XMP sidecar snapshots and indexed descriptive subject keys |
 
 The version is stored in `PRAGMA user_version`. Unstamped versions 1–3 must match their expected definitions before they can upgrade. Version 4 and later require the Darkroom application ID. All pending migrations, including the application ID and version stamp, commit in one transaction. The connection rereads the header after acquiring the write lock, so another opener can finish the upgrade first. Opening an already-current catalog skips the migration transaction. Builds that support through version 6 reject version 7 as newer. `assets.photo_id` references `photos.id` with cascading delete. UUIDs are text of length 36. Paths must be nonempty. Size is nonnegative, must fit a signed SQLite integer, and is accompanied by a signed UTC nanosecond mtime. The digest is a raw 32-byte BLOB. Persisted values are pick state `0/1/2` for None/Picked/Rejected, role `0/1` for Primary/Companion, availability `0/1/2/3` for Available/Missing/ModifiedExternally/Unknown, and algorithm `1` for SHA-256.
 
@@ -51,6 +52,8 @@ Schema 14 assigns existing snapshots the JPEG container and keeps their values, 
 Schema 15 adds a sensitivity-kind column to the stored Asset values, a separate RAW capture-setting diagnostic, and v3 resolver views for capture settings. Existing rows retain their values and origins and receive legacy/unknown sensitivity kind. The migration makes no source reads and keeps the existing comparison index. RAW v1 identity fields remain usable, and current capture settings come from RAW discovery v2. [Capture settings](raw-metadata.md#capture-settings)
 
 Schema 16 adds a cascading Asset lens-evidence table. Lens names use the existing metadata values and origins. The migration retains prior snapshots and comparison indexes and reads no source files. [RAW lens policy](raw-lens-metadata.md)
+
+Schema 17 adds a separately revisioned XMP sidecar snapshot and its normalized property rows. Explicit empty values claim a field. A partial expression index supports subject queries, and a unique active sidecar path prevents a stale association from serving two Assets. The migration reads no source files. [XMP sidecars](xmp-sidecars.md)
 
 The catalog stores master curve points as canonical ASCII decimal pairs such as `0,0;0.500,0.350;1,1`. A comma separates coordinates and a semicolon separates points. The coordinates have 0.001 precision and the identity string is `0,0;1,1`. The renderer recipe version defines the meaning of these points. The repository validates the point list when reading a saved edit and reports invalid data as an error. The migration and its schema stamp commit together.
 

@@ -197,6 +197,7 @@ target_link_libraries(darkroom-color PRIVATE darkroom-core lcms2)
 include(cmake/MetadataDependencies.cmake)
 add_library(darkroom-metadata STATIC
     src/application/asset_metadata_discovery.cpp
+    src/application/xmp_sidecar_discovery.cpp
     src/application/jpeg_metadata_reader.cpp)
 target_include_directories(darkroom-metadata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(darkroom-metadata SYSTEM PRIVATE

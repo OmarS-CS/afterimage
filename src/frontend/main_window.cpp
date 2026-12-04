@@ -1222,21 +1222,23 @@ namespace darkroom::frontend {
                     if (found != displayedAssets_.end())
                         companion = *found;
                 }
-                if (!discover) {
-                    auto saved = readResolvedCaptureMetadata(*library_, asset.photoId());
-                    if (!saved.values.empty())
-                        cached = std::move(saved);
-                }
             }
-            else if (!discover && (type == PhotoFileType::Jpeg || type == PhotoFileType::Raw)) {
+            if (!discover && (type == PhotoFileType::Jpeg || type == PhotoFileType::Raw)) {
                 const auto version = type == PhotoFileType::Raw ? rawMetadataDiscoveryVersion
                                                                 : metadataDiscoveryVersion;
                 const auto container
                     = type == PhotoFileType::Raw ? MetadataContainer::Raw : MetadataContainer::Jpeg;
+                DiscoveredMetadata embedded;
+                bool discovered = false;
                 if (auto snapshot = library_->assetMetadata(asset.id()); snapshot
                     && snapshot->discoveryVersion == version && snapshot->container == container) {
-                    cached = std::move(snapshot->metadata);
+                    embedded = std::move(snapshot->metadata);
+                    discovered = true;
                 }
+                auto details
+                    = resolveAssetDetails(*library_, asset, resolvePhoto, std::move(embedded));
+                if (discovered || !details.values.empty() || details.lens || details.sidecarStatus)
+                    cached = std::move(details);
             }
             assetMetadata_->showAsset(library_->catalogPath(), asset, discover, std::move(cached),
                 resolvePhoto, std::move(companion));

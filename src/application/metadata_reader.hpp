@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string_view>
 
 namespace darkroom {
     inline constexpr std::size_t maxMetadataHeaderBytes = 4 * 1024 * 1024;
@@ -14,4 +15,5 @@ namespace darkroom {
     };
 
     [[nodiscard]] std::unique_ptr<MetadataReader> jpegMetadataReader();
+    [[nodiscard]] SidecarMetadata readXmpSidecar(std::string_view packet);
 }

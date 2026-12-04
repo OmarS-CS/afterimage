@@ -1,5 +1,6 @@
 #include "metadata_reader.hpp"
 #include "core/metadata_normalization.hpp"
+#include "core/metadata_filter.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,13 @@ namespace darkroom {
         using Text = std::string_view;
         constexpr std::size_t maxFields = 512;
         constexpr std::size_t maxText = 8192;
+
+        bool initializeXmp()
+        {
+            static const bool initialized
+                = SXMPMeta::Initialize() && SXMPFiles::Initialize(kXMPFiles_IgnoreLocalText);
+            return initialized;
+        }
 
         bool begins(Text input, Text signature)
         {
@@ -464,23 +472,26 @@ namespace darkroom {
             }
         }
 
-        bool boundedXml(Text data)
+        bool boundedXml(Text data, bool sidecar = false)
         {
             struct Context {
                 XML_Parser parser;
                 unsigned depth { };
                 unsigned elements { };
+                bool rdf { };
             };
             const std::unique_ptr<std::remove_pointer_t<XML_Parser>, decltype(&XML_ParserFree)>
-                parser(XML_ParserCreate(nullptr), XML_ParserFree);
+                parser(sidecar ? XML_ParserCreateNS(nullptr, '\x1f') : XML_ParserCreate(nullptr),
+                    XML_ParserFree);
             if (!parser)
                 return false;
             Context context { parser.get() };
             XML_SetUserData(parser.get(), &context);
             XML_SetElementHandler(
                 parser.get(),
-                [](void* user, const XML_Char*, const XML_Char**) {
+                [](void* user, const XML_Char* name, const XML_Char**) {
                     auto& ctx = *static_cast<Context*>(user);
+                    ctx.rdf |= Text(name) == "http://www.w3.org/1999/02/22-rdf-syntax-ns#\x1f" "RDF";
                     if (++ctx.depth > 32 || ++ctx.elements > 4096)
                         XML_StopParser(ctx.parser, XML_FALSE);
                 },
@@ -489,8 +500,61 @@ namespace darkroom {
                 [](void* user, const XML_Char*, const XML_Char*, const XML_Char*, int) {
                     XML_StopParser(static_cast<Context*>(user)->parser, XML_FALSE);
                 });
+            if (sidecar) {
+                XML_SetXmlDeclHandler(parser.get(),
+                    [](void* user, const XML_Char*, const XML_Char* encoding, int) {
+                        if (!encoding)
+                            return;
+                        const Text name(encoding);
+                        const auto matches = [&](Text expected) {
+                            return std::equal(name.begin(), name.end(), expected.begin(),
+                                expected.end(), [](char a, char b) {
+                                    if (a >= 'a' && a <= 'z')
+                                        a = static_cast<char>(a - 'a' + 'A');
+                                    return a == b;
+                                });
+                        };
+                        if (!matches("UTF-8") && !matches("UTF-16")
+                            && !matches("UTF-16LE") && !matches("UTF-16BE"))
+                            XML_StopParser(static_cast<Context*>(user)->parser, XML_FALSE);
+                    });
+            }
             return XML_Parse(parser.get(), data.data(), static_cast<int>(data.size()), XML_TRUE)
-                == XML_STATUS_OK;
+                == XML_STATUS_OK && (!sidecar || context.rdf);
+        }
+
+        std::string sidecarUtf16(Text utf8)
+        {
+            // The pinned Toolkit's UTF-8 repair path rewrites valid short
+            // hexadecimal character references. Its UTF-16 path parses them as authored.
+            if (begins(utf8, "\xef\xbb\xbf"))
+                utf8.remove_prefix(3);
+            if (begins(utf8, "<?xml") && utf8.size() > 5
+                && Text(" \t\r\n").find(utf8[5]) != Text::npos)
+                utf8.remove_prefix(utf8.find("?>") + 2); // Validated by Expat.
+            std::string xml("\xff\xfe", 2);
+            xml.reserve(2 + utf8.size() * 2);
+            const auto append = [&](std::uint32_t unit) {
+                xml.push_back(static_cast<char>(unit & 0xff));
+                xml.push_back(static_cast<char>(unit >> 8));
+            };
+            for (std::size_t i = 0; i < utf8.size();) {
+                const auto first = byte(utf8, i++);
+                std::uint32_t point = first;
+                if (first >= 0x80) {
+                    const unsigned count = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+                    point = first & (0x7f >> (count + 1));
+                    for (unsigned j = 0; j < count; ++j)
+                        point = (point << 6) | (byte(utf8, i++) & 0x3f);
+                }
+                if (point > 0xffff) {
+                    point -= 0x10000;
+                    append(0xd800 + (point >> 10));
+                    point = 0xdc00 + (point & 0x3ff);
+                }
+                append(point);
+            }
+            return xml;
         }
 
         void xmpTime(Text value, const char* tag, Candidates& out)
@@ -769,9 +833,7 @@ namespace darkroom {
         public:
             DiscoveredMetadata read(const void* data, std::size_t size) const override
             {
-                static const bool initialized
-                    = SXMPMeta::Initialize() && SXMPFiles::Initialize(kXMPFiles_IgnoreLocalText);
-                if (!initialized || !data || size > maxMetadataHeaderBytes)
+                if (!initializeXmp() || !data || size > maxMetadataHeaderBytes)
                     return { MetadataStatus::Malformed, { } };
                 const Text input(static_cast<const char*>(data), size);
                 if (!begins(input, Text("\xff\xd8", 2)))
@@ -855,4 +917,100 @@ namespace darkroom {
     }
 
     std::unique_ptr<MetadataReader> jpegMetadataReader() { return std::make_unique<JpegReader>(); }
+
+    SidecarMetadata readXmpSidecar(Text packet)
+    try {
+        if (packet.empty() || packet.size() > maxMetadataHeaderBytes || !initializeXmp()
+            || !boundedXml(packet, true))
+            return { SidecarStatus::Malformed, { } };
+        const auto utf16 = validMetadataUtf8(packet) ? sidecarUtf16(packet) : std::string { };
+        if (!utf16.empty())
+            packet = utf16;
+        SXMPMeta xmp;
+        xmp.ParseFromBuffer(packet.data(), static_cast<XMP_StringLen>(packet.size()));
+        struct Property {
+            Field field;
+            const char* ns;
+            const char* name;
+            const char* tag;
+        };
+        const std::array properties { Property { Field::Title, kXMP_NS_DC, "title", "dc:title" },
+            Property { Field::Caption, kXMP_NS_DC, "description", "dc:description" },
+            Property { Field::Creator, kXMP_NS_DC, "creator", "dc:creator" },
+            Property { Field::Copyright, kXMP_NS_DC, "rights", "dc:rights" },
+            Property { Field::Rating, kXMP_NS_XMP, "Rating", "xmp:Rating" },
+            Property { Field::Label, kXMP_NS_XMP, "Label", "xmp:Label" },
+            Property { Field::Keyword, kXMP_NS_DC, "subject", "dc:subject" } };
+        SidecarMetadata result;
+        for (const auto& property : properties) {
+            std::string text;
+            XMP_OptionBits options = 0;
+            if (!xmp.GetProperty(property.ns, property.name, &text, &options))
+                continue;
+            const bool scalar = property.field == Field::Rating || property.field == Field::Label;
+            const bool keywords = property.field == Field::Keyword;
+            const bool localized = !scalar && !keywords && property.field != Field::Creator;
+            if ((scalar && !XMP_PropIsSimple(options)) || (!scalar && !XMP_PropIsArray(options)))
+                return { SidecarStatus::Malformed, { } };
+            const auto count = scalar ? 0 : xmp.CountArrayItems(property.ns, property.name);
+            if (count < 0 || count > static_cast<XMP_Index>(maxFields))
+                return { SidecarStatus::Malformed, { } };
+            std::vector<std::string> values;
+            if (keywords) {
+                std::vector<std::string> keys;
+                for (XMP_Index i = 1; i <= count; ++i) {
+                    if (!xmp.GetArrayItem(property.ns, property.name, i, &text, &options)
+                        || !XMP_PropIsSimple(options) || text.size() > maxText)
+                        return { SidecarStatus::Malformed, { } };
+                    if (text.find_first_not_of(" \t\r\n") == std::string::npos)
+                        continue;
+                    auto key = metadataTextKeyV1(text);
+                    if (!key)
+                        return { SidecarStatus::Malformed, { } };
+                    if (std::find(keys.begin(), keys.end(), *key) == keys.end()) {
+                        keys.push_back(std::move(*key));
+                        values.push_back(std::move(text));
+                    }
+                }
+            }
+            else {
+                if (!scalar)
+                    text.clear();
+                if (count && localized) {
+                    std::string language;
+                    if (!xmp.GetLocalizedText(
+                            property.ns, property.name, "", "x-default", &language, &text, nullptr))
+                        return { SidecarStatus::Malformed, { } };
+                }
+                else if (count
+                    && (!xmp.GetArrayItem(property.ns, property.name, 1, &text, &options)
+                        || !XMP_PropIsSimple(options))) {
+                    return { SidecarStatus::Malformed, { } };
+                }
+                if (property.field == Field::Rating && !text.empty()) {
+                    const auto parsed = decimal(text);
+                    if (!parsed || (*parsed != -1 && (*parsed < 0 || *parsed > 5)))
+                        return { SidecarStatus::Malformed, { } };
+                    text = number(*parsed);
+                }
+                values.push_back(std::move(text));
+            }
+            if (values.empty())
+                values.emplace_back();
+            for (auto& value : values) {
+                if (value.size() > maxText || !validMetadataUtf8(value)
+                    || result.values.size() >= maxFields)
+                    return { SidecarStatus::Malformed, { } };
+                result.values.push_back({ property.field, std::move(value),
+                    { Standard::Xmp, MetadataLocation::Sidecar, property.tag }, false, { } });
+            }
+        }
+        return result;
+    }
+    catch (const XMP_Error&) {
+        return { SidecarStatus::Malformed, { } };
+    }
+    catch (const std::bad_alloc&) {
+        return { SidecarStatus::Unavailable, { } };
+    }
 }

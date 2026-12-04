@@ -139,7 +139,10 @@ namespace darkroom {
         {
             return { };
         }
-        [[nodiscard]] virtual std::optional<AssetId> metadataJpeg(const PhotoId&) { return { }; }
+        [[nodiscard]] virtual std::optional<AssetId> metadataJpeg(const PhotoId&, bool = false)
+        {
+            return { };
+        }
         [[nodiscard]] virtual PhotoLensMetadata resolvedLensMetadata(const PhotoId&) { return { }; }
         [[nodiscard]] virtual std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId&)
@@ -147,6 +150,11 @@ namespace darkroom {
             return { };
         }
         virtual void saveAssetMetadata(const Asset&, const AssetMetadataSnapshot&) { }
+        [[nodiscard]] virtual std::optional<SidecarSnapshot> findSidecarMetadata(const Asset&)
+        {
+            return { };
+        }
+        virtual void saveSidecarMetadata(const Asset&, const SidecarSnapshot&) { }
         virtual void setAssetMetadataUnavailable(const Asset&, bool) { }
 
         // Update location and observed metadata only if the reviewed asset is still current.

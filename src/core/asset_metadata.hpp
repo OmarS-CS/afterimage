@@ -4,6 +4,7 @@
 #include "strong_id.hpp"
 
 #include <optional>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -103,11 +104,34 @@ namespace darkroom {
         SensitivityKind sensitivityKind { SensitivityKind::Legacy };
     };
 
+    inline constexpr int sidecarDiscoveryVersion = 1;
+    enum class SidecarStatus { Ready, Missing, Malformed, Unavailable, Ambiguous };
+
+    struct SidecarMetadata final {
+        SidecarStatus status { SidecarStatus::Ready };
+        // A row with an empty value claims the property without supplying a value.
+        std::vector<MetadataValue> values;
+    };
+
+    struct SidecarSnapshot final {
+        std::filesystem::path path;
+        std::optional<FileHash> contentHash;
+        int discoveryVersion { sidecarDiscoveryVersion };
+        SidecarMetadata metadata;
+    };
+
+    constexpr bool isSidecarDescriptiveField(MetadataField field)
+    {
+        return field >= MetadataField::Title && field <= MetadataField::Keyword;
+    }
+
     struct DiscoveredMetadata final {
         MetadataStatus status { MetadataStatus::Absent };
         std::vector<MetadataValue> values;
         bool captureSettingsMalformed { false };
         std::optional<LensEvidence> lens { };
+        std::optional<SidecarStatus> sidecarStatus { };
+        std::vector<MetadataValue> sidecarEmbeddedCandidates { };
     };
 
     struct AssetMetadataSnapshot final {

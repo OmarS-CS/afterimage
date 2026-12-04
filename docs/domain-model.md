@@ -12,3 +12,5 @@
 See [the catalog mapping](catalog-and-persistence.md) for the stored representations and [ingestion](ingestion.md) for the grouping rules.
 
 Photo-level resolution selects camera identity, capture time, and capture settings independently for RAW primaries. Asset snapshots store exact direct-setting ratios and the photographic sensitivity kind where established. A resolved field carries the value and provenance of its source Asset and retains the representative JPEG candidate when both provide a value. Comparison keys derive from Asset values. Lens identity resolution retains each Asset's candidates and supporting diagnostic observations. [Metadata filtering](metadata-filtering.md) · [RAW lens identity](raw-lens-metadata.md)
+
+An XMP sidecar is an independent descriptive metadata source associated with an Asset path and tracked by its own digest. Its properties can overlay embedded descriptions without changing photographic identity. [XMP sidecars](xmp-sidecars.md)

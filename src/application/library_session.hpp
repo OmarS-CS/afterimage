@@ -41,11 +41,14 @@ namespace darkroom {
         void setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) const;
         [[nodiscard]] std::vector<Asset> assetsForPhoto(const PhotoId& id) const;
         [[nodiscard]] std::optional<AssetMetadataSnapshot> assetMetadata(const AssetId& id) const;
-        [[nodiscard]] std::optional<AssetId> metadataJpeg(const PhotoId& id) const;
+        [[nodiscard]] std::optional<AssetId> metadataJpeg(
+            const PhotoId& id, bool ready = false) const;
         [[nodiscard]] PhotoLensMetadata resolvedLensMetadata(const PhotoId& id) const;
         [[nodiscard]] std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId& id) const;
         void saveAssetMetadata(const Asset& asset, const AssetMetadataSnapshot& snapshot) const;
+        [[nodiscard]] std::optional<SidecarSnapshot> sidecarMetadata(const Asset& asset) const;
+        void saveSidecarMetadata(const Asset& asset, const SidecarSnapshot& snapshot) const;
         [[nodiscard]] Asset relinkMissingAsset(
             const Asset& expected, const std::filesystem::path& replacement) const;
 

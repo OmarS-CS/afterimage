@@ -3,6 +3,7 @@
 #include "application/asset_metadata_discovery.hpp"
 #include "application/library_session.hpp"
 #include "application/metadata_reader.hpp"
+#include "application/xmp_sidecar_discovery.hpp"
 #include "core/file_hasher.hpp"
 #include "core/metadata_normalization.hpp"
 #include "core/uuid.hpp"
@@ -744,4 +745,240 @@ TEST(RawLensMetadata, MigratesAndResolvesPairsWithoutMixingIncompatibleSources)
     EXPECT_EQ(fallback.raw->metadata.lens->observations.size(), 6u);
     ASSERT_EQ(fallback.fields.size(), 2u);
     EXPECT_EQ(fallback.fields[1].selected.asset, jpeg.id());
+}
+
+TEST(XmpSidecar, ResolvesEveryDescriptiveFieldWithPresenceAndIndependentProvenance)
+{
+    const auto packet = xmpPacket(R"xml(
+        <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Title</rdf:li></rdf:Alt></dc:title>
+        <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Caption</rdf:li></rdf:Alt></dc:description>
+        <dc:creator><rdf:Seq><rdf:li>Author</rdf:li><rdf:li>Second</rdf:li></rdf:Seq></dc:creator>
+        <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Rights</rdf:li></rdf:Alt></dc:rights>
+        <xmp:Rating>4</xmp:Rating><xmp:Label>Red</xmp:Label>
+        <dc:subject><rdf:Bag><rdf:li>Caf&#xe9;</rdf:li><rdf:li>CAFE&#x301;</rdf:li></rdf:Bag></dc:subject>
+        <exif:FNumber>5/1</exif:FNumber><tiff:Make>Ignored</tiff:Make>
+    )xml");
+    const auto parsed = readXmpSidecar(packet);
+    ASSERT_EQ(parsed.status, SidecarStatus::Ready);
+    const std::array expected { "Title", "Caption", "Author", "Rights", "4", "Red", u8"Caf\u00e9" };
+    std::string observed;
+    for (const auto& value : parsed.values)
+        observed += '[' + value.value + ']';
+    ASSERT_EQ(parsed.values.size(), expected.size()) << observed;
+    const auto empty = readXmpSidecar(xmpPacket(R"xml(
+        <dc:title><rdf:Alt/></dc:title><dc:description><rdf:Alt><rdf:li xml:lang="x-default"/></rdf:Alt></dc:description>
+        <dc:creator><rdf:Seq/></dc:creator><dc:rights><rdf:Alt/></dc:rights>
+        <xmp:Rating/><xmp:Label/><dc:subject><rdf:Bag/></dc:subject>
+    )xml"));
+    ASSERT_EQ(empty.status, SidecarStatus::Ready);
+    ASSERT_EQ(empty.values.size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto logical
+            = static_cast<Field>(static_cast<int>(Field::Title) + static_cast<int>(i));
+        ASSERT_EQ(parsed.values[i].field, logical);
+        EXPECT_EQ(parsed.values[i].value, expected[i]);
+        EXPECT_EQ(parsed.values[i].winner.location, MetadataLocation::Sidecar);
+        EXPECT_TRUE(empty.values[i].value.empty());
+        for (const char* original : { static_cast<const char*>(nullptr), expected[i], "old" }) {
+            DiscoveredMetadata base;
+            if (original)
+                base.values.push_back(metadataValue(logical, original));
+            auto resolved = base;
+            applyXmpSidecar(resolved,
+                { "source.xmp", { }, sidecarDiscoveryVersion,
+                    { SidecarStatus::Ready, { parsed.values[i] } } });
+            EXPECT_EQ(field(resolved, logical).value, expected[i]);
+            EXPECT_EQ(
+                field(resolved, logical).conflict, original && std::string_view(original) == "old");
+            EXPECT_EQ(resolved.sidecarEmbeddedCandidates.size(), original ? 1u : 0u);
+            applyXmpSidecar(base,
+                { "source.xmp", { }, sidecarDiscoveryVersion,
+                    { SidecarStatus::Ready, { empty.values[i] } } });
+            EXPECT_TRUE(field(base, logical).value.empty());
+            EXPECT_EQ(field(base, logical).conflict, original != nullptr);
+        }
+        DiscoveredMetadata fallback { MetadataStatus::Ready,
+            { metadataValue(logical, "embedded") } };
+        applyXmpSidecar(fallback,
+            { "source.xmp", { }, sidecarDiscoveryVersion,
+                readXmpSidecar(xmpPacket("<tiff:Make>Ignored</tiff:Make>")) });
+        EXPECT_EQ(field(fallback, logical).value, "embedded");
+    }
+    EXPECT_EQ(readXmpSidecar("<broken").status, SidecarStatus::Malformed);
+    EXPECT_EQ(readXmpSidecar(packet.substr(0, packet.size() - 5)).status, SidecarStatus::Malformed);
+    EXPECT_EQ(
+        readXmpSidecar(xmpPacket("<xmp:Label>\xff</xmp:Label>")).status, SidecarStatus::Malformed);
+    EXPECT_EQ(readXmpSidecar("<!DOCTYPE x [<!ENTITY a 'test'>]><x>&a;</x>").status,
+        SidecarStatus::Malformed);
+    EXPECT_EQ(readXmpSidecar(std::string(maxMetadataHeaderBytes + 1, 'x')).status,
+        SidecarStatus::Malformed);
+    EXPECT_EQ(
+        readXmpSidecar(xmpPacket("<xmp:Rating>99</xmp:Rating>")).status, SidecarStatus::Malformed);
+    EXPECT_EQ(readXmpSidecar("<unrelated/>").status, SidecarStatus::Malformed);
+    const auto authored = readXmpSidecar(std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        + xmpPacket("<xmp:Label><![CDATA[&#xe9;]]>&#x1F4F7;</xmp:Label>"));
+    ASSERT_EQ(authored.status, SidecarStatus::Ready);
+    ASSERT_EQ(authored.values.size(), 1u);
+    EXPECT_EQ(authored.values.front().value, u8"&#xe9;\U0001F4F7");
+}
+
+namespace {
+    void writeSidecarFixture(const std::filesystem::path& path, const std::string& bytes)
+    {
+        std::ofstream file(path, std::ios::binary);
+        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!file)
+            throw std::runtime_error("Could not write XMP test fixture");
+    }
+
+    std::string keywordPacket(std::string_view keyword)
+    {
+        return xmpPacket(std::string("<dc:subject><rdf:Bag><rdf:li>") + std::string(keyword)
+            + "</rdf:li></rdf:Bag></dc:subject>");
+    }
+}
+
+TEST(XmpSidecar, AssociatesExactNamesAndUnambiguousRawStemsOnly)
+{
+    TemporaryCatalog temp;
+    const auto catalogPath = temp.catalog;
+    auto library = LibrarySession::create(catalogPath);
+    SqliteCatalogRepository repo(catalogPath);
+    const Photo rawPhoto { PhotoId::generate() };
+    const Photo jpegPhoto { PhotoId::generate() };
+    auto raw = testAsset(rawPhoto, "frame.CR3");
+    raw.setPath(temp.directory / "frame.CR3");
+    auto jpeg = testAsset(jpegPhoto, "frame.JPG");
+    jpeg.setPath(temp.directory / "frame.JPG");
+    repo.addPhotoWithAssets(rawPhoto, { raw });
+    repo.addPhotoWithAssets(jpegPhoto, { jpeg });
+    writeSidecarFixture(raw.path(), "RAW source");
+    writeSidecarFixture(jpeg.path(), "JPEG source");
+    writeSidecarFixture(temp.directory / "frame.txt", "unrelated stem");
+    const auto outside = temp.directory / "other";
+    std::filesystem::create_directory(outside);
+    writeSidecarFixture(outside / "frame.CR3.xmp", keywordPacket("Outside"));
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_FALSE(library->sidecarMetadata(raw));
+    const auto stem = temp.directory / "frame.XMP";
+    writeSidecarFixture(stem, keywordPacket("Stem"));
+    discoverXmpSidecar(*library, raw, false);
+    discoverXmpSidecar(*library, jpeg, false);
+    ASSERT_TRUE(library->sidecarMetadata(raw));
+    EXPECT_EQ(library->sidecarMetadata(raw)->path.filename(), stem.filename());
+    EXPECT_FALSE(library->sidecarMetadata(jpeg));
+    CatalogPhotoFilter keyword;
+    keyword.metadata.flatKeyword = "Stem";
+    EXPECT_EQ(library->metadataFilterCounts(keyword).matched, 1);
+    const auto lowerStem = temp.directory / "frame.xmp";
+    if (!std::filesystem::exists(lowerStem)) {
+        writeSidecarFixture(lowerStem, keywordPacket("Ambiguous"));
+        discoverXmpSidecar(*library, raw, false);
+        EXPECT_EQ(library->sidecarMetadata(raw)->metadata.status, SidecarStatus::Ambiguous);
+        std::filesystem::remove(lowerStem);
+    }
+    const auto exact = temp.directory / "frame.CR3.xmp";
+    writeSidecarFixture(exact, keywordPacket("Exact"));
+    writeSidecarFixture(temp.directory / "frame.JPG.XMP", keywordPacket("JPEG"));
+    discoverXmpSidecar(*library, raw, false);
+    discoverXmpSidecar(*library, jpeg, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.values.front().value, "Exact");
+    ASSERT_TRUE(library->sidecarMetadata(jpeg));
+    EXPECT_EQ(library->sidecarMetadata(jpeg)->metadata.values.front().value, "JPEG");
+    std::filesystem::remove(exact);
+    writeSidecarFixture(temp.directory / "frame.NEF", "another RAW");
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.status, SidecarStatus::Ambiguous);
+    std::filesystem::remove(temp.directory / "frame.NEF");
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.values.front().value, "Stem");
+    std::filesystem::remove(raw.path());
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.status, SidecarStatus::Ready);
+    std::filesystem::remove(stem);
+    std::filesystem::create_directory(stem);
+    writeSidecarFixture(raw.path(), "RAW source");
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.status, SidecarStatus::Unavailable);
+    EXPECT_TRUE(std::filesystem::is_regular_file(raw.path()));
+}
+
+TEST(XmpSidecar, ReusesAndReplacesIndependentRevisionsAndUpdatesPhotoKeywordQueries)
+{
+    TemporaryCatalog temp;
+    auto library = LibrarySession::create(temp.catalog);
+    const Photo photo { PhotoId::generate() };
+    auto raw = testAsset(photo, "frame.NEF");
+    raw.setPath(temp.directory / "frame.NEF");
+    auto jpeg = testAsset(photo, "frame.jpg", AssetRole::Companion);
+    jpeg.setPath(temp.directory / "frame.jpg");
+    const auto xmp = temp.directory / "frame.xmp";
+    const auto imageBytes = std::string("original image revision");
+    writeSidecarFixture(raw.path(), imageBytes);
+    {
+        SqliteCatalogRepository repo(temp.catalog);
+        repo.addPhotoWithAssets(photo, { raw, jpeg });
+        saveFixture(repo, jpeg,
+            { metadataValue(Field::Keyword, "old"), metadataValue(Field::Rating, "2"),
+                metadataValue(Field::Captured, "2024-06-01T12:00:00") });
+    }
+    {
+        SqliteDatabase database(temp.catalog);
+        dropSidecarStorage(database);
+        database.execute("PRAGMA user_version = 16;");
+    }
+    library = LibrarySession::open(temp.catalog);
+    const auto original = Sha256FileHasher { }.hashFile(raw.path());
+    const auto variant = library->variantsForPhoto(photo.id()).front();
+    const auto results = [&](std::string text, bool date = false) {
+        CatalogPhotoFilter filter;
+        filter.metadata.flatKeyword = std::move(text);
+        if (date)
+            filter.metadata.fromDate = "2024-01-01";
+        return library->metadataFilterCounts(filter);
+    };
+    EXPECT_EQ(results("old").matched, 1);
+    writeSidecarFixture(xmp, keywordPacket("New"));
+    const auto fileHash = Sha256FileHasher { }.hashFile(xmp);
+    discoverXmpSidecar(*library, raw, false);
+    const auto stored = library->sidecarMetadata(raw);
+    ASSERT_TRUE(stored);
+    EXPECT_EQ(stored->contentHash, fileHash);
+    EXPECT_EQ(results("old").knownNonMatch, 1);
+    EXPECT_EQ(results("new", true).matched, 1);
+    EXPECT_EQ(library->metadataFacetOptions(Field::Keyword), (std::vector<std::string> { "New" }));
+    const auto details = resolveAssetDetails(*library, raw, true);
+    EXPECT_EQ(field(details, Field::Keyword).value, "New");
+    EXPECT_TRUE(field(details, Field::Keyword).conflict);
+    ASSERT_EQ(details.sidecarEmbeddedCandidates.size(), 1u);
+    EXPECT_EQ(details.sidecarEmbeddedCandidates.front().value, "old");
+    EXPECT_EQ(Sha256FileHasher { }.hashFile(xmp), fileHash);
+    auto cached = *stored;
+    cached.metadata.values.front().value = "Saved sentinel";
+    library->saveSidecarMetadata(raw, cached);
+    library = LibrarySession::open(temp.catalog);
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(results("saved sentinel").matched, 1);
+    discoverXmpSidecar(*library, raw, true);
+    EXPECT_EQ(results("new").matched, 1);
+    writeSidecarFixture(
+        xmp, xmpPacket("<dc:subject><rdf:Bag/></dc:subject><xmp:Rating>5</xmp:Rating>"));
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_NE(library->sidecarMetadata(raw)->contentHash, fileHash);
+    EXPECT_EQ(results("new").knownNonMatch, 1);
+    EXPECT_EQ(results("old").knownNonMatch, 1);
+    EXPECT_TRUE(library->metadataFacetOptions(Field::Keyword).empty());
+    EXPECT_EQ(field(resolveAssetDetails(*library, raw, true), Field::Rating).value, "5");
+    EXPECT_EQ(SqliteCatalogRepository(temp.catalog).findPhoto(photo.id())->rating(), 0);
+    writeSidecarFixture(xmp, "<broken");
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.status, SidecarStatus::Malformed);
+    EXPECT_EQ(results("old").matched, 1);
+    std::filesystem::remove(xmp);
+    discoverXmpSidecar(*library, raw, false);
+    EXPECT_EQ(library->sidecarMetadata(raw)->metadata.status, SidecarStatus::Missing);
+    EXPECT_EQ(results("old").matched, 1);
+    EXPECT_EQ(library->variantsForPhoto(photo.id()).front().key.id, variant.key.id);
+    EXPECT_EQ(library->variantsForPhoto(photo.id()).front().recipe, variant.recipe);
+    EXPECT_EQ(Sha256FileHasher { }.hashFile(raw.path()), original);
 }

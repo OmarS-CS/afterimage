@@ -206,3 +206,17 @@ Validation started from commit `58c8c7c`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 187 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 188 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 185 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Read-only XMP sidecar validation
+
+The sidecar tests cover RAW and JPEG association, extension-qualified precedence, extension casing, competing RAW files, separate directories, and source/sidecar availability. Descriptive tests exercise all seven fields, explicit empties, losing embedded provenance, Unicode keyword deduplication, XML limits and encoding, and the pinned Adobe character-reference workaround.
+
+Catalog tests cover schema-16 migration, persisted digest and reuse after reopen, subject replacement and removal, embedded fallback, and separation from catalog ratings and Variants. The offscreen lifecycle checks JPEG export authorization across sidecar refresh and removal. It also compares the RAW fixture’s canonical float pixels before and after Details discovery and verifies original image and sidecar bytes. [Sidecar policy](xmp-sidecars.md)
+
+Validation started from commit `0b7a336`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 190 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 191 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 188 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

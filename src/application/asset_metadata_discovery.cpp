@@ -2,6 +2,7 @@
 #include "library_session.hpp"
 #include "metadata_reader.hpp"
 #include "move_source_cleanup.hpp"
+#include "xmp_sidecar_discovery.hpp"
 #include "core/file_hasher.hpp"
 #include "core/photo_file_type.hpp"
 
@@ -111,5 +112,32 @@ namespace darkroom {
         if (!details.values.empty())
             details.status = MetadataStatus::Ready;
         return details;
+    }
+
+    DiscoveredMetadata resolveAssetDetails(
+        LibrarySession& session, const Asset& asset, bool resolvePhoto, DiscoveredMetadata embedded)
+    {
+        if (resolvePhoto) {
+            auto details = readResolvedCaptureMetadata(session, asset.photoId());
+            if (const auto jpeg = session.metadataJpeg(asset.photoId(), true)) {
+                if (auto representative = session.assetMetadata(*jpeg)) {
+                    for (auto& value : representative->metadata.values) {
+                        if (isSidecarDescriptiveField(value.field))
+                            details.values.push_back(std::move(value));
+                    }
+                }
+            }
+            details.captureSettingsMalformed = embedded.captureSettingsMalformed;
+            if (!details.values.empty())
+                details.status = MetadataStatus::Ready;
+            else
+                details.status = embedded.status;
+            embedded = std::move(details);
+        }
+        if (const auto snapshot = session.sidecarMetadata(asset))
+            applyXmpSidecar(embedded, *snapshot);
+        if (!embedded.values.empty() && embedded.status == MetadataStatus::Absent)
+            embedded.status = MetadataStatus::Ready;
+        return embedded;
     }
 }

@@ -11,4 +11,6 @@ namespace darkroom {
         const Asset& asset, bool retry, const std::function<bool()>& cancelled = { });
     [[nodiscard]] DiscoveredMetadata readResolvedCaptureMetadata(
         LibrarySession& session, const PhotoId& id);
+    [[nodiscard]] DiscoveredMetadata resolveAssetDetails(LibrarySession& session,
+        const Asset& asset, bool resolvePhoto, DiscoveredMetadata embedded = { });
 }

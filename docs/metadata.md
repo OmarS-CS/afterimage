@@ -50,6 +50,8 @@ Exiv2 covers the format set but is GPL-licensed and was not linked. libexif was 
 
 ## Using discoveries in the Library
 
+The read-only XMP sidecar overlay resolves approved descriptive fields by explicit property presence and retains embedded candidates. [XMP sidecars](xmp-sidecars.md)
+
 The Library filters camera make and model, inclusive local capture dates, and flat keywords using persisted JPEG discoveries. [Photo-level resolver and filter rules](metadata-filtering.md)
 
 RAW Asset discovery shares the normalized capture-time rules and supplies make, model, capture time, exposure time, aperture, photographic sensitivity, focal length, and lens identity to the RAW-primary resolver. [RAW lens identity](raw-lens-metadata.md) [Native RAW metadata](raw-metadata.md)

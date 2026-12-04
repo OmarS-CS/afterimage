@@ -1,6 +1,7 @@
 #include "asset_metadata_view.hpp"
 #include "application/asset_metadata_discovery.hpp"
 #include "application/library_session.hpp"
+#include "application/xmp_sidecar_discovery.hpp"
 #include "core/photo_file_type.hpp"
 #include "qt_path.hpp"
 
@@ -92,8 +93,8 @@ namespace darkroom::frontend {
             }
             return;
         }
-        status_->setText(tr("Discovering embedded metadata for %1…")
-                .arg(displayPath(asset_->path().filename())));
+        status_->setText(
+            tr("Discovering metadata for %1…").arg(displayPath(asset_->path().filename())));
         if (active_)
             return;
         const auto result = std::make_shared<DiscoveredMetadata>(
@@ -104,18 +105,15 @@ namespace darkroom::frontend {
                 const auto cancelled
                     = [] { return QThread::currentThread()->isInterruptionRequested(); };
                 *result = discoverAssetMetadata(catalog, asset, retry, cancelled);
-                if (resolvePhoto && !cancelled()) {
-                    if (companion)
-                        (void)discoverAssetMetadata(catalog, *companion, retry, cancelled);
-                    if (cancelled())
-                        return;
-                    auto session = LibrarySession::open(catalog);
-                    auto resolved = readResolvedCaptureMetadata(*session, asset.photoId());
-                    if (!resolved.values.empty() || resolved.lens) {
-                        resolved.captureSettingsMalformed = result->captureSettingsMalformed;
-                        *result = std::move(resolved);
-                    }
-                }
+                if (resolvePhoto && companion && !cancelled())
+                    (void)discoverAssetMetadata(catalog, *companion, retry, cancelled);
+                if (cancelled())
+                    return;
+                auto session = LibrarySession::open(catalog);
+                discoverXmpSidecar(*session, asset, retry, cancelled);
+                if (!cancelled())
+                    *result
+                        = resolveAssetDetails(*session, asset, resolvePhoto, std::move(*result));
             }
             catch (const std::exception&) {
                 // A source or catalog failure is local to the metadata view.
@@ -150,11 +148,18 @@ namespace darkroom::frontend {
             tr("Keywords"), tr("Hierarchical keywords"), tr("Latitude"), tr("Longitude"),
             tr("Altitude") } };
         std::array<QString, 22> displayed;
+        std::array<bool, 22> fromSidecar { }, sidecarConflict { };
         for (const auto& item : result.values) {
             const auto field = static_cast<std::size_t>(item.field);
             if (field >= displayed.size())
                 continue;
             auto text = QString::fromUtf8(item.value.data(), static_cast<int>(item.value.size()));
+            if (item.winner.location == MetadataLocation::Sidecar) {
+                fromSidecar[field] = true;
+                sidecarConflict[field] |= item.conflict;
+                if (item.value.empty())
+                    text = tr("(empty)");
+            }
             const auto rationalDecimal = [&] {
                 const auto slash = text.indexOf(QLatin1Char('/'));
                 if (slash >= 0 && text.mid(slash + 1).toDouble() != 0) {
@@ -236,8 +241,36 @@ namespace darkroom::frontend {
         for (std::size_t i = 0; i < labels.size(); ++i) {
             if (!displayed[i].isEmpty()) {
                 auto* row = new QTreeWidgetItem(values_, { labels[i], displayed[i] });
-                row->setToolTip(1, displayed[i].toHtmlEscaped());
+                auto tooltip = displayed[i].toHtmlEscaped();
+                if (fromSidecar[i]) {
+                    tooltip += QStringLiteral("<br>")
+                        + (sidecarConflict[i] ? tr("XMP sidecar differs from embedded metadata")
+                                              : tr("Source: XMP sidecar"))
+                              .toHtmlEscaped();
+                }
+                row->setToolTip(1, tooltip);
             }
+        }
+        if (result.sidecarStatus) {
+            QString sidecar;
+            switch (*result.sidecarStatus) {
+            case SidecarStatus::Ready:
+                sidecar = tr("Read successfully");
+                break;
+            case SidecarStatus::Missing:
+                sidecar = tr("Previously observed sidecar is missing");
+                break;
+            case SidecarStatus::Malformed:
+                sidecar = tr("Malformed sidecar. Showing embedded metadata.");
+                break;
+            case SidecarStatus::Unavailable:
+                sidecar = tr("Sidecar could not be read. Showing embedded metadata.");
+                break;
+            case SidecarStatus::Ambiguous:
+                sidecar = tr("Ambiguous sidecar association. Showing embedded metadata.");
+                break;
+            }
+            new QTreeWidgetItem(values_, { tr("XMP sidecar"), sidecar });
         }
         values_->setVisible(values_->topLevelItemCount() != 0);
         const auto name = displayPath(asset_->path().filename());

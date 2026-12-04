@@ -67,8 +67,7 @@ namespace darkroom {
         }
 
         constexpr std::array facetCriteria { std::tuple { 0, "?11", "BETWEEN ?11 AND ?12" },
-            std::tuple { 1, "?8", "= ?8" }, std::tuple { 2, "?9", "= ?9" },
-            std::tuple { 17, "?10", "= ?10" } };
+            std::tuple { 1, "?8", "= ?8" }, std::tuple { 2, "?9", "= ?9" } };
 
         const std::string metadataCriteria = [] {
             std::string jpeg;
@@ -84,7 +83,8 @@ namespace darkroom {
             }
             // The JPEG-only policy needs one source assessment. The RAW branch reduces active
             // fields from the shared resolver, ordering false before unknown before true.
-            return "(CASE WHEN m.raw_id IS NULL OR (?8 IS NULL AND ?9 IS NULL AND ?11 IS NULL)"
+            return "(CASE WHEN ?8 IS NULL AND ?9 IS NULL AND ?11 IS NULL THEN 1"
+                   " WHEN m.raw_id IS NULL"
                    " THEN CASE WHEN m.jpeg_ready THEN "
                 + jpeg
                 + " END"
@@ -94,13 +94,29 @@ namespace darkroom {
                   " FROM photo_metadata_fields_v3 f WHERE f.photo_id = photos.id) END)";
         }();
 
+        const std::string keywordCriteria =
+            "(CASE WHEN s.has_keywords THEN EXISTS (SELECT 1 FROM asset_xmp_values v"
+            " WHERE v.asset_id = s.asset_id AND v.field = 17"
+            " AND darkroom_metadata_key_v1(v.field, v.value) = ?10)"
+            " WHEN m.jpeg_ready THEN " + metadataIndexProbe("m.jpeg_id", "17", "= ?10") + " END)";
+
+        std::string metadataEvaluationSql(const MetadataFilter& filter)
+        {
+            if (filter.flatKeyword.empty())
+                return metadataCriteria;
+            return '(' + metadataCriteria + " AND " + keywordCriteria + ')';
+        }
+
         std::string metadataMatchSql(const MetadataFilter& filter)
         {
-            return filter.active() ? " AND " + metadataCriteria : std::string { };
+            return filter.active() ? " AND " + metadataEvaluationSql(filter) : std::string { };
         }
 
         const char* metadataSourcesJoin(const MetadataFilter& filter)
         {
+            if (!filter.flatKeyword.empty())
+                return " JOIN photo_metadata_sources_v3 m ON m.photo_id = photos.id"
+                       " JOIN photo_xmp_v1 s ON s.photo_id = photos.id";
             return filter.active() ? " JOIN photo_metadata_sources_v3 m ON m.photo_id = photos.id"
                                    : "";
         }
@@ -831,7 +847,8 @@ namespace darkroom {
                     END AS evaluation
                 FROM (
                     SELECT m.jpeg_unavailable, m.raw_unavailable, m.jpeg_malformed, m.raw_malformed, )sql" }
-            + metadataCriteria + " AS evaluation FROM photos" + metadataSourcesJoin(filter.metadata)
+            + metadataEvaluationSql(filter.metadata) + " AS evaluation FROM photos"
+            + metadataSourcesJoin(filter.metadata)
             + " WHERE 1" + photoFilterSql + ")) GROUP BY evaluation");
         query.bindInt(15,
             !filter.metadata.cameraMake.empty() || !filter.metadata.cameraModel.empty()
@@ -870,14 +887,27 @@ namespace darkroom {
             && field != MetadataField::Keyword) {
             return { };
         }
-        auto query = database_.prepare(R"sql(
+        constexpr auto keywords = R"sql(
+            SELECT min(value), darkroom_metadata_key_v1(17, value) AS key FROM (
+                SELECT v.value FROM photo_xmp_v1 s
+                JOIN asset_xmp_values v ON v.asset_id = s.asset_id AND v.field = 17
+                WHERE s.has_keywords AND v.value <> ''
+                UNION ALL
+                SELECT v.value FROM photo_xmp_v1 s
+                JOIN photo_metadata_fields_v3 m ON m.photo_id = s.photo_id AND m.field = 17
+                JOIN asset_metadata_values v ON v.asset_id = m.asset_id AND v.field = 17
+                WHERE NOT s.has_keywords AND v.value <> ''
+            ) GROUP BY key ORDER BY key LIMIT 100
+        )sql";
+        auto query = database_.prepare(field == MetadataField::Keyword ? keywords : R"sql(
             SELECT min(v.value), darkroom_metadata_key_v1(v.field, v.value) AS key
             FROM photo_metadata_fields_v3 m
             JOIN asset_metadata_values v ON v.asset_id = m.asset_id AND v.field = m.field
             WHERE v.field IN (0, 1, 2, 17) AND m.field = ?1 AND key IS NOT NULL
             GROUP BY key ORDER BY key LIMIT 100
         )sql");
-        query.bindInt(1, static_cast<int>(field));
+        if (field != MetadataField::Keyword)
+            query.bindInt(1, static_cast<int>(field));
         std::vector<std::string> values;
         while (query.step())
             values.push_back(query.columnText(0));
@@ -948,11 +978,12 @@ namespace darkroom {
         return result;
     }
 
-    std::optional<AssetId> SqliteCatalogRepository::metadataJpeg(const PhotoId& id)
+    std::optional<AssetId> SqliteCatalogRepository::metadataJpeg(const PhotoId& id, bool ready)
     {
-        auto query = database_.prepare(
-            "SELECT jpeg_id FROM photo_metadata_sources_v3 WHERE photo_id = ?1");
+        auto query = database_.prepare("SELECT jpeg_id FROM photo_metadata_sources_v3"
+                                       " WHERE photo_id = ?1 AND (NOT ?2 OR jpeg_ready)");
         query.bindText(1, id.toString());
+        query.bindInt(2, ready);
         if (!query.step() || query.columnIsNull(0))
             return { };
         return AssetId::parse(query.columnText(0));
@@ -1031,6 +1062,91 @@ namespace darkroom {
         const auto& expected = asset.fingerprint().contentHash.digest();
         query.bindBlob(3, expected.data(), expected.size());
         (void)query.step();
+    }
+
+    std::optional<SidecarSnapshot> SqliteCatalogRepository::findSidecarMetadata(const Asset& asset)
+    {
+        auto query = database_.prepare(R"sql(
+            SELECT s.path, s.content_hash, s.discovery_version, s.status, v.field, v.value, v.property
+            FROM asset_xmp_sidecars s
+            JOIN assets a ON a.id = s.asset_id AND a.path = s.image_path
+            LEFT JOIN asset_xmp_values v ON v.asset_id = s.asset_id AND s.status = 0
+            WHERE s.asset_id = ?1 AND s.image_path = ?2 ORDER BY v.position
+        )sql");
+        query.bindText(1, asset.id().toString());
+        query.bindText(2, pathToUtf8(asset.path()));
+        if (!query.step())
+            return { };
+        SidecarSnapshot result { pathFromUtf8(query.columnText(0)), { }, query.columnInt(2),
+            { static_cast<SidecarStatus>(query.columnInt(3)), { } } };
+        if (!query.columnIsNull(1)) {
+            const auto bytes = query.columnBlob(1);
+            FileHash::Digest hash { };
+            if (bytes.size() != hash.size())
+                throw std::runtime_error("Invalid XMP sidecar SHA-256");
+            std::copy(bytes.begin(), bytes.end(), hash.begin());
+            result.contentHash.emplace(HashAlgorithm::Sha256, hash);
+        }
+        do {
+            if (query.columnIsNull(4))
+                break;
+            result.metadata.values.push_back({ static_cast<MetadataField>(query.columnInt(4)),
+                query.columnText(5),
+                { MetadataStandard::Xmp, MetadataLocation::Sidecar, query.columnText(6) },
+                false, { } });
+        } while (query.step());
+        return result;
+    }
+
+    void SqliteCatalogRepository::saveSidecarMetadata(
+        const Asset& asset, const SidecarSnapshot& snapshot)
+    {
+        const auto assetId = asset.id().toString();
+        const auto imagePath = pathToUtf8(asset.path());
+        const auto sidecarPath = pathToUtf8(snapshot.path);
+        SqliteTransaction transaction(database_);
+        auto current = database_.prepare("SELECT 1 FROM assets WHERE id = ?1 AND path = ?2");
+        current.bindText(1, assetId);
+        current.bindText(2, imagePath);
+        if (!current.step())
+            return;
+        if (snapshot.metadata.status == SidecarStatus::Ready) {
+            // A reassociation must retire the old override in the same commit.
+            auto retire = database_.prepare(
+                "UPDATE asset_xmp_sidecars SET status = 1 WHERE path = ?1 AND asset_id <> ?2"
+                " AND status = 0");
+            retire.bindText(1, sidecarPath);
+            retire.bindText(2, assetId);
+            (void)retire.step();
+        }
+        auto remove = database_.prepare("DELETE FROM asset_xmp_sidecars WHERE asset_id = ?1");
+        remove.bindText(1, assetId);
+        (void)remove.step();
+        auto header = database_.prepare("INSERT INTO asset_xmp_sidecars VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+        header.bindText(1, assetId);
+        header.bindText(2, imagePath);
+        header.bindText(3, sidecarPath);
+        if (snapshot.contentHash) {
+            const auto& digest = snapshot.contentHash->digest();
+            header.bindBlob(4, digest.data(), digest.size());
+        }
+        header.bindInt(5, snapshot.discoveryVersion);
+        header.bindInt(6, static_cast<int>(snapshot.metadata.status));
+        (void)header.step();
+        if (snapshot.metadata.status == SidecarStatus::Ready) {
+            auto insert = database_.prepare("INSERT INTO asset_xmp_values VALUES (?1, ?2, ?3, ?4, ?5)");
+            int position = 0;
+            for (const auto& value : snapshot.metadata.values) {
+                insert.bindText(1, assetId);
+                insert.bindInt(2, position++);
+                insert.bindInt(3, static_cast<int>(value.field));
+                insert.bindText(4, value.value);
+                insert.bindText(5, value.winner.property);
+                (void)insert.step();
+                insert.reset();
+            }
+        }
+        transaction.commit();
     }
 
     void SqliteCatalogRepository::saveAssetMetadata(
