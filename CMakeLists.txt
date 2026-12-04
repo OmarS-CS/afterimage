@@ -90,6 +90,7 @@ add_library(darkroom-core
     src/core/master_tone_curve.cpp
     src/core/file_publication.cpp
     src/core/photo_file_type.cpp
+    src/core/xmp_association.cpp
     src/core/metadata_filter.cpp
     src/core/metadata_normalization.cpp
     src/core/asset.cpp

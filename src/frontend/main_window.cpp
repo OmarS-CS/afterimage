@@ -608,7 +608,15 @@ namespace darkroom::frontend {
         if (!library_ || !pendingImport_ || catalogBusy()) {
             return;
         }
-        reviewImport(*pendingImport_, false);
+        try {
+            auto refreshed = *pendingImport_;
+            refreshed.plan = library_->refreshImportPlan(std::move(refreshed.plan));
+            reviewImport(std::move(refreshed), false);
+        }
+        catch (const std::exception& error) {
+            QMessageBox::warning(
+                this, tr("Could not review import plan"), QString::fromUtf8(error.what()));
+        }
     }
 
     void MainWindow::reviewImport(PendingImport candidate, bool allowKeep)
@@ -619,6 +627,7 @@ namespace darkroom::frontend {
             return;
         }
         candidate.storage = std::move(decision->storage);
+        candidate.plan = std::move(decision->plan);
         if (!decision->importNow) {
             pendingImport_ = std::move(candidate);
             updateImportControls();

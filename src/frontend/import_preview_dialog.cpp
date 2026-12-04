@@ -16,6 +16,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <map>
 
 namespace darkroom::frontend {
@@ -55,39 +56,85 @@ namespace darkroom::frontend {
         auto* tree = new QTreeWidget { &dialog };
         tree->setObjectName(QStringLiteral("importPreviewFiles"));
         tree->setAccessibleName(tr("Import plan files"));
-        tree->setHeaderLabels({ tr("Role"), tr("Path") });
+        tree->setHeaderLabels({ tr("Role"), tr("Path"), tr("XMP association") });
         tree->setTextElideMode(Qt::ElideMiddle);
         tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         layout->addWidget(tree);
-        if (!plan.imports.empty()) {
-            auto* planned = new QTreeWidgetItem { tree,
-                { tr("Planned photos (%1)").arg(plan.imports.size()) } };
-            for (const auto& photo : plan.imports) {
-                auto* primary = addPath(planned, tr("Primary"), photo.primaryPath);
-                for (const auto& path : photo.companionPaths) {
-                    addPath(primary, tr("Companion"), path);
+        const auto populate = [&](const ImportBatchPlan& displayed, ImportStorageMode mode) {
+            tree->clear();
+            if (!displayed.imports.empty()) {
+                auto* planned = new QTreeWidgetItem { tree,
+                    { tr("Planned photos (%1)").arg(displayed.imports.size()) } };
+                for (const auto& photo : displayed.imports) {
+                    auto* primary = addPath(planned, tr("Primary"), photo.primaryPath);
+                    std::vector<QTreeWidgetItem*> images { primary };
+                    for (const auto& path : photo.companionPaths)
+                        images.push_back(addPath(primary, tr("Companion"), path));
+                    auto sidecarIndex = images.size();
+                    for (std::size_t i = 0; i < images.size(); ++i) {
+                        auto* image = images[i];
+                        if (photo.placement)
+                            addPath(image, tr("Destination"), photo.placement->destinations[i]);
+                        if (i >= photo.reviewedSources.size())
+                            continue;
+                        const auto& source = photo.reviewedSources[i];
+                        const auto& sidecar = source.sidecar;
+                        if (sidecar.status == SidecarStatus::Ready) {
+                            auto* entry = addPath(image, source.sidecarRevision
+                                    ? tr("Confirmed XMP sidecar") : tr("Confirmed XMP sidecar, unreadable"),
+                                sidecar.path);
+                            if (photo.placement)
+                                addPath(entry, tr("Destination"), photo.placement->destinations[sidecarIndex++]);
+                            for (const auto& candidate : sidecar.candidates) {
+                                if (candidate != sidecar.path)
+                                    addPath(entry, tr("Lower precedence, stays in place"), candidate);
+                            }
+                        } else if (sidecar.status == SidecarStatus::Ambiguous) {
+                            auto* entry = addPath(image, tr("Ambiguous XMP sidecar"), sidecar.path);
+                            for (const auto& candidate : sidecar.candidates)
+                                addPath(entry, tr("Candidate sidecar"), candidate);
+                            for (const auto& owner : sidecar.rawOwners)
+                                addPath(entry, tr("Possible owner"), owner);
+                            new QTreeWidgetItem(entry, { mode == ImportStorageMode::MoveIntoLibrary
+                                ? tr("XMP stays in the source folder after the move")
+                                : tr("XMP stays in the source folder") });
+                        } else if (sidecar.status == SidecarStatus::Unavailable) {
+                            image->setText(2, tr("Association unavailable"));
+                        } else {
+                            image->setText(2, tr("No sidecar"));
+                        }
+                    }
                 }
             }
-        }
-        if (!plan.ignoredPaths.empty()) {
-            auto* ignored = new QTreeWidgetItem { tree, { tr("Ignored files") } };
-            for (const auto& path : plan.ignoredPaths) {
-                addPath(ignored, tr("Ignored"), path);
+            if (!displayed.ignoredPaths.empty()) {
+                auto* ignored = new QTreeWidgetItem { tree, { tr("Ignored files") } };
+                for (const auto& path : displayed.ignoredPaths)
+                    addPath(ignored, tr("Ignored"), path);
             }
-        }
-        if (!plan.ambiguousPaths.empty()) {
-            auto* ambiguous = new QTreeWidgetItem { tree, { tr("Ambiguous groups") } };
-            std::map<std::filesystem::path, QTreeWidgetItem*> groups;
-            for (const auto& path : plan.ambiguousPaths) {
-                auto key = path.parent_path() / path.stem();
-                auto& group = groups[key];
-                if (!group) {
-                    group = addPath(ambiguous, tr("Multiple RAW files"), key);
+            if (!displayed.ambiguousPaths.empty()) {
+                auto* ambiguous = new QTreeWidgetItem { tree, { tr("Ambiguous groups") } };
+                std::map<std::filesystem::path, QTreeWidgetItem*> groups;
+                for (const auto& path : displayed.ambiguousPaths) {
+                    auto key = path.parent_path() / path.stem();
+                    auto& group = groups[key];
+                    if (!group)
+                        group = addPath(ambiguous, tr("Multiple RAW files"), key);
+                    addPath(group, tr("Ambiguous"), path);
                 }
-                addPath(group, tr("Ambiguous"), path);
             }
-        }
-        tree->expandToDepth(1);
+            if (!displayed.ambiguousSidecars.empty()) {
+                auto* group = new QTreeWidgetItem { tree, { tr("Ambiguous XMP associations") } };
+                for (const auto& sidecar : displayed.ambiguousSidecars) {
+                    auto* entry = addPath(group, tr("XMP stays in place"), sidecar.path);
+                    for (const auto& owner : sidecar.rawOwners)
+                        addPath(entry, tr("Possible owner"), owner);
+                }
+            }
+            tree->expandToDepth(2);
+        };
+        ImportBatchPlan displayed = plan;
+        ImportStorageOptions storage;
+        populate(displayed, ImportStorageMode::LeaveInPlace);
 
         auto* buttons = new QDialogButtonBox { QDialogButtonBox::Cancel, &dialog };
         auto* confirm = buttons->addButton(tr("Import"), QDialogButtonBox::AcceptRole);
@@ -104,11 +151,16 @@ namespace darkroom::frontend {
         }
         QCheckBox* copy = nullptr;
         QLineEdit* destination = nullptr;
+        QCheckBox* move = nullptr;
         if (!plan.imports.empty()) {
             copy = new QCheckBox { tr("&Copy files to a destination folder"), &dialog };
             copy->setObjectName(QStringLiteral("copyImportFiles"));
             copy->setChecked(initialStorage.mode == ImportStorageMode::CopyIntoLibrary);
             layout->addWidget(copy);
+            move = new QCheckBox { tr("&Move files into a destination folder"), &dialog };
+            move->setObjectName(QStringLiteral("moveImportFiles"));
+            move->setChecked(initialStorage.mode == ImportStorageMode::MoveIntoLibrary);
+            layout->addWidget(move);
 
             auto* row = new QWidget { &dialog };
             auto* fields = new QHBoxLayout { row };
@@ -124,15 +176,40 @@ namespace darkroom::frontend {
             fields->addWidget(browse);
             layout->addWidget(row);
 
-            const auto updateConfirmation = [=] {
-                row->setVisible(copy->isChecked());
-                const bool valid = !copy->isChecked() || nativePath(destination->text()).is_absolute();
-                confirm->setEnabled(valid);
-                if (keep) {
-                    keep->setEnabled(valid);
+            const auto updateConfirmation = [&, row] {
+                const bool managed = copy->isChecked() || move->isChecked();
+                row->setVisible(managed);
+                bool valid = !managed || nativePath(destination->text()).is_absolute();
+                storage = managed
+                    ? ImportStorageOptions { move->isChecked() ? ImportStorageMode::MoveIntoLibrary
+                                                              : ImportStorageMode::CopyIntoLibrary,
+                        nativePath(destination->text()) }
+                    : ImportStorageOptions { };
+                try {
+                    displayed = planImportPlacement(plan, valid ? storage : ImportStorageOptions { });
+                    populate(displayed, storage.mode);
+                    message->setText(move->isChecked()
+                        ? tr("A managed move verifies copies and commits the catalog before attempting source removal.")
+                        : tr("Review the file groups and destination paths before importing."));
                 }
+                catch (const std::exception& error) {
+                    valid = false;
+                    message->setText(QString::fromUtf8(error.what()));
+                }
+                confirm->setEnabled(valid);
+                if (keep)
+                    keep->setEnabled(valid);
             };
-            QObject::connect(copy, &QCheckBox::toggled, &dialog, updateConfirmation);
+            QObject::connect(copy, &QCheckBox::toggled, &dialog, [&, updateConfirmation](bool checked) {
+                if (checked)
+                    move->setChecked(false);
+                updateConfirmation();
+            });
+            QObject::connect(move, &QCheckBox::toggled, &dialog, [&, updateConfirmation](bool checked) {
+                if (checked)
+                    copy->setChecked(false);
+                updateConfirmation();
+            });
             QObject::connect(destination, &QLineEdit::textChanged, &dialog, updateConfirmation);
             QObject::connect(browse, &QPushButton::clicked, &dialog, [&dialog, destination, tr] {
                 const auto folder = QFileDialog::getExistingDirectory(
@@ -151,11 +228,8 @@ namespace darkroom::frontend {
         if ((result != QDialog::Accepted && result != keepPlanResult) || !confirm->isEnabled()) {
             return std::nullopt;
         }
-        const auto storage = copy && copy->isChecked()
-            ? ImportStorageOptions { ImportStorageMode::CopyIntoLibrary,
-                nativePath(destination->text()) }
-            : ImportStorageOptions { };
-        return ImportPlanDecision { storage, result == QDialog::Accepted };
+        return ImportPlanDecision { std::move(storage), std::move(displayed),
+            result == QDialog::Accepted };
     }
 
     void showImportResults(const BatchImportResult& result, QWidget* parent)
@@ -173,8 +247,23 @@ namespace darkroom::frontend {
         QStringList details;
         for (const auto& entry : result.imported) {
             details << tr("Imported %1").arg(displayPath(entry.result.primaryPath));
-            for (const auto& path : entry.result.sourceCleanupFailures) {
-                details << tr("Could not clean up source %1").arg(displayPath(path));
+            for (const auto& source : entry.plannedImport.reviewedSources) {
+                if (source.sidecar.status == SidecarStatus::Ambiguous)
+                    details << tr("Ambiguous XMP stayed in the source folder: %1")
+                                   .arg(displayPath(source.sidecar.path));
+            }
+            for (const auto& warning : entry.result.sidecarCleanupFailures) {
+                details << tr("Could not clean up XMP %1 for %2. %3")
+                               .arg(displayPath(entry.result.sourceCleanupFailures[warning.sourceIndex]),
+                                   displayPath(warning.owner), QString::fromUtf8(warning.reason));
+            }
+            for (std::size_t i = 0; i < entry.result.sourceCleanupFailures.size(); ++i) {
+                const auto sidecar = std::any_of(entry.result.sidecarCleanupFailures.begin(),
+                    entry.result.sidecarCleanupFailures.end(),
+                    [&](const auto& warning) { return warning.sourceIndex == i; });
+                if (!sidecar)
+                    details << tr("Could not clean up source %1")
+                                   .arg(displayPath(entry.result.sourceCleanupFailures[i]));
             }
         }
         for (const auto& entry : result.duplicates) {

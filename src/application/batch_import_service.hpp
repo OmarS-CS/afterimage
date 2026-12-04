@@ -55,6 +55,8 @@ namespace darkroom {
         [[nodiscard]] BatchImportResult importPlan(const ImportBatchPlan& plan,
             const ImportStorageOptions& storageOptions,
             const BatchImportControl& control = { }) const;
+        [[nodiscard]] ImportBatchPlan reviewPlan(
+            ImportBatchPlan plan, const ImportStorageOptions& options = { }) const;
 
     private:
         const ImportBatchPlanner& planner_;

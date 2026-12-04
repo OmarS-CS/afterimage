@@ -38,6 +38,6 @@ The Details worker reads the selected packet once into a bounded buffer, checks 
 
 The catalog replaces the sidecar snapshot and keyword index entries in one transaction. A case-folded sidecar subject index provides flat membership and facet options when the property is present. Otherwise those queries use the existing representative JPEG. Camera and date queries retain their technical metadata rules. Filtering reads saved snapshots. External file changes become visible on Details discovery or explicit refresh.
 
-## Next phase for review
+## Managed import
 
-Proposed next is sidecar-aware ingestion review. Decide how import plans present confirmed and ambiguous associations, whether explicit managed placement should preserve associated sidecar files, and how destination conflicts and recovery should work. The current discovery phase follows whichever sidecar is beside the current Asset path.
+Preview Import uses the same association engine. Managed Copy and Move carry confirmed sidecars with their owner, preserving the stem or extension-qualified form when a group is renamed. Leave In Place uses the existing source association. Destination metadata is discovered on demand after verified publication. [Managed import and recovery](ingestion.md#managed-sidecar-units)

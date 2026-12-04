@@ -111,7 +111,7 @@ namespace darkroom {
             throw std::invalid_argument("Unsupported import storage mode.");
         }
 
-        if (!journal || journal->files.size() != companions.size() + 1u) {
+        if (!journal || journal->files.size() < companions.size() + 1u) {
             throw std::logic_error("Managed placement requires a matching recovery record.");
         }
 
@@ -119,13 +119,13 @@ namespace darkroom {
 
         std::vector<std::filesystem::path> destinationCompanions;
         destinationCompanions.reserve(companions.size());
-        for (std::size_t index = 1; index < journal->files.size(); ++index) {
+        for (std::size_t index = 1; index <= companions.size(); ++index) {
             destinationCompanions.push_back(journal->files[index].destination);
         }
         const ScopedStagedFile staging { journal->stagingFile };
         PreparedImportFiles prepared { journal->files.front().destination,
             std::move(destinationCompanions) };
-        prepared.publishedFiles_.reserve(1u + companions.size());
+        prepared.publishedFiles_.reserve(journal->files.size());
 
         for (const auto& entry : journal->files) {
             if (!std::filesystem::copy_file(entry.source, staging.file())) {

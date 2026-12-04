@@ -53,8 +53,9 @@ namespace darkroom {
             const Asset& expected, const std::filesystem::path& replacement) const;
 
         // Preview groups by filename. Execution rechecks the files and catalog.
-        [[nodiscard]] ImportBatchPlan previewImport(
-            const std::vector<std::filesystem::path>& paths) const;
+        [[nodiscard]] ImportBatchPlan previewImport(const std::vector<std::filesystem::path>& paths,
+            const ImportStorageOptions& options = { }) const;
+        [[nodiscard]] ImportBatchPlan refreshImportPlan(ImportBatchPlan plan) const;
         [[nodiscard]] BatchImportResult importPlan(const ImportBatchPlan& plan,
             const ImportStorageOptions& options = { },
             const BatchImportControl& control = { }) const;

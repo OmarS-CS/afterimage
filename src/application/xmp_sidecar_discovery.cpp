@@ -2,6 +2,7 @@
 #include "core/file_hasher.hpp"
 #include "core/metadata_filter.hpp"
 #include "core/photo_file_type.hpp"
+#include "core/xmp_association.hpp"
 #include "library_session.hpp"
 #include "metadata_reader.hpp"
 #include "move_source_cleanup.hpp"
@@ -13,84 +14,6 @@
 namespace darkroom {
     namespace {
         namespace fs = std::filesystem;
-
-        struct Association {
-            SidecarStatus status;
-            fs::path path;
-        };
-
-        bool xmpExtension(const fs::path& path)
-        {
-            const auto extension = path.extension().native();
-            return extension.size() == 4 && extension[0] == '.'
-                && (extension[1] == 'x' || extension[1] == 'X')
-                && (extension[2] == 'm' || extension[2] == 'M')
-                && (extension[3] == 'p' || extension[3] == 'P');
-        }
-
-        Association associate(const fs::path& image, bool raw,
-            const std::optional<SidecarSnapshot>& previous, const std::function<bool()>& cancelled)
-        {
-            std::error_code error;
-            const auto parent = fs::canonical(
-                image.has_parent_path() ? image.parent_path() : fs::path("."), error);
-            auto expected = image;
-            expected += ".xmp";
-            if (error)
-                return { SidecarStatus::Unavailable, expected };
-            expected = parent / expected.filename();
-            fs::path exact, stem;
-            unsigned exactCount = 0, stemCount = 0, rawCount = 0;
-            bool currentRaw = false, stemQualifiedElsewhere = false;
-            for (fs::directory_iterator it(parent, error), end; !error && it != end;
-                it.increment(error)) {
-                if (cancelled && cancelled())
-                    return { SidecarStatus::Unavailable, expected };
-                const auto& path = it->path();
-                const bool exactName = path.stem() == image.filename();
-                const bool stemName = raw && path.stem() == image.stem();
-                if ((exactName || stemName) && xmpExtension(path)) {
-                    if (exactName) {
-                        exact = path;
-                        ++exactCount;
-                    }
-                    else {
-                        stem = path;
-                        ++stemCount;
-                    }
-                    continue;
-                }
-                if (!raw || (!stemName && path.filename() != image.stem()))
-                    continue;
-                const auto type = classifyPhotoFile(path);
-                if (type != PhotoFileType::Raw && type != PhotoFileType::Jpeg)
-                    continue;
-                const auto state = it->symlink_status(error);
-                if (error)
-                    break;
-                if (!fs::is_regular_file(state))
-                    continue;
-                if (path.filename() == image.stem())
-                    stemQualifiedElsewhere = true;
-                if (stemName && type == PhotoFileType::Raw) {
-                    ++rawCount;
-                    currentRaw |= path.filename() == image.filename();
-                }
-            }
-            if (error)
-                return { SidecarStatus::Unavailable, expected };
-            if (exactCount > 1 || (exactCount == 0 && stemCount > 1))
-                return { SidecarStatus::Ambiguous, expected };
-            if (exactCount == 1)
-                return { SidecarStatus::Ready, exact };
-            if (stemCount == 1 && !stemQualifiedElsewhere) {
-                if (rawCount > 1 || (rawCount == 1 && !currentRaw))
-                    return { SidecarStatus::Ambiguous, expected };
-                if (currentRaw || (previous && previous->path == stem))
-                    return { SidecarStatus::Ready, stem };
-            }
-            return { SidecarStatus::Missing, previous ? previous->path : expected };
-        }
 
         std::optional<MoveSourceState> sidecarFileState(const fs::path& path)
         {
@@ -110,8 +33,8 @@ namespace darkroom {
             return;
         const auto interrupted = [&] { return cancelled && cancelled(); };
         const auto previous = session.sidecarMetadata(asset);
-        const bool raw = type == PhotoFileType::Raw;
-        const auto association = associate(asset.path(), raw, previous, cancelled);
+        const auto previousPath = previous ? previous->path : fs::path { };
+        const auto association = inspectXmpAssociation(asset.path(), previousPath, cancelled);
         const auto save = [&](SidecarMetadata data, std::optional<FileHash> digest = { }) {
             if (!interrupted())
                 session.saveSidecarMetadata(asset,
@@ -143,7 +66,7 @@ namespace darkroom {
         const auto stable = [&] {
             if (interrupted() || !(sidecarFileState(association.path) == before))
                 return false;
-            const auto current = associate(asset.path(), raw, previous, cancelled);
+            const auto current = inspectXmpAssociation(asset.path(), previousPath, cancelled);
             return current.status == SidecarStatus::Ready && current.path == association.path;
         };
         if (!stable()) {

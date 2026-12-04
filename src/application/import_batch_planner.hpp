@@ -1,13 +1,30 @@
 #pragma once
 
+#include "core/file_fingerprint.hpp"
+#include "core/xmp_association.hpp"
+
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 namespace darkroom {
+    struct ReviewedImportSource final {
+        std::optional<FileFingerprint> image;
+        XmpAssociation sidecar;
+        std::optional<FileFingerprint> sidecarRevision;
+    };
+
+    struct ReviewedImportPlacement final {
+        std::filesystem::path directory;
+        // Image paths in Asset order followed by confirmed sidecars in owner order.
+        std::vector<std::filesystem::path> destinations;
+    };
 
     struct PlannedImport final {
         std::filesystem::path primaryPath;
         std::vector<std::filesystem::path> companionPaths;
+        std::vector<ReviewedImportSource> reviewedSources { };
+        std::optional<ReviewedImportPlacement> placement { };
     };
 
     struct ImportBatchPlan final {
@@ -20,6 +37,7 @@ namespace darkroom {
         // Files for which the planner cannot safely determine
         // the intended relationship.
         std::vector<std::filesystem::path> ambiguousPaths;
+        std::vector<XmpAssociation> ambiguousSidecars { };
     };
 
     class ImportBatchPlanner final {

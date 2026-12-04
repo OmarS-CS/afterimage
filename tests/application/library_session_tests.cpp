@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "application/library_session.hpp"
+#include "application/xmp_sidecar_discovery.hpp"
 #include "core/uuid.hpp"
 #include "persistence/catalog_schema.hpp"
 #include "../persistence/catalog_schema_fixture.hpp"
@@ -42,6 +43,149 @@ namespace {
     }
 
 } // namespace
+
+TEST(SidecarIngestion, ReviewsAndCopiesConfirmedFilesUsingOneAllocatedStem)
+{
+    TemporaryLibraryDirectory root;
+    const auto raw = root.path / "scene.NEF";
+    const auto jpeg = root.path / "scene.JPG";
+    const auto xmp = root.path / "scene.XMP";
+    const auto jpegXmp = root.path / "scene.JPG.xmp";
+    const auto managed = root.path / "managed";
+    std::filesystem::create_directory(managed);
+    writeFile(raw, "RAW source");
+    writeFile(jpeg, "JPEG source");
+    writeFile(xmp, "malformed XMP is still part of the approved import");
+    writeFile(jpegXmp, "JPEG sidecar bytes");
+    writeFile(managed / "scene.XMP", "occupied sidecar");
+    const Sha256FileHasher hash;
+    auto library = LibrarySession::create(root.path / "catalog.db");
+    ImportStorageOptions storage { ImportStorageMode::CopyIntoLibrary, managed };
+    const auto preview = library->previewImport({ raw, jpeg }, storage);
+    ASSERT_EQ(preview.imports.size(), 1u);
+    const auto& group = preview.imports.front();
+    ASSERT_EQ(group.reviewedSources.size(), 2u);
+    ASSERT_TRUE(group.placement);
+    EXPECT_TRUE(group.reviewedSources[0].sidecarRevision);
+    EXPECT_FALSE(group.reviewedSources[0].sidecar.extensionQualified);
+    EXPECT_TRUE(group.reviewedSources[1].sidecar.extensionQualified);
+    EXPECT_EQ(group.placement->destinations,
+        (std::vector<std::filesystem::path> { managed / "scene-2.NEF", managed / "scene-2.JPG",
+            managed / "scene-2.XMP", managed / "scene-2.JPG.xmp" }));
+    const auto imported = library->importPlan(preview, storage);
+    ASSERT_EQ(imported.imported.size(), 1u)
+        << (imported.failures.empty() ? "" : imported.failures.front().message);
+    EXPECT_EQ(hash.hashFile(group.placement->destinations[2]), hash.hashFile(xmp));
+    EXPECT_EQ(hash.hashFile(group.placement->destinations[3]), hash.hashFile(jpegXmp));
+    EXPECT_EQ(hash.hashFile(managed / "scene.XMP"),
+        hashBytes("occupied sidecar", sizeof("occupied sidecar") - 1));
+    const auto photo = imported.imported.front().result.photoId;
+    const auto assets = library->assetsForPhoto(photo);
+    ASSERT_EQ(assets.size(), 2u);
+    EXPECT_EQ(library->variantsForPhoto(photo).size(), 1u);
+    discoverXmpSidecar(*library, assets.front(), false);
+    const auto discovered = library->sidecarMetadata(assets.front());
+    ASSERT_TRUE(discovered);
+    EXPECT_EQ(discovered->path.filename(), "scene-2.XMP");
+    EXPECT_EQ(discovered->metadata.status, SidecarStatus::Malformed);
+    const auto duplicate = library->importPlan(preview, storage);
+    ASSERT_EQ(duplicate.duplicates.size(), 1u);
+    EXPECT_TRUE(std::filesystem::exists(xmp));
+    EXPECT_TRUE(std::filesystem::exists(jpegXmp));
+}
+
+TEST(SidecarIngestion, LeavesSidecarsInPlaceOrMovesOnlyConfirmedFiles)
+{
+    for (const auto mode :
+        { ImportStorageMode::LeaveInPlace, ImportStorageMode::MoveIntoLibrary }) {
+        TemporaryLibraryDirectory root;
+        const auto raw = root.path / "scene.CR3";
+        const auto stem = root.path / "scene.xmp";
+        const auto exact = root.path / "scene.CR3.xmp";
+        const auto other = root.path / "ambiguous.NEF";
+        const auto competing = root.path / "ambiguous.CR2";
+        const auto ambiguous = root.path / "ambiguous.xmp";
+        writeFile(raw, "RAW source");
+        writeFile(stem, "lower precedence");
+        writeFile(exact, "selected XMP");
+        writeFile(other, "other RAW");
+        writeFile(competing, "competing RAW");
+        writeFile(ambiguous, "unknown owner");
+        const Sha256FileHasher hash;
+        const auto rawHash = hash.hashFile(raw);
+        const auto sidecarHash = hash.hashFile(exact);
+        auto library = LibrarySession::create(root.path / "catalog.db");
+        const auto managed = root.path / "managed";
+        const ImportStorageOptions storage { mode, managed };
+        const auto approved = library->previewImport({ raw, other }, storage);
+        ASSERT_EQ(approved.imports.size(), 2u);
+        EXPECT_EQ(approved.imports[0].reviewedSources[0].sidecar.status, SidecarStatus::Ambiguous);
+        EXPECT_TRUE(approved.imports[1].reviewedSources[0].sidecar.extensionQualified);
+        EXPECT_EQ(approved.imports[1].reviewedSources[0].sidecar.candidates.size(), 2u);
+        const auto result = library->importPlan(approved, storage);
+        ASSERT_EQ(result.imported.size(), 2u)
+            << (result.failures.empty() ? "" : result.failures.front().message);
+        EXPECT_TRUE(result.imported[1].result.sourceCleanupFailures.empty());
+        EXPECT_TRUE(std::filesystem::exists(ambiguous));
+        EXPECT_TRUE(std::filesystem::exists(stem));
+        EXPECT_TRUE(std::filesystem::exists(competing));
+        const auto moved = mode == ImportStorageMode::MoveIntoLibrary;
+        EXPECT_EQ(std::filesystem::exists(raw), !moved);
+        EXPECT_EQ(std::filesystem::exists(exact), !moved);
+        EXPECT_EQ(hash.hashFile(moved ? managed / raw.filename() : raw), rawHash);
+        EXPECT_EQ(hash.hashFile(moved ? managed / exact.filename() : exact), sidecarHash);
+        EXPECT_FALSE(std::filesystem::exists(managed / ambiguous.filename()));
+        EXPECT_FALSE(std::filesystem::exists(managed / stem.filename()));
+    }
+}
+
+TEST(SidecarIngestion, RejectsChangedAssociationsAndOccupiedApprovedDestinations)
+{
+    for (const auto change : { 0, 1, 2, 3, 4, 5 }) {
+        TemporaryLibraryDirectory root;
+        const auto raw = root.path / "scene.NEF";
+        const auto xmp = root.path / "scene.xmp";
+        const auto managed = root.path / "managed";
+        std::filesystem::create_directory(managed);
+        writeFile(raw, "approved source");
+        if (change != 3) {
+            if (change == 5)
+                std::filesystem::create_directory(xmp);
+            else
+                writeFile(xmp, "approved sidecar");
+        }
+        auto library = LibrarySession::create(root.path / "catalog.db");
+        const ImportStorageOptions storage { ImportStorageMode::MoveIntoLibrary, managed };
+        const auto plan = library->previewImport({ raw }, storage);
+        ASSERT_EQ(plan.imports.size(), 1u);
+        switch (change) {
+        case 0:
+            writeFile(xmp, "changed sidecar contents");
+            break;
+        case 1:
+            std::filesystem::remove(xmp);
+            break;
+        case 2:
+            writeFile(root.path / "scene.CR2", "competing RAW");
+            break;
+        case 3:
+            writeFile(xmp, "unreviewed sidecar");
+            break;
+        case 4:
+            writeFile(managed / xmp.filename(), "late collision");
+            break;
+        default:
+            break;
+        }
+        const auto result = library->importPlan(plan, storage);
+        EXPECT_EQ(result.failures.size(), 1u) << change;
+        EXPECT_TRUE(result.imported.empty());
+        EXPECT_TRUE(library->listPhotos().empty());
+        EXPECT_TRUE(std::filesystem::exists(raw));
+        EXPECT_FALSE(std::filesystem::exists(managed / raw.filename()));
+        EXPECT_EQ(std::filesystem::exists(managed / xmp.filename()), change == 4);
+    }
+}
 
 TEST(LibrarySessionTests, OpensCatalogAndBrowsesImportedPreviewWithPaging)
 {

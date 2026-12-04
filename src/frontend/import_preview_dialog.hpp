@@ -1,6 +1,7 @@
 #pragma once
 
 #include "application/import_file_placer.hpp"
+#include "application/import_batch_planner.hpp"
 
 #include <optional>
 
@@ -15,6 +16,7 @@ namespace darkroom {
 
         struct ImportPlanDecision final {
             ImportStorageOptions storage;
+            ImportBatchPlan plan;
             bool importNow;
         };
 

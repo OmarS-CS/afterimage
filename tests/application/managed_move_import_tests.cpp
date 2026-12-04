@@ -70,8 +70,10 @@ namespace {
     class FailingCatalogRepository final : public CatalogRepository {
 
     public:
-        explicit FailingCatalogRepository(std::function<void()> beforeFailure = { })
-            : beforeFailure_ { std::move(beforeFailure) }
+        explicit FailingCatalogRepository(
+            std::function<void()> beforeFailure = { }, std::function<void()> beforePlacement = { })
+            : beforeFailure_ { std::move(beforeFailure) },
+              beforePlacement_ { std::move(beforePlacement) }
         {
         }
 
@@ -108,8 +110,15 @@ namespace {
             return { };
         }
 
+        void beginManagedImport(const ManagedImportRecoveryRecord&) override
+        {
+            if (beforePlacement_)
+                beforePlacement_();
+        }
+
     private:
         const std::function<void()> beforeFailure_;
+        const std::function<void()> beforePlacement_;
     };
 
     class MismatchedCopyHasher final : public FileHasher {
@@ -753,4 +762,70 @@ TEST(ManagedMoveImportTests, PreservesChangedAndReplacedSourcesAfterCommit)
     EXPECT_EQ(hasher.hashFile(library / jpeg.filename()), jpegFingerprint.contentHash);
     EXPECT_TRUE(std::filesystem::exists(library / thumbnail.filename()));
     EXPECT_EQ(repository.findAssetsForPhoto(result.photoId).size(), 3u);
+}
+
+TEST(SidecarIngestion, RollsBackImagesAndXmpOnVerificationPublicationOrCatalogFailure)
+{
+    for (const auto failure : { 0, 1, 2 }) {
+        TemporaryDirectory root;
+        const auto source = writeFile(root.path() / "source", "photo.NEF", "RAW source");
+        const auto sidecar = writeFile(source.parent_path(), "photo.xmp", "XMP source");
+        const auto other = writeFile(source.parent_path(), "other.txt", "different bytes");
+        const auto destination = root.path() / "managed";
+        const auto finalSidecar = destination / sidecar.filename();
+        Sha256FileHasher sha;
+        MismatchedCopyHasher mismatch(finalSidecar, other);
+        const FileHasher& hasher = failure == 0 ? static_cast<const FileHasher&>(mismatch) : sha;
+        const FileInspector inspector(hasher);
+        bool reachedCatalog = false;
+        FailingCatalogRepository catalog(
+            [&] {
+                reachedCatalog = true;
+                EXPECT_EQ(sha.hashFile(finalSidecar), sha.hashFile(sidecar));
+                EXPECT_TRUE(std::filesystem::exists(source));
+            },
+            [&] {
+                if (failure == 1)
+                    (void)writeFile(destination, "photo.xmp", "late external file");
+            });
+        const ImportService importer(inspector, catalog);
+        EXPECT_THROW((void)importer.importGroup(
+                         source, { }, { ImportStorageMode::MoveIntoLibrary, destination }),
+            std::runtime_error);
+        EXPECT_EQ(reachedCatalog, failure == 2);
+        EXPECT_FALSE(std::filesystem::exists(destination / source.filename()));
+        EXPECT_EQ(std::filesystem::exists(finalSidecar), failure == 1);
+        if (failure == 1)
+            EXPECT_EQ(sha.hashFile(finalSidecar), hashBytes("late external file", 18));
+        EXPECT_EQ(sha.hashFile(source), hashBytes("RAW source", 10));
+        EXPECT_EQ(sha.hashFile(sidecar), hashBytes("XMP source", 10));
+    }
+}
+
+TEST(SidecarIngestion, ReportsSidecarCleanupFailureAfterSuccessfulCatalogCommit)
+{
+    TemporaryDirectory root;
+    const auto source = writeFile(root.path() / "source", "photo.NEF", "RAW source");
+    const auto sidecar = writeFile(source.parent_path(), "photo.xmp", "XMP source");
+    const auto destination = root.path() / "managed";
+    Sha256FileHasher sha;
+    const FileInspector inspector(sha);
+    AfterCommitRepository catalog([&] {
+        EXPECT_TRUE(std::filesystem::exists(source));
+        EXPECT_EQ(sha.hashFile(destination / sidecar.filename()), sha.hashFile(sidecar));
+        (void)writeFile(source.parent_path(), "photo.xmp", "changed after catalog commit");
+    });
+    const ImportService importer(inspector, catalog);
+    const auto result
+        = importer.importGroup(source, { }, { ImportStorageMode::MoveIntoLibrary, destination });
+    EXPECT_TRUE(catalog.findPhoto(result.photoId));
+    EXPECT_FALSE(std::filesystem::exists(source));
+    EXPECT_TRUE(std::filesystem::exists(sidecar));
+    EXPECT_EQ(sha.hashFile(destination / sidecar.filename()), hashBytes("XMP source", 10));
+    ASSERT_EQ(result.sidecarCleanupFailures.size(), 1u);
+    EXPECT_EQ(result.sourceCleanupFailures.at(result.sidecarCleanupFailures.front().sourceIndex)
+                  .filename(),
+        "photo.xmp");
+    EXPECT_EQ(result.sidecarCleanupFailures.front().owner, source);
+    EXPECT_STRNE(result.sidecarCleanupFailures.front().reason, "");
 }

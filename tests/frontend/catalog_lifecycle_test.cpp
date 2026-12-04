@@ -530,6 +530,8 @@ namespace {
             writeFixture(sources.at(index), QByteArray::number(index));
         }
         writeFixture(copyOf(occupied), "occupied");
+        const auto xmp = QStringLiteral("copy-a.xmp");
+        writeFixture(root.filePath(xmp), "opaque XMP");
         auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* assets = window.findChild<QTreeWidget*>(QStringLiteral("photoAssets"));
@@ -552,7 +554,10 @@ namespace {
                 return false;
             }
             folder->setText(destination);
-            return confirm->isEnabled();
+            const auto rows = tree.findItems(
+                QStringLiteral("Confirmed XMP sidecar"), Qt::MatchExactly | Qt::MatchRecursive);
+            return confirm->isEnabled() && rows.size() == 1 && rows.front()->childCount() == 1
+                && nativePath(rows.front()->child(0)->text(1)) == nativePath(copyOf(xmp));
         };
         const auto execute = QStringLiteral("executeImportPlan");
         checkPreviewDialog([&] { window.previewImport(sources); }, selectCopy);
@@ -579,6 +584,9 @@ namespace {
         check(readFixture(copyOf(first)) == "0" && readFixture(copyOf(firstCompanion)) == "1"
                 && !QFile::exists(copyOf(second)) && readFixture(copyOf(occupied)) == "occupied",
             "Managed placement did not preserve the successful or occupied files.");
+        check(readFixture(copyOf(xmp)) == "opaque XMP"
+                && readFixture(root.filePath(xmp)) == "opaque XMP",
+            "Managed Copy did not preserve the confirmed XMP bytes.");
 
         checkPreviewDialog([&] { review->trigger(); },
             [&](const QTreeWidget& tree, const QPushButton* confirm) {

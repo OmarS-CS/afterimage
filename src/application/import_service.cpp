@@ -6,6 +6,7 @@
 #include "core/photo_file_type.hpp"
 
 #include <set>
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -36,8 +37,8 @@ namespace darkroom {
         }
 
         ManagedImportRecoveryRecord makeRecoveryRecord(const PhotoId& photoId,
-            const std::filesystem::path& primary,
-            const std::vector<std::filesystem::path>& companions,
+            const std::vector<std::filesystem::path>& sources,
+            const std::vector<std::filesystem::path>& destinations,
             const ImportStorageOptions& options)
         {
             if (options.destinationDirectory.empty()) {
@@ -48,26 +49,24 @@ namespace darkroom {
             ManagedImportRecoveryRecord record { photoId,
                 library / (".darkroom-import-" + id) / "copy",
                 options.mode == ImportStorageMode::MoveIntoLibrary, false, { } };
-            record.files.reserve(1u + companions.size());
-            const auto addFile = [&](const auto& source) {
+            record.files.reserve(sources.size());
+            for (std::size_t index = 0; index < sources.size(); ++index) {
+                const auto& source = sources[index];
                 const auto name = source.filename();
                 if (name.empty()) {
                     throw std::invalid_argument("Import source has no filename.");
                 }
-                ManagedImportRecoveryFile file { source, library / name, { }, { } };
+                ManagedImportRecoveryFile file { source, destinations.at(index), { }, { } };
 #ifdef __linux__
                 const auto suffix = id + "-" + std::to_string(record.files.size());
                 if (record.moveSources) {
                     file.sourceRecovery
                         = source.parent_path() / (".darkroom-move-" + suffix) / name;
                 }
-                file.destinationRecovery = library / (".darkroom-rollback-" + suffix) / name;
+                file.destinationRecovery
+                    = library / (".darkroom-rollback-" + suffix) / file.destination.filename();
 #endif
                 record.files.push_back(std::move(file));
-            };
-            addFile(primary);
-            for (const auto& source : companions) {
-                addFile(source);
             }
             return record;
         }
@@ -85,7 +84,118 @@ namespace darkroom {
             return error ? RecoveryPathState::Unavailable : RecoveryPathState::Present;
         }
 
+        std::vector<std::filesystem::path> imagePaths(const PlannedImport& plan)
+        {
+            std::vector<std::filesystem::path> paths { plan.primaryPath };
+            paths.insert(paths.end(), plan.companionPaths.begin(), plan.companionPaths.end());
+            return paths;
+        }
+
+        bool confirmed(const ReviewedImportSource& source)
+        {
+            return source.sidecar.status == SidecarStatus::Ready;
+        }
+
+        std::filesystem::path sidecarDestination(
+            const std::filesystem::path& image, const XmpAssociation& sidecar)
+        {
+            auto name = sidecar.extensionQualified ? image.filename() : image.stem();
+            name += sidecar.path.extension().native();
+            return image.parent_path() / name;
+        }
+
+        bool occupied(const std::filesystem::path& path)
+        {
+            std::error_code error;
+            const auto status = std::filesystem::symlink_status(path, error);
+            if (status.type() == std::filesystem::file_type::not_found)
+                return false;
+            if (error)
+                throw std::filesystem::filesystem_error(
+                    "Cannot inspect import destination", path, error);
+            return true;
+        }
+
+        bool sidecarNamespaceOccupied(const std::filesystem::path& path, bool needsStem)
+        {
+            const auto association = inspectXmpAssociation(path);
+            return !association.candidates.empty() || (needsStem && !association.rawOwners.empty());
+        }
+
+        std::string destinationKey(const std::filesystem::path& path)
+        {
+            auto key = path.generic_u8string();
+#ifdef _WIN32
+            for (auto& c : key) {
+                if (c >= 'A' && c <= 'Z')
+                    c = static_cast<char>(c - 'A' + 'a');
+            }
+#endif
+            return key;
+        }
+
     } // namespace
+
+    ImportBatchPlan planImportPlacement(ImportBatchPlan plan, const ImportStorageOptions& options)
+    {
+        for (auto& group : plan.imports)
+            group.placement.reset();
+        if (options.mode == ImportStorageMode::LeaveInPlace)
+            return plan;
+        if (options.destinationDirectory.empty())
+            throw std::invalid_argument("Managed import requires a destination directory.");
+        const auto directory = normalizeImportPath(options.destinationDirectory);
+        std::set<std::string> reservedPaths, reservedStems;
+        for (const auto& group : plan.imports) {
+            if (std::any_of(group.reviewedSources.begin(), group.reviewedSources.end(), confirmed))
+                continue;
+            for (const auto& image : imagePaths(group))
+                reservedPaths.insert(destinationKey(directory / image.filename()));
+            reservedStems.insert(destinationKey(directory / group.primaryPath.stem()));
+        }
+        for (auto& group : plan.imports) {
+            const auto images = imagePaths(group);
+            const bool hasSidecars = std::any_of(
+                group.reviewedSources.begin(), group.reviewedSources.end(), confirmed);
+            for (unsigned suffix = 1;; ++suffix) {
+                auto stem = group.primaryPath.stem();
+                if (suffix > 1)
+                    stem += "-" + std::to_string(suffix);
+                auto stemKey = destinationKey(directory / stem);
+                bool collision = reservedStems.count(stemKey) != 0;
+                std::vector<std::filesystem::path> paths;
+                for (const auto& image : images) {
+                    auto name = suffix == 1 ? image.filename() : stem;
+                    if (suffix > 1)
+                        name += image.extension().native();
+                    paths.push_back(directory / name);
+                }
+                for (std::size_t i = 0; i < group.reviewedSources.size(); ++i) {
+                    const auto& sidecar = group.reviewedSources[i];
+                    collision |= sidecarNamespaceOccupied(
+                        paths[i], confirmed(sidecar) && !sidecar.sidecar.extensionQualified);
+                    if (confirmed(sidecar))
+                        paths.push_back(sidecarDestination(paths[i], sidecar.sidecar));
+                }
+                std::set<std::string> withinGroup;
+                for (const auto& path : paths) {
+                    const auto key = destinationKey(path);
+                    collision |= reservedPaths.count(key) != 0 || !withinGroup.insert(key).second
+                        || occupied(path);
+                }
+                if (!hasSidecars || !collision) {
+                    reservedPaths.insert(withinGroup.begin(), withinGroup.end());
+                    reservedStems.insert(std::move(stemKey));
+                    group.placement = ReviewedImportPlacement { directory, std::move(paths) };
+                    break;
+                }
+                if (suffix == 10000)
+                    throw std::runtime_error(
+                        "Could not allocate a collision-free sidecar import group.");
+            }
+        }
+        return plan;
+    }
 
     DuplicateImportError::DuplicateImportError(PhotoId existingPhotoId, AssetId existingAssetId)
         : std::runtime_error { "File content is already present "
@@ -156,6 +266,55 @@ namespace darkroom {
         const std::vector<std::filesystem::path>& companionPaths,
         const ImportStorageOptions& storageOptions) const
     {
+        PlannedImport group { primaryPath, companionPaths };
+        const auto images = imagePaths(group);
+        if (std::any_of(images.begin(), images.end(), [](const auto& image) {
+                const auto sidecar = inspectXmpAssociation(image);
+                return sidecar.status == SidecarStatus::Ready
+                    || sidecar.status == SidecarStatus::Ambiguous;
+            })) {
+            reviewSources(group);
+            ImportBatchPlan plan { { group }, { }, { } };
+            return importGroup(planImportPlacement(std::move(plan), storageOptions).imports.front(),
+                storageOptions);
+        }
+        return importGroup(group, storageOptions);
+    }
+
+    void ImportService::reviewSources(PlannedImport& plan) const
+    {
+        plan.reviewedSources.clear();
+        plan.placement.reset();
+        for (const auto& image : imagePaths(plan)) {
+            ReviewedImportSource source;
+            source.sidecar = inspectXmpAssociation(image);
+            try {
+                source.image = inspector_.inspect(image);
+            }
+            catch (const std::exception&) {
+                // The unavailable source stays visible in the review.
+            }
+            if (confirmed(source)) {
+                std::error_code error;
+                const auto state = std::filesystem::symlink_status(source.sidecar.path, error);
+                if (!error && std::filesystem::is_regular_file(state)) {
+                    try {
+                        source.sidecarRevision = inspector_.inspect(source.sidecar.path);
+                    }
+                    catch (const std::runtime_error&) {
+                        // A named but unreadable sidecar cannot be managed.
+                    }
+                }
+            }
+            plan.reviewedSources.push_back(std::move(source));
+        }
+    }
+
+    GroupedImportResult ImportService::importGroup(
+        const PlannedImport& plan, const ImportStorageOptions& storageOptions) const
+    {
+        const auto& primaryPath = plan.primaryPath;
+        const auto& companionPaths = plan.companionPaths;
         if (primaryPath.empty()) {
             throw std::invalid_argument("Primary import path must not be empty.");
         }
@@ -202,6 +361,8 @@ namespace darkroom {
         }
 
         const bool moveIntoLibrary = storageOptions.mode == ImportStorageMode::MoveIntoLibrary;
+        const bool managed
+            = moveIntoLibrary || storageOptions.mode == ImportStorageMode::CopyIntoLibrary;
         std::optional<MoveSourceState> primaryMoveState;
         std::vector<std::optional<MoveSourceState>> companionMoveStates;
         std::vector<std::filesystem::path> sourceCleanupFailures;
@@ -232,6 +393,58 @@ namespace darkroom {
             throwIfDuplicate(repository_, fingerprint.contentHash);
         }
 
+        const auto images = imagePaths({ normalizedPrimary, normalizedCompanions });
+        const auto stale = [] {
+            throw std::runtime_error(
+                "The reviewed image or XMP association changed. Review a fresh import plan.");
+        };
+        const auto checkAssociations = [&] {
+            for (std::size_t i = 0; i < plan.reviewedSources.size(); ++i) {
+                if (!(inspectXmpAssociation(images[i]) == plan.reviewedSources[i].sidecar))
+                    stale();
+            }
+        };
+        std::vector<std::filesystem::path> sources = images;
+        std::vector<std::size_t> sidecarOwners;
+        std::vector<std::optional<MoveSourceState>> sidecarMoveStates;
+        if (!plan.reviewedSources.empty()) {
+            if (plan.reviewedSources.size() != images.size())
+                stale();
+            checkAssociations();
+            for (std::size_t i = 0; i < images.size(); ++i) {
+                const auto& reviewed = plan.reviewedSources[i];
+                const auto& fingerprint
+                    = i == 0 ? primaryFingerprint : companionFingerprints[i - 1];
+                if (!reviewed.image || *reviewed.image != fingerprint)
+                    stale();
+                if (managed && reviewed.sidecar.status == SidecarStatus::Unavailable)
+                    throw std::runtime_error(
+                        "Could not check XMP association for " + images[i].u8string());
+                if (!confirmed(reviewed))
+                    continue;
+                if (managed && !reviewed.sidecarRevision)
+                    throw std::runtime_error("The confirmed XMP sidecar could not be read: "
+                        + reviewed.sidecar.path.u8string());
+                if (reviewed.sidecarRevision) {
+                    std::error_code error;
+                    if (!std::filesystem::is_regular_file(
+                            std::filesystem::symlink_status(reviewed.sidecar.path, error))
+                        || error)
+                        stale();
+                    const auto before = readMoveSourceState(reviewed.sidecar.path);
+                    if (!before
+                        || inspector_.inspect(reviewed.sidecar.path) != *reviewed.sidecarRevision
+                        || !(readMoveSourceState(reviewed.sidecar.path) == before))
+                        stale();
+                    if (managed) {
+                        sidecarOwners.push_back(i);
+                        sources.push_back(reviewed.sidecar.path);
+                        sidecarMoveStates.push_back(before);
+                    }
+                }
+            }
+        }
+
         // Existing catalog matches take precedence over duplicates inside this group.
         std::set<std::pair<HashAlgorithm, FileHash::Digest>> companionHashes;
         for (const auto& fingerprint : companionFingerprints) {
@@ -248,9 +461,42 @@ namespace darkroom {
 
         const PhotoId photoId = PhotoId::generate();
         std::optional<ManagedImportRecoveryRecord> recovery;
-        if (moveIntoLibrary || storageOptions.mode == ImportStorageMode::CopyIntoLibrary) {
-            recovery = makeRecoveryRecord(
-                photoId, normalizedPrimary, normalizedCompanions, storageOptions);
+        std::vector<std::filesystem::path> destinations;
+        if (managed) {
+            const auto directory = normalizeImportPath(storageOptions.destinationDirectory);
+            if (plan.placement) {
+                if (plan.placement->directory != directory
+                    || plan.placement->destinations.size() != sources.size())
+                    stale();
+                destinations = plan.placement->destinations;
+            }
+            else {
+                if (!sidecarOwners.empty())
+                    throw std::runtime_error(
+                        "Review the managed XMP destinations before importing.");
+                for (const auto& image : images)
+                    destinations.push_back(directory / image.filename());
+            }
+            for (std::size_t i = 0; i < images.size(); ++i) {
+                if (destinations[i].parent_path() != directory
+                    || destinations[i].filename().empty())
+                    stale();
+            }
+            for (std::size_t j = 0; j < sidecarOwners.size(); ++j) {
+                const auto owner = sidecarOwners[j];
+                const auto& sidecar = plan.reviewedSources[owner].sidecar;
+                if (destinations[images.size() + j]
+                    != sidecarDestination(destinations[owner], sidecar))
+                    stale();
+            }
+            if (!sidecarOwners.empty()) {
+                for (const auto& path : destinations) {
+                    if (occupied(path))
+                        throw std::runtime_error(
+                            "A reviewed managed destination is now occupied: " + path.u8string());
+                }
+            }
+            recovery = makeRecoveryRecord(photoId, sources, destinations, storageOptions);
             repository_.beginManagedImport(*recovery);
         }
 
@@ -262,6 +508,27 @@ namespace darkroom {
         FileFingerprint storedPrimaryFingerprint = primaryFingerprint;
 
         std::vector<FileFingerprint> storedCompanionFingerprints = companionFingerprints;
+        const auto managedAssociationsIntact = [&] {
+            if (!managed || plan.reviewedSources.empty())
+                return true;
+            std::size_t index = 0;
+            for (std::size_t i = 0; i < images.size(); ++i) {
+                const auto selected = inspectXmpAssociation(destinations[i]);
+                if (index < sidecarOwners.size() && sidecarOwners[index] == i) {
+                    std::error_code error;
+                    const auto expected
+                        = std::filesystem::canonical(destinations[images.size() + index++], error);
+                    if (error || selected.status != SidecarStatus::Ready
+                        || selected.path != expected)
+                        return false;
+                }
+                else if (selected.status == SidecarStatus::Ready
+                    || selected.status == SidecarStatus::Ambiguous) {
+                    return false;
+                }
+            }
+            return true;
+        };
 
         if (storageOptions.mode == ImportStorageMode::CopyIntoLibrary || moveIntoLibrary) {
             storedPrimaryFingerprint = inspector_.inspect(prepared.primaryPath());
@@ -275,7 +542,17 @@ namespace darkroom {
 
                 verifyPlacedFile(companionFingerprints[index], storedCompanionFingerprints[index]);
             }
+            for (std::size_t j = 0; j < sidecarOwners.size(); ++j) {
+                const auto owner = sidecarOwners[j];
+                const auto& destination = destinations[images.size() + j];
+                verifyPlacedFile(
+                    *plan.reviewedSources[owner].sidecarRevision, inspector_.inspect(destination));
+            }
+            if (!managedAssociationsIntact())
+                throw std::runtime_error(
+                    "The managed XMP association changed before catalog commit.");
         }
+        checkAssociations();
 
         const AssetId primaryAssetId = AssetId::generate();
 
@@ -308,6 +585,13 @@ namespace darkroom {
         // Capture the cataloged path before commit for the import results view.
         auto storedPrimaryPath = prepared.primaryPath();
         auto storedCompanionPaths = prepared.companionPaths();
+        std::vector<GroupedImportResult::SidecarCleanupFailure> sidecarCleanupFailures;
+        sidecarCleanupFailures.reserve(sidecarOwners.size());
+        sourceCleanupFailures.reserve(images.size() + sidecarOwners.size());
+        std::vector<std::filesystem::path> cleanupOwners;
+        for (const auto owner : sidecarOwners)
+            cleanupOwners.push_back(images[owner]);
+        std::vector<bool> sourceAssociationIntact(sidecarOwners.size(), false);
         if (const auto duplicate = repository_.addImportedPhotoWithAssets(photo, assets)) {
             throw DuplicateImportError { duplicate->photoId, duplicate->assetId };
         }
@@ -317,8 +601,24 @@ namespace darkroom {
         prepared.commit();
 
         // A destination may have changed while the catalog was committing.
-        const bool destinationsIntact = prepared.destinationsIntact();
+        bool destinationsIntact = false;
+        try {
+            destinationsIntact = prepared.destinationsIntact() && managedAssociationsIntact();
+        }
+        catch (...) {
+            // Keep originals when the post-commit association cannot be verified.
+        }
         if (moveIntoLibrary) {
+            for (std::size_t j = 0; j < sidecarOwners.size(); ++j) {
+                const auto owner = sidecarOwners[j];
+                try {
+                    sourceAssociationIntact[j] = inspectXmpAssociation(images[owner])
+                        == plan.reviewedSources[owner].sidecar;
+                }
+                catch (...) {
+                    // An unverified source association also preserves its sidecar.
+                }
+            }
             if (!destinationsIntact
                 || !cleanupMoveSource(normalizedPrimary, recovery->files.front().sourceRecovery,
                     primaryMoveState, primaryFingerprint, inspector_)) {
@@ -330,6 +630,22 @@ namespace darkroom {
                     || !cleanupMoveSource(path, recovery->files[index + 1u].sourceRecovery,
                         companionMoveStates[index], companionFingerprints[index], inspector_)) {
                     sourceCleanupFailures.push_back(std::move(path));
+                }
+            }
+            for (std::size_t j = 0; j < sidecarOwners.size(); ++j) {
+                const auto owner = sidecarOwners[j];
+                auto& path = sources[images.size() + j];
+                if (!destinationsIntact || !sourceAssociationIntact[j]
+                    || !cleanupMoveSource(path, recovery->files[images.size() + j].sourceRecovery,
+                        sidecarMoveStates[j], *plan.reviewedSources[owner].sidecarRevision,
+                        inspector_)) {
+                    const auto index = sourceCleanupFailures.size();
+                    sourceCleanupFailures.push_back(std::move(path));
+                    sidecarCleanupFailures.push_back({ index, std::move(cleanupOwners[j]),
+                        !destinationsIntact ? "A managed destination changed after catalog commit."
+                            : !sourceAssociationIntact[j]
+                            ? "The source XMP association changed."
+                            : "Source verification or removal failed." });
                 }
             }
         }
@@ -345,7 +661,7 @@ namespace darkroom {
 
         return GroupedImportResult { photoId, primaryAssetId, std::move(companionAssetIds),
             std::move(sourceCleanupFailures), std::move(storedPrimaryPath),
-            std::move(storedCompanionPaths) };
+            std::move(storedCompanionPaths), std::move(sidecarCleanupFailures) };
     }
 
     std::vector<ManagedImportRecoveryStatus> ImportService::inspectManagedImportRecovery() const

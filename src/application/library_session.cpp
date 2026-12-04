@@ -187,7 +187,7 @@ namespace darkroom {
     }
 
     ImportBatchPlan LibrarySession::previewImport(
-        const std::vector<std::filesystem::path>& paths) const
+        const std::vector<std::filesystem::path>& paths, const ImportStorageOptions& options) const
     {
         // Keep a reviewed plan stable if the process working directory changes before execution.
         std::vector<std::filesystem::path> absolutePaths;
@@ -197,7 +197,12 @@ namespace darkroom {
                 absolutePaths.push_back(std::filesystem::absolute(path).lexically_normal());
             }
         }
-        return planner_.plan(absolutePaths);
+        return batch_.reviewPlan(planner_.plan(absolutePaths), options);
+    }
+
+    ImportBatchPlan LibrarySession::refreshImportPlan(ImportBatchPlan plan) const
+    {
+        return batch_.reviewPlan(std::move(plan));
     }
 
     BatchImportResult LibrarySession::importPlan(const ImportBatchPlan& plan,

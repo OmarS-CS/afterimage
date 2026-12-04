@@ -220,3 +220,17 @@ Validation started from commit `0b7a336`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 190 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 191 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 188 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Sidecar-aware ingestion validation
+
+Backend fixtures cover RAW stems, extension-qualified JPEG XMP, precedence, competing RAWs, unparseable but confirmed XMP, unreadable associations, sidecar-only collisions, source and destination staleness, and duplicate imports. They verify original and managed byte hashes, preservation on Leave and Copy, source cleanup on Move, destination rediscovery, and photographic Asset and Variant counts.
+
+Injected failures exercise sidecar hash verification, late XMP publication collision, and catalog failure after all files are placed. The cleanup test changes original XMP after commit and checks that the managed file remains valid, the original is retained, and the warning identifies its owning photograph. Offscreen Preview checks the confirmed XMP row and its approved destination, and the GUI import verifies both copies. [Ingestion policy](ingestion.md#managed-sidecar-units)
+
+Validation started from commit `f8470a9`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 195 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 196 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 193 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
