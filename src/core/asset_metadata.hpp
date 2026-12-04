@@ -5,11 +5,12 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace darkroom {
     inline constexpr int metadataDiscoveryVersion = 1;
-    inline constexpr int rawMetadataDiscoveryVersion = 2;
+    inline constexpr int rawMetadataDiscoveryVersion = 3;
 
     // These ordinals are persisted in catalog snapshots.
     enum class MetadataField {
@@ -49,6 +50,36 @@ namespace darkroom {
         IsoSpeed = 4
     };
 
+    enum class LensIdentity { Unknown, Standard, MakerNote, UnqualifiedId, Ambiguous, QualifiedId };
+    // These keys are persisted. Numeric observations are unsigned decimal text.
+    enum class LensEvidenceKey {
+        State,
+        Malformed,
+        MakerNoteModel,
+        LensId,
+        CameraId,
+        CameraMount,
+        LensMount,
+        CameraFormat,
+        LensFormat,
+        MinFocal,
+        MaxFocal,
+        MaxApertureAtMin,
+        MaxApertureAtMax,
+        TeleconverterId,
+        Teleconverter,
+        AdapterId,
+        Adapter,
+        AttachmentId,
+        Attachment
+    };
+
+    struct LensEvidence final {
+        LensIdentity identity { LensIdentity::Unknown };
+        bool malformed { false };
+        std::vector<std::pair<LensEvidenceKey, std::string>> observations;
+    };
+
     struct MetadataOrigin final {
         MetadataStandard standard;
         MetadataLocation location;
@@ -76,6 +107,7 @@ namespace darkroom {
         MetadataStatus status { MetadataStatus::Absent };
         std::vector<MetadataValue> values;
         bool captureSettingsMalformed { false };
+        std::optional<LensEvidence> lens { };
     };
 
     struct AssetMetadataSnapshot final {
@@ -95,5 +127,11 @@ namespace darkroom {
     struct PhotoMetadataField final {
         ResolvedMetadataValue selected;
         std::optional<ResolvedMetadataValue> companion;
+    };
+
+    struct PhotoLensMetadata final {
+        std::optional<AssetMetadataSnapshot> raw;
+        std::optional<AssetMetadataSnapshot> companion;
+        std::vector<PhotoMetadataField> fields;
     };
 }

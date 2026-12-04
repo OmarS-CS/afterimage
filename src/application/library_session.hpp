@@ -42,6 +42,7 @@ namespace darkroom {
         [[nodiscard]] std::vector<Asset> assetsForPhoto(const PhotoId& id) const;
         [[nodiscard]] std::optional<AssetMetadataSnapshot> assetMetadata(const AssetId& id) const;
         [[nodiscard]] std::optional<AssetId> metadataJpeg(const PhotoId& id) const;
+        [[nodiscard]] PhotoLensMetadata resolvedLensMetadata(const PhotoId& id) const;
         [[nodiscard]] std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId& id) const;
         void saveAssetMetadata(const Asset& asset, const AssetMetadataSnapshot& snapshot) const;

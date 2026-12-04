@@ -458,17 +458,9 @@ namespace darkroom {
             )sql");
         }
 
-        void migrateVersion14To15(SqliteDatabase& database)
+        void createMetadataSourcesV3(SqliteDatabase& database, bool lensDiscovery)
         {
-            database.execute(R"sql(
-                ALTER TABLE asset_metadata ADD COLUMN capture_settings_malformed INTEGER NOT NULL
-                    DEFAULT 0 CHECK(capture_settings_malformed IN (0, 1)
-                        AND (container = 1 OR capture_settings_malformed = 0));
-
-                ALTER TABLE asset_metadata_values ADD COLUMN sensitivity_kind INTEGER NOT NULL
-                    DEFAULT 0 CHECK(sensitivity_kind BETWEEN 0 AND 7
-                        AND (field = 7 OR sensitivity_kind = 0));
-
+            std::string sql = R"sql(
                 CREATE VIEW photo_metadata_sources_v3 AS
                     SELECT s.photo_id, s.jpeg_id, s.raw_id, s.jpeg_ready, s.raw_complete,
                            s.jpeg_unavailable, s.jpeg_malformed, s.raw_unavailable,
@@ -482,6 +474,30 @@ namespace darkroom {
                     FROM photo_metadata_sources_v2 s
                     LEFT JOIN assets a ON a.id = s.raw_id
                     LEFT JOIN asset_metadata r ON r.asset_id = s.raw_id;
+            )sql";
+            if (lensDiscovery) {
+                constexpr std::string_view old = "r.discovery_version = 2";
+                constexpr std::string_view current = "r.discovery_version IN (2, 3)";
+                for (auto pos = sql.find(old); pos != std::string::npos; pos = sql.find(old, pos))
+                    sql.replace(pos, old.size(), current);
+            }
+            database.execute(sql);
+        }
+
+        void migrateVersion14To15(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                ALTER TABLE asset_metadata ADD COLUMN capture_settings_malformed INTEGER NOT NULL
+                    DEFAULT 0 CHECK(capture_settings_malformed IN (0, 1)
+                        AND (container = 1 OR capture_settings_malformed = 0));
+
+                ALTER TABLE asset_metadata_values ADD COLUMN sensitivity_kind INTEGER NOT NULL
+                    DEFAULT 0 CHECK(sensitivity_kind BETWEEN 0 AND 7
+                        AND (field = 7 OR sensitivity_kind = 0));
+
+            )sql");
+            createMetadataSourcesV3(database, false);
+            database.execute(R"sql(
 
                 CREATE VIEW photo_metadata_fields_v3 AS
                     WITH fields(field) AS (VALUES (0), (1), (2), (5), (6), (7), (8), (17)),
@@ -517,6 +533,23 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion15To16(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE asset_lens_evidence (
+                    asset_id TEXT NOT NULL REFERENCES asset_metadata(asset_id) ON DELETE CASCADE,
+                    key INTEGER NOT NULL CHECK(key BETWEEN 0 AND 18),
+                    value TEXT NOT NULL CHECK(length(value) BETWEEN 1 AND 512
+                        AND (key <> 0 OR value IN ('0', '1', '2', '3', '4', '5'))
+                        AND (key <> 1 OR value = '1')),
+                    PRIMARY KEY(asset_id, key)
+                ) STRICT;
+                DROP VIEW photo_metadata_sources_v3;
+            )sql");
+            createMetadataSourcesV3(database, true);
+            database.execute("PRAGMA user_version = 16;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -547,7 +580,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 14> schemas;
+                std::array<std::vector<SchemaObject>, 15> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -576,6 +609,8 @@ namespace darkroom {
                 schemas[12] = readSchema(reference);
                 migrateVersion14To15(reference);
                 schemas[13] = readSchema(reference);
+                migrateVersion15To16(reference);
+                schemas[14] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -693,6 +728,9 @@ namespace darkroom {
             }
             if (version < 15) {
                 migrateVersion14To15(database);
+            }
+            if (version < 16) {
+                migrateVersion15To16(database);
             }
             transaction.commit();
         }

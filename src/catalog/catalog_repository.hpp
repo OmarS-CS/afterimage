@@ -140,6 +140,7 @@ namespace darkroom {
             return { };
         }
         [[nodiscard]] virtual std::optional<AssetId> metadataJpeg(const PhotoId&) { return { }; }
+        [[nodiscard]] virtual PhotoLensMetadata resolvedLensMetadata(const PhotoId&) { return { }; }
         [[nodiscard]] virtual std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId&)
         {

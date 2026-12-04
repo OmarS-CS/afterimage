@@ -103,6 +103,11 @@ namespace darkroom {
         DiscoveredMetadata details;
         for (auto& field : session.resolvedCaptureMetadata(id))
             details.values.push_back(std::move(field.selected.value));
+        auto lens = session.resolvedLensMetadata(id);
+        if (lens.raw)
+            details.lens = std::move(lens.raw->metadata.lens);
+        for (auto& field : lens.fields)
+            details.values.push_back(std::move(field.selected.value));
         if (!details.values.empty())
             details.status = MetadataStatus::Ready;
         return details;

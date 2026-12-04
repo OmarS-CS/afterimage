@@ -4,9 +4,26 @@
 
 namespace darkroom::test {
 
+    inline void dropLensEvidenceStorage(SqliteDatabase& database)
+    {
+        auto sql = [&] {
+            auto query = database.prepare(
+                "SELECT sql FROM sqlite_schema WHERE name = 'photo_metadata_sources_v3'");
+            if (!query.step())
+                throw std::runtime_error("Missing metadata sources view");
+            return query.columnText(0);
+        }();
+        const std::string from = "r.discovery_version IN (2, 3)";
+        for (auto pos = sql.find(from); pos != std::string::npos; pos = sql.find(from, pos))
+            sql.replace(pos, from.size(), "r.discovery_version = 2");
+        database.execute("DROP TABLE asset_lens_evidence; DROP VIEW photo_metadata_sources_v3;");
+        database.execute(sql);
+    }
+
     inline void dropCaptureSettingsStorage(SqliteDatabase& database)
     {
-        database.execute("DROP VIEW photo_metadata_fields_v3;"
+        database.execute("DROP TABLE asset_lens_evidence;"
+                         "DROP VIEW photo_metadata_fields_v3;"
                          "DROP VIEW photo_metadata_sources_v3;"
                          "ALTER TABLE asset_metadata DROP COLUMN capture_settings_malformed;"
                          "ALTER TABLE asset_metadata_values DROP COLUMN sensitivity_kind;");

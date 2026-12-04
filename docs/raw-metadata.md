@@ -1,6 +1,6 @@
 # Native RAW metadata discovery
 
-Read-only RAW metadata discovery v2 uses the pinned LibRaw 0.22.3 build. It opens the bounded encoded bytes for identification and reads camera make and model from `imgdata.idata.make` and `imgdata.idata.model`. These are the strings returned by LibRaw identification, which can already shorten some on-disk EXIF labels. Darkroom preserves those strings and leaves the separate `normalized_make` and `normalized_model` fields out of ordinary display and filtering. Empty and whitespace-only values are absent. Invalid UTF-8 is diagnosed. Valid text retains its spelling. [Pinned decoder and sample corpus](raw-support.md)
+Read-only RAW metadata discovery uses the pinned LibRaw 0.22.3 build. It opens the bounded encoded bytes for identification and reads camera make and model from `imgdata.idata.make` and `imgdata.idata.model`. These are the strings returned by LibRaw identification, which can already shorten some on-disk EXIF labels. Darkroom preserves those strings and leaves the separate `normalized_make` and `normalized_model` fields out of ordinary display and filtering. Empty and whitespace-only values are absent. Invalid UTF-8 is diagnosed. Valid text retains its spelling. [Pinned decoder and sample corpus](raw-support.md)
 
 The adapter collects three ASCII tags from the LibRaw EXIF callback. It uses `DateTimeOriginal` (`0x9003`), `SubSecTimeOriginal` (`0x9291`), and `OffsetTimeOriginal` (`0x9011`). The Exif IFD is preferred. LibRaw also exposes these tags with a `0x100000` prefix from the first TIFF directory, which provides the Leica M9 sample's original timestamp. Candidates are grouped by TIFF base and directory kind. Companions for a timestamp never cross groups. Different valid groups have deterministic precedence by directory kind and then base offset. Conflicting duplicate values within a group make that group ambiguous. Callback capture is limited to eight groups and 64 bytes per tag, with type and stream bounds checked before reading.
 
@@ -71,4 +71,4 @@ Every populated cell in the table comes from direct EXIF. The harness checks the
 
 ### Next phase for review
 
-Proposed next is read-only RAW lens identity. Review standard LensMake, LensModel, and LensSpecification where available, whether a qualified vendor lens identifier may supply a fallback, and how to retain ambiguity from shared lens IDs, adapters, and manual lenses. Keep existing JPEG fallback per field and keep actual capture settings separate from lens specifications. XMP sidecar discovery and lens correction are separate phases.
+RAW discovery v3 adds read-only lens identity and a pair-aware Photo resolver. See the [lens policy and next phase for review](raw-lens-metadata.md).

@@ -4,6 +4,7 @@
 #include "application/library_session.hpp"
 #include "application/metadata_reader.hpp"
 #include "core/file_hasher.hpp"
+#include "core/metadata_normalization.hpp"
 #include "core/uuid.hpp"
 #include "persistence/catalog_schema.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
@@ -652,4 +653,95 @@ TEST(RawCaptureSettings, PreservesSchema14IdentityAndResolvesCurrentSettings)
     EXPECT_EQ(fallback.front().selected.asset, jpeg.id());
     catalog.setAssetMetadataUnavailable(jpeg, true);
     EXPECT_TRUE(catalog.resolvedCaptureMetadata(photo.id()).empty());
+}
+
+TEST(RawLensMetadata, QualifiesOnlyUniqueContextualSyntheticIds)
+{
+    const std::vector<VendorLensCandidate> candidates { { "Fixture vendor", 17, 1, 2, "Model A" },
+        { "Fixture vendor", 17, 1, 3, "Model B" }, { "Fixture vendor", 18, 1, 2, "Model C" },
+        { "Fixture vendor", 18, 1, 2, "Model D" }, { "Other vendor", 17, 1, 2, "Model E" } };
+    const auto unique = qualifyVendorLens("Fixture vendor", 17, 1, 2, false, candidates);
+    EXPECT_EQ(unique.identity, LensIdentity::QualifiedId);
+    EXPECT_EQ(unique.model, "Model A");
+    EXPECT_EQ(qualifyVendorLens("Fixture vendor", 17, 1, 3, false, candidates).model, "Model B");
+    EXPECT_EQ(qualifyVendorLens("Fixture vendor", 17, 1, 0, false, candidates).identity,
+        LensIdentity::Ambiguous);
+    EXPECT_EQ(qualifyVendorLens("Fixture vendor", 17, 1, 2, true, candidates).identity,
+        LensIdentity::Ambiguous);
+    EXPECT_EQ(qualifyVendorLens("Fixture vendor", 18, 1, 2, false, candidates).identity,
+        LensIdentity::Ambiguous);
+    EXPECT_EQ(qualifyVendorLens("Fixture vendor", 17, 1, 2, false, { }).identity,
+        LensIdentity::UnqualifiedId);
+}
+
+TEST(RawLensMetadata, MigratesAndResolvesPairsWithoutMixingIncompatibleSources)
+{
+    TemporaryCatalog temp;
+    const Photo photo { PhotoId::generate() };
+    const auto raw = testAsset(photo, "lens.DNG");
+    const auto jpeg = testAsset(photo, "lens.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000001"));
+    const auto other = testAsset(photo, "other.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000002"));
+    const auto path = temp.directory / "lens.db";
+    {
+        const auto created = LibrarySession::create(path);
+        SqliteCatalogRepository catalog(path);
+        catalog.addPhotoWithAssets(photo, { raw, other, jpeg });
+        saveFixture(catalog, jpeg,
+            { metadataValue(Field::LensMake, "JPEG Make"),
+                metadataValue(Field::LensModel, u8"CAF\u00C9 50") });
+        saveFixture(catalog, other,
+            { metadataValue(Field::LensMake, "Alternate"),
+                metadataValue(Field::LensModel, "Model B") });
+        catalog.saveAssetMetadata(raw,
+            { raw.id(), raw.fingerprint().contentHash, 2,
+                { MetadataStatus::Ready, { metadataValue(Field::FocalLength, "50") } },
+                MetadataContainer::Raw });
+    }
+    {
+        SqliteDatabase database(path);
+        dropLensEvidenceStorage(database);
+        database.execute("PRAGMA user_version = 15;");
+    }
+    const auto saveRaw = [&](std::vector<MetadataValue> values, LensIdentity identity) {
+        SqliteCatalogRepository catalog(path);
+        LensEvidence evidence { identity, false,
+            { { LensEvidenceKey::LensId, "18446744073709551614" },
+                { LensEvidenceKey::AdapterId, "17" }, { LensEvidenceKey::Adapter, "Adapter A" },
+                { LensEvidenceKey::TeleconverterId, "24" },
+                { LensEvidenceKey::Teleconverter, "1.4x" },
+                { LensEvidenceKey::Attachment, "Attachment A" } } };
+        catalog.saveAssetMetadata(raw,
+            { raw.id(), raw.fingerprint().contentHash, rawMetadataDiscoveryVersion,
+                { MetadataStatus::Ready, std::move(values), false, evidence },
+                MetadataContainer::Raw });
+    };
+    SqliteCatalogRepository catalog(path);
+    const auto old = catalog.resolvedCaptureMetadata(photo.id());
+    ASSERT_EQ(old.size(), 1u);
+    EXPECT_EQ(old.front().selected.value.value, "50");
+    EXPECT_EQ(old.front().selected.asset, raw.id());
+    saveRaw({ metadataValue(Field::LensModel, "Model B") }, LensIdentity::Standard);
+    const auto conflict = catalog.resolvedLensMetadata(photo.id());
+    ASSERT_EQ(conflict.fields.size(), 1u);
+    EXPECT_EQ(conflict.fields.front().selected.asset, raw.id());
+    EXPECT_TRUE(conflict.fields.front().selected.value.conflict);
+    ASSERT_TRUE(conflict.fields.front().companion);
+    EXPECT_EQ(conflict.fields.front().companion->asset, jpeg.id());
+    EXPECT_EQ(conflict.fields.front().selected.value.value, "Model B");
+    saveRaw({ metadataValue(Field::LensModel, u8"Cafe\u0301 50") }, LensIdentity::Standard);
+    const auto agreement = SqliteCatalogRepository(path).resolvedLensMetadata(photo.id());
+    ASSERT_EQ(agreement.fields.size(), 2u);
+    EXPECT_EQ(agreement.fields[0].selected.asset, jpeg.id());
+    EXPECT_EQ(agreement.fields[1].selected.asset, raw.id());
+    EXPECT_EQ(agreement.fields[1].selected.value.value, u8"Cafe\u0301 50");
+    EXPECT_FALSE(agreement.fields[1].selected.value.conflict);
+    saveRaw({ }, LensIdentity::Ambiguous);
+    const auto fallback = catalog.resolvedLensMetadata(photo.id());
+    ASSERT_TRUE(fallback.raw && fallback.raw->metadata.lens);
+    EXPECT_EQ(fallback.raw->metadata.lens->identity, LensIdentity::Ambiguous);
+    EXPECT_EQ(fallback.raw->metadata.lens->observations.size(), 6u);
+    ASSERT_EQ(fallback.fields.size(), 2u);
+    EXPECT_EQ(fallback.fields[1].selected.asset, jpeg.id());
 }

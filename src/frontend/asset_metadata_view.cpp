@@ -111,7 +111,7 @@ namespace darkroom::frontend {
                         return;
                     auto session = LibrarySession::open(catalog);
                     auto resolved = readResolvedCaptureMetadata(*session, asset.photoId());
-                    if (!resolved.values.empty()) {
+                    if (!resolved.values.empty() || resolved.lens) {
                         resolved.captureSettingsMalformed = result->captureSettingsMalformed;
                         *result = std::move(resolved);
                     }
@@ -211,6 +211,27 @@ namespace darkroom::frontend {
             if (!displayed[field].isEmpty())
                 displayed[field] += QStringLiteral(", ");
             displayed[field] += text;
+        }
+        if (result.lens) {
+            auto& model = displayed[static_cast<std::size_t>(MetadataField::LensModel)];
+            const auto identity = result.lens->identity;
+            const auto known = identity == LensIdentity::Standard
+                || identity == LensIdentity::MakerNote || identity == LensIdentity::QualifiedId;
+            if (!known) {
+                const auto status = identity == LensIdentity::Ambiguous ? tr("Ambiguous")
+                    : identity == LensIdentity::UnqualifiedId ? tr("Unknown (unqualified lens ID)")
+                                                              : tr("Unknown");
+                if (model.isEmpty())
+                    model = status;
+                else {
+                    if (resolvePhoto_)
+                        model += tr(" (JPEG companion)");
+                    new QTreeWidgetItem(values_, { tr("RAW lens identity"), status });
+                }
+            }
+            if (result.lens->malformed)
+                new QTreeWidgetItem(
+                    values_, { tr("RAW lens metadata"), tr("Some data could not be read") });
         }
         for (std::size_t i = 0; i < labels.size(); ++i) {
             if (!displayed[i].isEmpty()) {

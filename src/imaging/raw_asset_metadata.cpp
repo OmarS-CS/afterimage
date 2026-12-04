@@ -1,5 +1,6 @@
 #include "raw_asset_metadata.hpp"
 #include "core/metadata_normalization.hpp"
+#include "core/metadata_filter.hpp"
 
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -14,6 +15,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <string_view>
@@ -85,9 +87,121 @@ namespace darkroom::imaging {
             bool malformed { };
         };
 
+        struct LensGroup {
+            INT64 base;
+            bool firstTiffDirectory;
+            std::string make, model;
+            std::array<std::string, 4> specification;
+            bool ambiguousModel { false };
+            bool conflictingMake { false };
+        };
+
+        struct LensCandidates {
+            std::vector<LensGroup> groups;
+            bool malformed { false };
+        };
+
+        bool lensText(std::string& value, bool& malformed)
+        {
+            while (!value.empty() && value.back() == '\0')
+                value.pop_back();
+            if (value.find_first_not_of(" \t\r\n") == std::string::npos)
+                return false;
+            if (value.compare(0, 3, "\xef\xbb\xbf") == 0 || !validMetadataUtf8(value)
+                || std::any_of(value.begin(), value.end(),
+                    [](unsigned char c) { return c < 0x20 || c == 0x7f; })) {
+                malformed = true;
+                return false;
+            }
+            return true;
+        }
+
+        bool sameLensText(std::string_view left, std::string_view right)
+        {
+            const auto key = metadataTextKeyV1(left);
+            return key && key == metadataTextKeyV1(right);
+        }
+
+        void collectLens(LensCandidates& candidates, bool firstDirectory, int tag, int type,
+            int count, unsigned order, void* input, INT64 base)
+        {
+            const bool spec = tag == 0xa432;
+            std::array<char, 512> bytes;
+            if (!input
+                || (spec ? type != 5 || count != 4
+                         : (type != 2 && type != 129) || count <= 0
+                            || count > static_cast<int>(bytes.size()))
+                || (order != 0x4949 && order != 0x4d4d)) {
+                candidates.malformed = true;
+                return;
+            }
+            const int length = spec ? 32 : count;
+            auto& stream = *static_cast<LibRaw_abstract_datastream*>(input);
+            const auto position = stream.tell();
+            if (position < 0 || stream.size() < position || length > stream.size() - position
+                || stream.read(bytes.data(), 1, static_cast<std::size_t>(length)) != length) {
+                candidates.malformed = true;
+                return;
+            }
+            auto found = std::find_if(
+                candidates.groups.begin(), candidates.groups.end(), [&](const auto& group) {
+                    return group.base == base && group.firstTiffDirectory == firstDirectory;
+                });
+            if (found == candidates.groups.end()) {
+                if (candidates.groups.size() == 8) {
+                    candidates.malformed = true;
+                    return;
+                }
+                candidates.groups.push_back({ base, firstDirectory, { }, { }, { } });
+                found = std::prev(candidates.groups.end());
+            }
+            if (!spec) {
+                std::string value(bytes.data(), static_cast<std::size_t>(length));
+                if (!lensText(value, candidates.malformed))
+                    return;
+                auto& text = tag == 0xa433 ? found->make : found->model;
+                if (text.empty())
+                    text = std::move(value);
+                else if (!sameLensText(text, value))
+                    (tag == 0xa433 ? found->conflictingMake : found->ambiguousModel) = true;
+                return;
+            }
+            const auto integer = [&](std::size_t offset) {
+                std::uint32_t value = 0;
+                for (std::size_t i = 0; i < 4; ++i) {
+                    const auto byte = static_cast<unsigned char>(bytes[offset + i]);
+                    value |= static_cast<std::uint32_t>(byte)
+                        << (8 * (order == 0x4949 ? i : 3 - i));
+                }
+                return value;
+            };
+            const auto minN = integer(0), minD = integer(4), maxN = integer(8), maxD = integer(12);
+            if (minD && maxD && maxN && std::uint64_t(minN) * maxD > std::uint64_t(maxN) * minD) {
+                candidates.malformed = true;
+                return;
+            }
+            for (std::size_t i = 0; i < found->specification.size(); ++i) {
+                const auto n = integer(i * 8), d = integer(i * 8 + 4);
+                if (!n)
+                    continue; // Exif permits an unknown component.
+                if (!d) {
+                    candidates.malformed = true;
+                    continue;
+                }
+                const auto common = std::gcd(n, d);
+                auto value = std::to_string(n / common) + "/" + std::to_string(d / common);
+                auto& stored = found->specification[i];
+                if (stored.empty())
+                    stored = std::move(value);
+                else if (stored != value)
+                    candidates.malformed = true;
+            }
+        }
+
         struct CallbackCandidates {
             CaptureCandidates time;
             CaptureCandidates settings;
+            LensCandidates lens;
         };
 
         void collectCapture(void* context, int tag, int type, int count, unsigned int order,
@@ -97,12 +211,17 @@ namespace darkroom::imaging {
             // separate from Exif IFD groups and ignore other callback namespaces.
             const bool firstTiffDirectory = (tag & ~0xffff) == 0x100000;
             const int originalTag = firstTiffDirectory ? tag & 0xffff : tag;
+            auto& callback = *static_cast<CallbackCandidates*>(context);
+            if (originalTag >= 0xa432 && originalTag <= 0xa434) {
+                collectLens(callback.lens, firstTiffDirectory, originalTag, type, count, order,
+                    input, base);
+                return;
+            }
             const auto found = std::find(captureTags.begin(), captureTags.end(), originalTag);
             const auto setting = std::find_if(settingTags.begin(), settingTags.end(),
                 [originalTag](const auto& item) { return item.id == originalTag; });
             if (found == captureTags.end() && setting == settingTags.end())
                 return;
-            auto& callback = *static_cast<CallbackCandidates*>(context);
             auto& candidates = setting == settingTags.end() ? callback.time : callback.settings;
             CaptureText text;
             unsigned length = 0;
@@ -328,6 +447,126 @@ namespace darkroom::imaging {
             metadata.values.push_back({ field, value,
                 { MetadataStandard::LibRaw, MetadataLocation::Embedded, property }, false, { } });
         }
+
+        void addLens(DiscoveredMetadata& metadata, LensCandidates& candidates,
+            const libraw_iparams_t& camera, const libraw_makernotes_lens_t& note)
+        {
+            using Key = LensEvidenceKey;
+            auto& evidence = metadata.lens.emplace();
+            evidence.malformed = candidates.malformed;
+            auto& groups = candidates.groups;
+            std::sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
+                if (a.firstTiffDirectory != b.firstTiffDirectory)
+                    return !a.firstTiffDirectory;
+                return a.base < b.base;
+            });
+            const auto observed = [&](Key key, std::string value) {
+                evidence.observations.emplace_back(key, std::move(value));
+            };
+            const auto number = [&](Key key, std::uint64_t n) {
+                if (n && n != LIBRAW_LENS_NOT_SET)
+                    observed(key, std::to_string(n));
+            };
+            const auto text = [&](Key key, const auto& buffer) {
+                const auto end = std::find(std::begin(buffer), std::end(buffer), '\0');
+                if (end == std::end(buffer)) {
+                    evidence.malformed = true;
+                    return std::string { };
+                }
+                std::string value(std::begin(buffer), end);
+                if (!lensText(value, evidence.malformed))
+                    return std::string { };
+                observed(key, value);
+                return value;
+            };
+            number(Key::LensId, note.LensID);
+            number(Key::CameraId, note.CamID);
+            number(Key::CameraMount, note.CameraMount);
+            number(Key::LensMount, note.LensMount);
+            number(Key::CameraFormat, note.CameraFormat);
+            number(Key::LensFormat, note.LensFormat);
+            number(Key::TeleconverterId, note.TeleconverterID);
+            number(Key::AdapterId, note.AdapterID);
+            number(Key::AttachmentId, note.AttachmentID);
+            const auto teleconverter = text(Key::Teleconverter, note.Teleconverter);
+            const auto adapter = text(Key::Adapter, note.Adapter);
+            const auto attachment = text(Key::Attachment, note.Attachment);
+            const auto named = text(Key::MakerNoteModel, note.Lens);
+            const auto firstWith = [&](auto member) {
+                return std::find_if(groups.begin(), groups.end(),
+                    [&](const auto& group) { return !(group.*member).empty(); });
+            };
+            const auto model = firstWith(&LensGroup::model);
+            const auto identity = model == groups.end() ? firstWith(&LensGroup::make) : model;
+            const auto spec = std::find_if(groups.begin(), groups.end(), [](const auto& group) {
+                return std::any_of(group.specification.begin(), group.specification.end(),
+                    [](const auto& component) { return !component.empty(); });
+            });
+            if (spec != groups.end()) {
+                const std::array keys { Key::MinFocal, Key::MaxFocal, Key::MaxApertureAtMin,
+                    Key::MaxApertureAtMax };
+                for (std::size_t i = 0; i < keys.size(); ++i)
+                    if (!spec->specification[i].empty())
+                        observed(keys[i], spec->specification[i]);
+            }
+            const auto origin = [](const LensGroup& group, const char* tag) -> MetadataOrigin {
+                return { MetadataStandard::Exif, MetadataLocation::Embedded,
+                    std::string(group.firstTiffDirectory ? "IFD0:" : "ExifIFD:") + tag };
+            };
+            const auto publish = [&](MetadataField field, const std::string& value,
+                                     MetadataOrigin source, bool conflict = false) {
+                metadata.values.push_back({ field, value, std::move(source), conflict, { } });
+            };
+            if (identity != groups.end() && !identity->make.empty() && !identity->conflictingMake)
+                publish(MetadataField::LensMake, identity->make, origin(*identity, "LensMake"));
+            if (model != groups.end()) {
+                if (std::any_of(groups.begin(), groups.end(), [&](const auto& group) {
+                        return group.firstTiffDirectory == model->firstTiffDirectory
+                            && (group.ambiguousModel
+                                || (!group.model.empty()
+                                    && !sameLensText(model->model, group.model)));
+                    })) {
+                    evidence.identity = LensIdentity::Ambiguous;
+                    return;
+                }
+                evidence.identity = LensIdentity::Standard;
+                publish(MetadataField::LensModel, model->model, origin(*model, "LensModel"));
+                auto& value = metadata.values.back();
+                for (const auto& group : groups) {
+                    if (&group == &*model || group.model.empty())
+                        continue;
+                    value.conflict |= !sameLensText(value.value, group.model);
+                    const auto other = origin(group, "LensModel");
+                    if (!(value.winner == other)
+                        && std::find(value.otherOrigins.begin(), value.otherOrigins.end(), other)
+                            == value.otherOrigins.end())
+                        value.otherOrigins.push_back(other);
+                }
+                return;
+            }
+            const auto makeEnd = std::find(std::begin(camera.make), std::end(camera.make), '\0');
+            const std::string_view maker(
+                camera.make, static_cast<std::size_t>(makeEnd - camera.make));
+            // Canon's pinned parser copies explicitly recorded CameraInfo or
+            // LensModel maker-note strings into this member.
+            const auto accessoryId
+                = [](std::uint64_t value) { return value && value != LIBRAW_LENS_NOT_SET; };
+            const bool accessory = accessoryId(note.AdapterID) || accessoryId(note.TeleconverterID)
+                || accessoryId(note.AttachmentID) || !adapter.empty() || !teleconverter.empty()
+                || !attachment.empty();
+            if (maker == "Canon" && !named.empty() && !accessory) {
+                evidence.identity = LensIdentity::MakerNote;
+                publish(MetadataField::LensModel, named,
+                    { MetadataStandard::LibRaw, MetadataLocation::Embedded,
+                        "imgdata.lens.makernotes.Lens (Canon string)" });
+            }
+            else if (note.LensID && note.LensID != LIBRAW_LENS_NOT_SET) {
+                // There are no qualified production vendor mappings in v1.
+                evidence.identity = qualifyVendorLens(
+                    maker, note.LensID, note.CameraMount, note.LensMount, accessory, { })
+                                        .identity;
+            }
+        }
     }
 
     DiscoveredMetadata readRawAssetMetadata(void* bytes, std::size_t size)
@@ -395,6 +634,7 @@ namespace darkroom::imaging {
             result, settings, MetadataField::FocalLength, FocalLength, { }, settings.malformed);
         addSensitivity(result, settings, settings.malformed);
         result.captureSettingsMalformed = settings.malformed;
+        addLens(result, callback.lens, camera, decoder->imgdata.lens.makernotes);
         result.status = captures.malformed ? MetadataStatus::Malformed
             : result.values.empty()        ? MetadataStatus::Absent
                                            : MetadataStatus::Ready;

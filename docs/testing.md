@@ -192,3 +192,17 @@ Validation started from commit `3d711af`.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 186 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 183 tests passed without Qt or LibRaw |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 183 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## RAW lens identity validation
+
+Synthetic DNG fixtures exercise standard EXIF strings and UTF-8, explicit Canon maker-note fallback, malformed and oversized values, conflicting standard models, and separate exact lens specifications and shooting values. Backend tests cover contextual synthetic ID qualification, accessory ambiguity, schema-15 migration, typed evidence reopen, Unicode-equivalent agreement, and incompatible RAW/JPEG pairs.
+
+The offscreen lifecycle checks the displayed lens model, original bytes, exact canonical RAW float pixels, per-source invalidation, and Variant independence. The eight-camera harness verifies selected lens identities, persisted provenance, prior camera and capture values, and source SHA-256. [Corpus and reproduction](raw-lens-metadata.md#corpus)
+
+Validation started from commit `58c8c7c`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 187 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 188 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 185 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

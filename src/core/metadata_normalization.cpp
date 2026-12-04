@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 namespace darkroom {
@@ -163,5 +164,84 @@ namespace darkroom {
         const auto l = metadataQuantity(left.value);
         const auto r = metadataQuantity(right.value);
         return l && r && (approximate ? std::abs(*l - *r) <= std::max(*l, *r) * 1e-8 : *l == *r);
+    }
+
+    PhotoLensMetadata resolvePhotoLens(
+        std::optional<AssetMetadataSnapshot> raw, std::optional<AssetMetadataSnapshot> companion)
+    {
+        PhotoLensMetadata result { std::move(raw), std::move(companion), { } };
+        const auto value = [](const std::optional<AssetMetadataSnapshot>& snapshot,
+                               MetadataField field) -> std::optional<ResolvedMetadataValue> {
+            if (!snapshot)
+                return { };
+            const auto& fields = snapshot->metadata.values;
+            const auto found = std::find_if(fields.begin(), fields.end(),
+                [field](const auto& entry) { return entry.field == field; });
+            if (found == fields.end())
+                return { };
+            return ResolvedMetadataValue { snapshot->asset, snapshot->container, *found };
+        };
+        const auto equal
+            = [](const ResolvedMetadataValue& left, const ResolvedMetadataValue& right) {
+                  const auto key = metadataTextKeyV1(left.value.value);
+                  return key && key == metadataTextKeyV1(right.value.value);
+              };
+        auto rawModel = value(result.raw, MetadataField::LensModel);
+        auto rawMake = value(result.raw, MetadataField::LensMake);
+        auto jpegModel = value(result.companion, MetadataField::LensModel);
+        auto jpegMake = value(result.companion, MetadataField::LensMake);
+        const bool modelsAgree = rawModel && jpegModel && equal(*rawModel, *jpegModel);
+        const bool makesConflict = rawMake && jpegMake && !equal(*rawMake, *jpegMake);
+        if (rawModel) {
+            rawModel->value.conflict |= (jpegModel && !modelsAgree) || makesConflict;
+            if (rawMake) {
+                rawMake->value.conflict |= makesConflict;
+                result.fields.push_back({ *rawMake, jpegMake });
+            }
+            else if (modelsAgree && jpegMake) {
+                result.fields.push_back({ *jpegMake, { } });
+            }
+            result.fields.push_back({ *rawModel, jpegModel });
+        }
+        else if (jpegModel) {
+            // Adopt the companion pair together. Keep any partial RAW evidence
+            // on its own Asset, including a conflicting manufacturer.
+            jpegModel->value.conflict |= makesConflict;
+            if (jpegMake) {
+                jpegMake->value.conflict |= makesConflict;
+                result.fields.push_back({ *jpegMake, { } });
+            }
+            result.fields.push_back({ *jpegModel, { } });
+        }
+        else if (rawMake || jpegMake) {
+            if (rawMake) {
+                rawMake->value.conflict |= makesConflict;
+                result.fields.push_back({ *rawMake, jpegMake });
+            }
+            else {
+                result.fields.push_back({ *jpegMake, { } });
+            }
+        }
+        return result;
+    }
+
+    VendorLensMatch qualifyVendorLens(std::string_view vendor, std::uint64_t id, unsigned bodyMount,
+        unsigned lensMount, bool accessory, const std::vector<VendorLensCandidate>& candidates)
+    {
+        if (!id || id == std::numeric_limits<std::uint64_t>::max())
+            return { LensIdentity::Unknown, { } };
+        std::string_view model;
+        for (const auto& entry : candidates) {
+            if (entry.vendor != vendor || entry.id != id || entry.model.empty())
+                continue;
+            if (accessory || !bodyMount || !lensMount)
+                return { LensIdentity::Ambiguous, { } };
+            if (entry.bodyMount != bodyMount || entry.lensMount != lensMount)
+                continue;
+            if (!model.empty() && model != entry.model)
+                return { LensIdentity::Ambiguous, { } };
+            model = entry.model;
+        }
+        return { model.empty() ? LensIdentity::UnqualifiedId : LensIdentity::QualifiedId, model };
     }
 }

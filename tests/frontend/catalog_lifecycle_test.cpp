@@ -1170,6 +1170,7 @@ namespace {
         QByteArray text;
         quint16 type = 2;
         std::optional<quint32> count;
+        bool canonLensNote = false;
     };
 
     RawExifFixtureTag rawNumber(
@@ -1277,6 +1278,19 @@ namespace {
             const auto start = thumbnailIfd + static_cast<quint32>(6 + 12 * exif.size());
             stream << static_cast<quint16>(exif.size());
             for (const auto& tag : exif) {
+                if (tag.canonLensNote) {
+                    const auto base = start + static_cast<quint32>(payload.size());
+                    QByteArray note;
+                    QDataStream maker { &note, QIODevice::WriteOnly };
+                    maker.setByteOrder(QDataStream::LittleEndian);
+                    maker << quint16 { 1 } << quint16 { 0x0095 } << quint16 { 2 } << quint32 { 64 }
+                          << base + 18 << quint32 { 0 };
+                    const auto name = tag.text.leftJustified(64, '\0', true);
+                    maker.writeRawData(name.constData(), name.size());
+                    stream << tag.id << quint16 { 7 } << static_cast<quint32>(note.size()) << base;
+                    payload += note;
+                    continue;
+                }
                 auto text = tag.count ? tag.text : tag.text + '\0';
                 stream << tag.id << tag.type
                        << tag.count.value_or(static_cast<quint32>(text.size()));
@@ -1463,6 +1477,69 @@ namespace {
         verify(absent, Field::FocalLength, nullptr);
     }
 
+    void checkRawLensMetadata()
+    {
+        using namespace darkroom;
+        using Field = MetadataField;
+        const auto discover = [](const std::vector<RawExifFixtureTag>& tags, bool canon = false) {
+            auto bytes = makeRawPreviewFixture(true, 0x02010100, 1, { }, 4095, { }, tags,
+                canon ? "Canon" : "Darkroom", canon ? "EOS M50" : "Synthetic");
+            auto result = imaging::readRawAssetMetadata(
+                bytes.data(), static_cast<std::size_t>(bytes.size()));
+            check(result.lens.has_value(), "Lens evidence was not collected.");
+            return result;
+        };
+        const auto field = [](const DiscoveredMetadata& data, Field type) -> const MetadataValue* {
+            const auto it = std::find_if(data.values.begin(), data.values.end(),
+                [type](const auto& value) { return value.field == type; });
+            return it == data.values.end() ? nullptr : &*it;
+        };
+        QByteArray spec;
+        QDataStream stream { &spec, QIODevice::WriteOnly };
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream << quint32 { 24 } << quint32 { 1 } << quint32 { 70 } << quint32 { 1 }
+               << quint32 { 28 } << quint32 { 10 } << quint32 { 56 } << quint32 { 10 };
+        const RawExifFixtureTag maker { 0x927c, "EF35mm Test", 7, { }, true };
+        const auto exact = discover(
+            { { 0xa433, u8"Original M\u00E4k\u00EB", 129 }, { 0xa434, "24-70 Model" },
+                { 0xa432, spec, 5, 4 }, maker, rawNumber(0x920a, 5, 50), rawNumber(0x829d, 5, 8) },
+            true);
+        const auto make = field(exact, Field::LensMake);
+        const auto model = field(exact, Field::LensModel);
+        const auto aperture = field(exact, Field::Aperture);
+        const auto focal = field(exact, Field::FocalLength);
+        check(exact.lens->identity == LensIdentity::Standard && make && model && aperture && focal
+                && make->value == u8"Original M\u00E4k\u00EB" && model->value == "24-70 Model"
+                && model->winner.property == "ExifIFD:LensModel" && aperture->value == "8"
+                && focal->value == "50",
+            "The direct lens identity and actual capture settings were conflated.");
+        const auto& observations = exact.lens->observations;
+        check(std::find(observations.begin(), observations.end(),
+                  std::pair<LensEvidenceKey, std::string> {
+                      LensEvidenceKey::MaxApertureAtMin, "14/5" })
+                != observations.end(),
+            "Lens specification did not retain its exact components.");
+        const auto fallback = discover({ maker }, true);
+        const auto makerModel = field(fallback, Field::LensModel);
+        check(fallback.lens->identity == LensIdentity::MakerNote && makerModel
+                && makerModel->value == "EF 35mm Test"
+                && makerModel->winner.standard == MetadataStandard::LibRaw
+                && !field(fallback, Field::LensMake),
+            "The explicit Canon maker-note lens string was not used with its own provenance.");
+        const auto manual = discover({ { 0xa432, spec, 5, 4 }, rawNumber(0x920a, 5, 50) });
+        check(manual.lens->identity == LensIdentity::Unknown && !field(manual, Field::LensModel),
+            "A lens was inferred from specifications or actual focal length.");
+        const auto bad = discover({ { 0xa434, QByteArray("\xff", 1) },
+            { 0xa433, QByteArray(600, 'X') }, rawNumber(0xa432, 5, 24, 0) });
+        check(bad.status == MetadataStatus::Ready && bad.lens->malformed
+                && !field(bad, Field::LensModel),
+            "Malformed lens data affected other metadata or yielded a model.");
+        const auto ambiguous = discover({ { 0xa434, "Model A" }, { 0xa434, "Model B" } });
+        check(ambiguous.lens->identity == LensIdentity::Ambiguous
+                && !field(ambiguous, Field::LensModel),
+            "An arbitrary model was selected from conflicting standard tags.");
+    }
+
     void checkRawMetadataPersistence(
         darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
     {
@@ -1475,7 +1552,8 @@ namespace {
             return makeRawPreviewFixture(true, 0x02010100, 1, { }, 4095, { },
                 { { 0x9003, date }, { 0x9291, "05" }, rawNumber(0x829a, 5, 1, shutter),
                     rawNumber(0x829d, 5, 28, 10), rawNumber(0x8827, 3, 400),
-                    rawNumber(0x8830, 3, 2), rawNumber(0x920a, 5, 500, 10) });
+                    rawNumber(0x8830, 3, 2), rawNumber(0x920a, 5, 500, 10),
+                    { 0xa434, shutter == 257 ? "Original Lens" : "Revised Lens" } });
         };
         const auto original = fixture("2026:11:27 14:32:17", 257);
         writeFixture(path, original);
@@ -1486,6 +1564,7 @@ namespace {
         check(imported.imported.size() == 1, "Could not import the camera metadata DNG.");
         const auto photo = imported.imported.front().result.photoId;
         const auto asset = session->assetsForPhoto(photo).front();
+        const auto beforeVariant = session->variantsForPhoto(photo).front();
         const auto before = processRawSource(source, RawSourceRequest::Native);
         check(before.image.has_value(), "Could not render the RAW metadata fixture.");
         checkSuccess(window.openCatalog(catalogPath), "Opening the RAW metadata fixture catalog");
@@ -1515,6 +1594,9 @@ namespace {
                     after.image->pixels.begin(), equal),
             "RAW metadata discovery changed render output.");
         check(readFixture(path) == original, "RAW metadata discovery modified the original.");
+        const auto lensRows = values->findItems(QStringLiteral("Lens model"), Qt::MatchExactly);
+        check(lensRows.size() == 1 && lensRows.front()->text(1) == QStringLiteral("Original Lens"),
+            "Library Details did not display the source lens name.");
         window.closeCatalog();
         session = LibrarySession::open(catalog);
         const auto saved = session->assetMetadata(asset.id());
@@ -1528,6 +1610,8 @@ namespace {
         check(session->listPhotos(5, { }, filter).size() == 1,
             "Reopened RAW metadata did not match its date.");
         const auto variant = session->variantsForPhoto(photo).front();
+        check(variant.key.id == beforeVariant.key.id && variant.recipe == beforeVariant.recipe,
+            "RAW lens discovery changed the default Variant.");
         auto copy = session->createVirtualCopy(variant.key.id);
         copy.recipe.exposure = ExposureAdjustment { 10 };
         session->setVariantRecipe(copy.key.id, copy.recipe);
@@ -1546,6 +1630,12 @@ namespace {
         check(discoverAssetMetadata(catalog, asset, false).status == MetadataStatus::Ready,
             "Could not discover the revised DNG metadata.");
         const auto revised = session->assetMetadata(asset.id());
+        const auto lens = session->resolvedLensMetadata(photo);
+        check(lens.raw && lens.raw->metadata.lens
+                && lens.raw->metadata.lens->identity == LensIdentity::Standard
+                && lens.fields.size() == 1
+                && lens.fields.front().selected.value.value == "Revised Lens",
+            "The RAW lens identity did not refresh with its source revision.");
         check(revised && revised->contentHash != saved->contentHash
                 && session->listPhotos(5, { }, filter).empty(),
             "Source revision did not update the RAW filter.");
@@ -2289,8 +2379,15 @@ namespace {
             Settings { "1/125", "28/5", "64", "2681/256" },
             Settings { "1/80", "63/10", "200", "30" }, Settings { "1/160", "5", "100", "39", 2 } };
         std::size_t sample = 0;
+        const std::array<const char*, 8> lensNames { nullptr, "EF-M15-45mm f/3.5-6.3 IS STM",
+            nullptr, "XF23mmF1.4 R", nullptr, nullptr, nullptr, "E 18-55mm F3.5-5.6 OSS" };
+        const std::array lensStates { LensIdentity::UnqualifiedId, LensIdentity::Standard,
+            LensIdentity::Unknown, LensIdentity::Standard, LensIdentity::UnqualifiedId,
+            LensIdentity::Unknown, LensIdentity::UnqualifiedId, LensIdentity::Standard };
         for (const auto& file : files) {
             const auto& reference = expected[sample];
+            const auto lensName = lensNames[sample];
+            const auto lensState = lensStates[sample];
             const auto& capture = settings[sample++];
             const auto path = nativePath(file.absoluteFilePath());
             const auto fingerprint = FileInspector { hasher }.inspect(path);
@@ -2386,6 +2483,29 @@ namespace {
             }
             check(
                 nativeIdentityFields == 2, "A corpus camera did not report source make and model.");
+            const auto lens = library->resolvedLensMetadata(photo.id());
+            check(lens.raw && lens.raw->metadata.lens
+                    && lens.raw->metadata.lens->identity == lensState,
+                "Unexpected corpus lens identity confidence.");
+            const auto& evidence = *lens.raw->metadata.lens;
+            const auto lensModel
+                = std::find_if(lens.fields.begin(), lens.fields.end(), [](const auto& item) {
+                      return item.selected.value.field == darkroom::MetadataField::LensModel;
+                  });
+            if (lensName) {
+                check(lensModel != lens.fields.end() && lensModel->selected.value.value == lensName
+                        && lensModel->selected.value.winner.property == "ExifIFD:LensModel",
+                    "A corpus RAW lens model did not match the independently reported EXIF tag.");
+            }
+            else {
+                check(lensModel == lens.fields.end(), "An unqualified corpus lens was named.");
+            }
+            std::cout << " | lens " << static_cast<int>(evidence.identity);
+            for (const auto& field : lens.fields)
+                std::cout << " [" << field.selected.value.winner.property << '='
+                          << field.selected.value.value << ']';
+            for (const auto& item : evidence.observations)
+                std::cout << " [" << static_cast<int>(item.first) << '=' << item.second << ']';
             check(Sha256FileHasher { }.hashFile(path) == fingerprint.contentHash,
                 "RAW original was changed.");
             std::cout << '\n';
@@ -3317,6 +3437,7 @@ int main(int argc, char** argv)
         checkRawMetadataTimestamps();
         checkRawMetadataBranding();
         checkRawCaptureSettings();
+        checkRawLensMetadata();
         checkRawMetadataPersistence(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);

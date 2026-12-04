@@ -129,6 +129,11 @@ namespace darkroom {
         return repository_->resolvedCaptureMetadata(id);
     }
 
+    PhotoLensMetadata LibrarySession::resolvedLensMetadata(const PhotoId& id) const
+    {
+        return repository_->resolvedLensMetadata(id);
+    }
+
     void LibrarySession::saveAssetMetadata(
         const Asset& asset, const AssetMetadataSnapshot& snapshot) const
     {

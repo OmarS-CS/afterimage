@@ -928,6 +928,23 @@ namespace darkroom {
             if (!query.columnIsNull(10))
                 result.metadata.values.back().otherOrigins.push_back(origin(10));
         } while (query.step());
+        if (result.container == MetadataContainer::Raw && result.discoveryVersion >= 3) {
+            auto lens = database_.prepare(
+                "SELECT key, value FROM asset_lens_evidence WHERE asset_id = ?1 ORDER BY key");
+            lens.bindText(1, id.toString());
+            while (lens.step()) {
+                if (!result.metadata.lens)
+                    result.metadata.lens.emplace();
+                auto& evidence = *result.metadata.lens;
+                const auto key = static_cast<LensEvidenceKey>(lens.columnInt(0));
+                if (key == LensEvidenceKey::State)
+                    evidence.identity = static_cast<LensIdentity>(lens.columnInt(1));
+                else if (key == LensEvidenceKey::Malformed)
+                    evidence.malformed = true;
+                else
+                    evidence.observations.emplace_back(key, lens.columnText(1));
+            }
+        }
         return result;
     }
 
@@ -939,6 +956,27 @@ namespace darkroom {
         if (!query.step() || query.columnIsNull(0))
             return { };
         return AssetId::parse(query.columnText(0));
+    }
+
+    PhotoLensMetadata SqliteCatalogRepository::resolvedLensMetadata(const PhotoId& id)
+    {
+        auto query = database_.prepare(
+            "SELECT raw_id, jpeg_id, raw_current, jpeg_ready FROM photo_metadata_sources_v3"
+            " WHERE photo_id = ?1 AND raw_id IS NOT NULL");
+        query.bindText(1, id.toString());
+        if (!query.step())
+            return { };
+        const auto candidate
+            = [&](int column, int available) -> std::optional<AssetMetadataSnapshot> {
+            if (!query.columnInt(available) || query.columnIsNull(column))
+                return { };
+            const auto id = AssetId::parse(query.columnText(column));
+            return id ? findAssetMetadata(*id) : std::nullopt;
+        };
+        auto raw = candidate(0, 2);
+        if (raw && raw->discoveryVersion != rawMetadataDiscoveryVersion)
+            raw.reset();
+        return resolvePhotoLens(std::move(raw), candidate(1, 3));
     }
 
     std::vector<PhotoMetadataField> SqliteCatalogRepository::resolvedCaptureMetadata(
@@ -1025,6 +1063,22 @@ namespace darkroom {
         insert.bindInt(5, static_cast<int>(snapshot.container));
         insert.bindInt(6, snapshot.metadata.captureSettingsMalformed);
         (void)insert.step();
+        if (snapshot.container == MetadataContainer::Raw && snapshot.metadata.lens) {
+            const auto& evidence = *snapshot.metadata.lens;
+            auto lens = database_.prepare("INSERT INTO asset_lens_evidence VALUES (?1, ?2, ?3)");
+            const auto save = [&](LensEvidenceKey key, const std::string& value) {
+                lens.bindText(1, asset.id().toString());
+                lens.bindInt(2, static_cast<int>(key));
+                lens.bindText(3, value);
+                (void)lens.step();
+                lens.reset();
+            };
+            save(LensEvidenceKey::State, std::to_string(static_cast<int>(evidence.identity)));
+            if (evidence.malformed)
+                save(LensEvidenceKey::Malformed, "1");
+            for (const auto& [key, value] : evidence.observations)
+                save(key, value);
+        }
         auto value = database_.prepare(
             "INSERT INTO asset_metadata_values VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
         auto source = database_.prepare(
