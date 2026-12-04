@@ -5,6 +5,7 @@
 #include "application/metadata_reader.hpp"
 #include "core/file_hasher.hpp"
 #include "core/uuid.hpp"
+#include "persistence/catalog_schema.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
 #include "../persistence/catalog_schema_fixture.hpp"
 #include "metadata_fixture.hpp"
@@ -535,7 +536,7 @@ TEST(RawMetadataResolution, ResolvesEachFieldAndRetainsCompanionCandidates)
     filter.metadata.fromDate = "2026-11-27";
     filter.metadata.throughDate = "2026-11-27";
     EXPECT_EQ(catalog.listPhotoSummaries(10, { }, filter).size(), 1u);
-    auto fields = catalog.resolvedCameraMetadata(photo.id());
+    auto fields = catalog.resolvedCaptureMetadata(photo.id());
     ASSERT_EQ(fields.size(), 3u);
     EXPECT_EQ(fields[0].selected.asset, jpeg.id());
     EXPECT_EQ(fields[0].selected.container, MetadataContainer::Jpeg);
@@ -552,7 +553,7 @@ TEST(RawMetadataResolution, ResolvesEachFieldAndRetainsCompanionCandidates)
                 metadataValue(Field::Captured, "2026-11-28T10:30:00+03:00") },
         MetadataStatus::Malformed);
     EXPECT_TRUE(catalog.listPhotoSummaries(10, { }, filter).empty());
-    fields = catalog.resolvedCameraMetadata(photo.id());
+    fields = catalog.resolvedCaptureMetadata(photo.id());
     ASSERT_EQ(fields.size(), 3u);
     EXPECT_TRUE(fields[0].selected.value.conflict);
     EXPECT_TRUE(fields[2].selected.value.conflict);
@@ -572,4 +573,83 @@ TEST(RawMetadataResolution, ResolvesEachFieldAndRetainsCompanionCandidates)
     EXPECT_EQ(catalog.metadataFilterCounts(filter).unknown, 1);
     catalog.setAssetMetadataUnavailable(jpeg, false);
     EXPECT_EQ(catalog.metadataFilterCounts(filter).knownNonMatch, 1);
+}
+
+TEST(RawCaptureSettings, PreservesSchema14IdentityAndResolvesCurrentSettings)
+{
+    TemporaryCatalog temp;
+    const Photo photo { PhotoId::generate() };
+    const auto raw = testAsset(photo, "capture.DNG");
+    const auto jpeg = testAsset(photo, "capture.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000001"));
+    const auto alternate = testAsset(photo, "alternate.jpg", AssetRole::Companion,
+        *AssetId::parse("00000000-0000-0000-0000-000000000002"));
+    auto sensitivity = metadataValue(Field::Iso, "400");
+    sensitivity.sensitivityKind = SensitivityKind::RecommendedExposure;
+    const auto rawMake = metadataValue(Field::CameraMake, "Native");
+    const auto saveRaw = [&](SqliteCatalogRepository& catalog, int version,
+                             std::vector<MetadataValue> values, bool settingsMalformed = false) {
+        catalog.saveAssetMetadata(raw,
+            { raw.id(), raw.fingerprint().contentHash, version,
+                { MetadataStatus::Ready, std::move(values), settingsMalformed },
+                MetadataContainer::Raw });
+    };
+    const auto path = temp.directory / "capture.db";
+    {
+        const auto created = LibrarySession::create(path);
+        SqliteCatalogRepository catalog(path);
+        catalog.addPhotoWithAssets(photo, { raw, jpeg, alternate });
+        saveFixture(catalog, jpeg,
+            { metadataValue(Field::ExposureTime, "4/1000"), metadataValue(Field::Aperture, "28/10"),
+                metadataValue(Field::Iso, "400"), metadataValue(Field::FocalLength, "40") });
+        saveFixture(catalog, alternate, { metadataValue(Field::FocalLength, "200") });
+        saveRaw(catalog, 1, { rawMake, metadataValue(Field::FocalLength, "300") });
+    }
+    {
+        SqliteDatabase database(path);
+        dropCaptureSettingsStorage(database);
+        database.execute("PRAGMA user_version = 14;");
+    }
+    CatalogPhotoFilter filter;
+    filter.metadata.cameraMake = "native";
+    {
+        SqliteCatalogRepository catalog(path);
+        EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 1);
+        const auto old = catalog.resolvedCaptureMetadata(photo.id());
+        ASSERT_EQ(old.size(), 5u);
+        EXPECT_EQ(old.front().selected.asset, raw.id());
+        EXPECT_EQ(old.back().selected.asset, jpeg.id());
+        EXPECT_EQ(old.back().selected.value.value, "40");
+        auto apex = metadataValue(Field::Aperture, "2.800000001");
+        apex.winner.property = "ExifIFD:ApertureValue (APEX)";
+        saveRaw(catalog, rawMetadataDiscoveryVersion,
+            { rawMake, metadataValue(Field::ExposureTime, "1/250"), apex, sensitivity }, true);
+    }
+    SqliteCatalogRepository catalog(path);
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched, 1);
+    const auto snapshot = catalog.findAssetMetadata(raw.id());
+    ASSERT_TRUE(snapshot);
+    EXPECT_TRUE(snapshot->metadata.captureSettingsMalformed);
+    filter.metadata.fromDate = "2026-01-01";
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).knownNonMatch, 1);
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).unknown, 0);
+    const auto resolved = catalog.resolvedCaptureMetadata(photo.id());
+    ASSERT_EQ(resolved.size(), 5u);
+    for (const auto index : { 1u, 2u, 3u }) {
+        EXPECT_EQ(resolved[index].selected.asset, raw.id());
+        ASSERT_TRUE(resolved[index].companion);
+        EXPECT_EQ(resolved[index].companion->asset, jpeg.id());
+        EXPECT_EQ(resolved[index].selected.value.conflict, index == 3);
+    }
+    EXPECT_EQ(resolved[3].selected.value.sensitivityKind, SensitivityKind::RecommendedExposure);
+    EXPECT_EQ(resolved[3].companion->value.sensitivityKind, SensitivityKind::Legacy);
+    EXPECT_EQ(resolved[4].selected.asset, jpeg.id());
+    EXPECT_FALSE(resolved[4].companion);
+    EXPECT_EQ(resolved[4].selected.value.value, "40");
+    catalog.setAssetMetadataUnavailable(raw, true);
+    const auto fallback = catalog.resolvedCaptureMetadata(photo.id());
+    ASSERT_EQ(fallback.size(), 4u);
+    EXPECT_EQ(fallback.front().selected.asset, jpeg.id());
+    catalog.setAssetMetadataUnavailable(jpeg, true);
+    EXPECT_TRUE(catalog.resolvedCaptureMetadata(photo.id()).empty());
 }

@@ -1169,7 +1169,24 @@ namespace {
         quint16 id;
         QByteArray text;
         quint16 type = 2;
+        std::optional<quint32> count;
     };
+
+    RawExifFixtureTag rawNumber(
+        quint16 tag, quint16 type, quint32 numerator, quint32 denominator = 1, quint32 count = 1)
+    {
+        QByteArray bytes;
+        QDataStream stream { &bytes, QIODevice::WriteOnly };
+        stream.setByteOrder(QDataStream::LittleEndian);
+        if (type == 3)
+            stream << static_cast<quint16>(numerator);
+        else {
+            stream << numerator;
+            if (type == 5 || type == 10)
+                stream << denominator;
+        }
+        return { tag, bytes, type, count };
+    }
 
     QByteArray makeRawPreviewFixture(bool calibrated = false, quint32 cfa = 0x02010100,
         quint16 orientation = 1, const std::function<quint16(int, int)>& sample = { },
@@ -1260,8 +1277,9 @@ namespace {
             const auto start = thumbnailIfd + static_cast<quint32>(6 + 12 * exif.size());
             stream << static_cast<quint16>(exif.size());
             for (const auto& tag : exif) {
-                auto text = tag.text + '\0';
-                stream << tag.id << tag.type << static_cast<quint32>(text.size());
+                auto text = tag.count ? tag.text : tag.text + '\0';
+                stream << tag.id << tag.type
+                       << tag.count.value_or(static_cast<quint32>(text.size()));
                 if (text.size() <= 4) {
                     text.append(QByteArray(4 - text.size(), '\0'));
                     stream.writeRawData(text.constData(), 4);
@@ -1370,6 +1388,81 @@ namespace {
             "A rebadged Fuji source model was replaced by its S9000 normalized alias.");
     }
 
+    void checkRawCaptureSettings()
+    {
+        using namespace darkroom;
+        using Field = MetadataField;
+        const auto discover = [](const std::vector<RawExifFixtureTag>& tags) {
+            auto bytes = makeRawPreviewFixture(true, 0x02010100, 1, { }, 4095, { }, tags);
+            return imaging::readRawAssetMetadata(
+                bytes.data(), static_cast<std::size_t>(bytes.size()));
+        };
+        const auto verify = [](const DiscoveredMetadata& metadata, Field field, const char* value,
+                                const char* tag = nullptr, int kind = 0) {
+            const auto row = std::find_if(metadata.values.begin(), metadata.values.end(),
+                [field](const auto& entry) { return entry.field == field; });
+            if (!value) {
+                check(row == metadata.values.end(), "An unavailable RAW setting was inferred.");
+                return;
+            }
+            check(row != metadata.values.end() && row->value == value && tag
+                    && row->winner.property == std::string("ExifIFD:") + tag
+                    && static_cast<int>(row->sensitivityKind) == kind,
+                "RAW capture-setting value, sensitivity kind, or provenance differs.");
+        };
+        const auto direct = discover({ rawNumber(0x9202, 5, 4), rawNumber(0x829d, 5, 28, 10),
+            rawNumber(0x829a, 5, 1, 257), rawNumber(0x9201, 10, 8), rawNumber(0x920a, 5, 503, 10),
+            rawNumber(0xa405, 3, 85), rawNumber(0x8827, 3, 400) });
+        verify(direct, Field::ExposureTime, "1/257", "ExposureTime");
+        verify(direct, Field::Aperture, "14/5", "FNumber");
+        verify(direct, Field::FocalLength, "503/10", "FocalLength");
+        verify(direct, Field::Iso, "400", "PhotographicSensitivity");
+        const auto derived = discover({ rawNumber(0x9201, 10, 0xffffffff), rawNumber(0x9202, 5, 0),
+            rawNumber(0x829a, 5, 1, 0), rawNumber(0x829d, 5, 0, 2), rawNumber(0x9205, 5, 6),
+            rawNumber(0xa405, 3, 85) });
+        verify(derived, Field::ExposureTime, "2", "ShutterSpeedValue (APEX)");
+        verify(derived, Field::Aperture, "1", "ApertureValue (APEX)");
+        verify(derived, Field::FocalLength, nullptr);
+        check(derived.status == MetadataStatus::Ready && derived.captureSettingsMalformed,
+            "Invalid capture-setting rationals were accepted or tainted camera discovery.");
+        const auto narrow = discover({ rawNumber(0x9202, 5, 8) });
+        verify(narrow, Field::Aperture, "16", "ApertureValue (APEX)");
+        const auto unusable
+            = discover({ rawNumber(0x829a, 10, 0xffffffff), rawNumber(0x9201, 10, 0x80000000),
+                rawNumber(0x9202, 5, 0xffffffff), rawNumber(0x829d, 5, 28, 10, 2),
+                rawNumber(0x8827, 3, 0), rawNumber(0x9205, 5, 4), rawNumber(0xa405, 3, 85) });
+        for (const auto field :
+            { Field::ExposureTime, Field::Aperture, Field::FocalLength, Field::Iso })
+            verify(unusable, field, nullptr);
+        check(unusable.status == MetadataStatus::Ready && unusable.captureSettingsMalformed,
+            "Extreme or malformed capture-setting tags were accepted or tainted camera discovery.");
+        const auto wide = discover(
+            { rawNumber(0x829d, 5, 7, 10), rawNumber(0x920a, 5, 0xffffffff, 0xffffffff) });
+        verify(wide, Field::Aperture, "7/10", "FNumber");
+        verify(wide, Field::FocalLength, "1", "FocalLength");
+        for (const auto type : { 1u, 2u, 3u }) {
+            const std::array names { "StandardOutputSensitivity", "RecommendedExposureIndex",
+                "ISOSpeed" };
+            const auto kind = 1 << (type - 1);
+            const auto ordinary
+                = discover({ rawNumber(0x8830, 3, type), rawNumber(0x8827, 3, 640) });
+            verify(ordinary, Field::Iso, "640", "PhotographicSensitivity", kind);
+            const auto extended
+                = discover({ rawNumber(static_cast<quint16>(0x8830 + type), 4, 0xffffffff),
+                    rawNumber(0x8830, 3, type), rawNumber(0x8827, 3, 65535) });
+            verify(extended, Field::Iso, "4294967295", names[type - 1], kind);
+        }
+        const auto combined = discover({ rawNumber(0x8830, 3, 5), rawNumber(0x8827, 3, 100) });
+        verify(combined, Field::Iso, "100", "PhotographicSensitivity", 5);
+        const auto sentinel = discover(
+            { rawNumber(0x8827, 3, 65535), rawNumber(0x8830, 3, 2), rawNumber(0x8831, 4, 80000) });
+        verify(sentinel, Field::Iso, nullptr);
+        const auto absent = discover({ rawNumber(0x9205, 5, 4), rawNumber(0xa405, 3, 85) });
+        verify(absent, Field::ExposureTime, nullptr);
+        verify(absent, Field::Aperture, nullptr);
+        verify(absent, Field::FocalLength, nullptr);
+    }
+
     void checkRawMetadataPersistence(
         darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
     {
@@ -1378,11 +1471,13 @@ namespace {
         using darkroom::frontend::nativePath;
         const auto path = root.filePath(QStringLiteral("metadata-camera.DNG"));
         const auto catalogPath = root.filePath(QStringLiteral("raw-camera-metadata.db"));
-        const auto fixture = [](const char* date) {
-            return makeRawPreviewFixture(
-                true, 0x02010100, 1, { }, 4095, { }, { { 0x9003, date }, { 0x9291, "05" } });
+        const auto fixture = [](const char* date, quint32 shutter) {
+            return makeRawPreviewFixture(true, 0x02010100, 1, { }, 4095, { },
+                { { 0x9003, date }, { 0x9291, "05" }, rawNumber(0x829a, 5, 1, shutter),
+                    rawNumber(0x829d, 5, 28, 10), rawNumber(0x8827, 3, 400),
+                    rawNumber(0x8830, 3, 2), rawNumber(0x920a, 5, 500, 10) });
         };
-        const auto original = fixture("2026:11:27 14:32:17");
+        const auto original = fixture("2026:11:27 14:32:17", 257);
         writeFixture(path, original);
         const auto source = nativePath(path);
         const auto catalog = nativePath(catalogPath);
@@ -1404,6 +1499,13 @@ namespace {
                     && matches.front()->text(1).startsWith(QStringLiteral("2026-11-27"));
             },
             "RAW capture time was not shown in Library Details.");
+        for (const auto& item :
+            { std::pair { "Exposure", "1/257 s" }, std::pair { "Aperture", "f/2.8" },
+                std::pair { "ISO", "400 (REI)" }, std::pair { "Focal length", "50 mm" } }) {
+            const auto rows = values->findItems(QString::fromLatin1(item.first), Qt::MatchExactly);
+            check(rows.size() == 1 && rows.front()->text(1) == QString::fromLatin1(item.second),
+                "Library Details did not show the resolved RAW capture setting.");
+        }
         const auto after = processRawSource(source, RawSourceRequest::Native);
         const auto equal = [](const LinearRgb& a, const LinearRgb& b) {
             return a.red == b.red && a.green == b.green && a.blue == b.blue;
@@ -1431,7 +1533,16 @@ namespace {
         session->setVariantRecipe(copy.key.id, copy.recipe);
         check(session->listPhotos(5, { }, filter).size() == 1,
             "A variant edit changed RAW filter membership.");
-        writeFixture(path, fixture("2026:11:28 14:32:17"));
+        const auto exposure = [&](const char* expected) {
+            const auto fields = session->resolvedCaptureMetadata(photo);
+            const auto found = std::find_if(fields.begin(), fields.end(), [](const auto& field) {
+                return field.selected.value.field == darkroom::MetadataField::ExposureTime;
+            });
+            return found != fields.end() && found->selected.value.value == expected;
+        };
+        check(
+            exposure("1/257"), "The RAW exposure setting was lost on reopen or variant creation.");
+        writeFixture(path, fixture("2026:11:28 14:32:17", 333));
         check(discoverAssetMetadata(catalog, asset, false).status == MetadataStatus::Ready,
             "Could not discover the revised DNG metadata.");
         const auto revised = session->assetMetadata(asset.id());
@@ -1441,6 +1552,8 @@ namespace {
         filter.metadata.throughDate = "2026-11-28";
         check(session->listPhotos(5, { }, filter).size() == 1,
             "Revised RAW date did not enter its range.");
+        check(exposure("1/333"),
+            "The RAW exposure setting did not refresh with its source revision.");
     }
 
     void exportWithDialog(darkroom::frontend::MainWindow& window, const QString& path,
@@ -2162,9 +2275,23 @@ namespace {
             Expected { "Minolta", "DiMAGE A2", "2021-03-09T12:14:27" },
             Expected { "Nikon", "D40", "2019-12-25T11:50:21.50" },
             Expected { "Sony", "ILCE-6000", "2017-10-14T12:47:29" } };
+        struct Settings {
+            const char* exposure;
+            const char* aperture;
+            const char* sensitivity;
+            const char* focalLength;
+            int sensitivityKind = 0;
+        };
+        const std::array settings { Settings { "1/30", "9/2", "100", "160" },
+            Settings { "1/60", "4", "1000", "15", 2 },
+            Settings { "59419/1000000", "7/2", "800", "72/5" },
+            Settings { "1/750", "28/5", "200", "23", 1 }, Settings { "1/45", nullptr, "640", "50" },
+            Settings { "1/125", "28/5", "64", "2681/256" },
+            Settings { "1/80", "63/10", "200", "30" }, Settings { "1/160", "5", "100", "39", 2 } };
         std::size_t sample = 0;
         for (const auto& file : files) {
-            const auto& reference = expected[sample++];
+            const auto& reference = expected[sample];
+            const auto& capture = settings[sample++];
             const auto path = nativePath(file.absoluteFilePath());
             const auto fingerprint = FileInspector { hasher }.inspect(path);
             const Photo photo { PhotoId::generate() };
@@ -2180,8 +2307,11 @@ namespace {
                     { MetadataStatus::Ready,
                         { { MetadataField::CameraMake, "Companion", exif, false, { } },
                             { MetadataField::CameraModel, "Companion model", exif, false, { } },
-                            { MetadataField::Captured, "2000-01-01T00:00:00", exif, false,
-                                { } } } } });
+                            { MetadataField::Captured, "2000-01-01T00:00:00", exif, false, { } },
+                            { MetadataField::ExposureTime, "2", exif, false, { } },
+                            { MetadataField::Aperture, "8", exif, false, { } },
+                            { MetadataField::Iso, "1600", exif, false, { } },
+                            { MetadataField::FocalLength, "300", exif, false, { } } } } });
             const auto discovered = discoverAssetMetadata(catalog, raw, false);
             const auto saved = library->assetMetadata(raw.id());
             check(saved && saved->container == MetadataContainer::Raw
@@ -2190,37 +2320,69 @@ namespace {
             check(discovered.status == MetadataStatus::Ready
                     || discovered.status == MetadataStatus::Malformed,
                 "RAW metadata identification failed.");
-            const auto resolved = library->resolvedCameraMetadata(photo.id());
-            check(resolved.size() == 3, "Expected three resolved camera fields.");
+            const auto resolved = library->resolvedCaptureMetadata(photo.id());
+            check(resolved.size() == 7, "Expected seven resolved capture fields.");
             std::cout << file.fileName().toStdString()
                       << " | status=" << static_cast<int>(discovered.status);
             unsigned nativeIdentityFields = 0;
             for (const auto& field : resolved) {
-                const auto expectedValue = field.selected.value.field == MetadataField::Captured
-                    ? reference.time
-                    : field.selected.value.field == MetadataField::CameraMake ? reference.make
-                                                                              : reference.model;
-                check(field.selected.value.value == expectedValue,
-                    "A corpus source camera value or capture stamp differed from the reference.");
+                using Field = MetadataField;
+                const auto kind = field.selected.value.field;
+                const char* expectedValue = nullptr;
+                switch (kind) {
+                case Field::Captured:
+                    expectedValue = reference.time;
+                    break;
+                case Field::CameraMake:
+                    expectedValue = reference.make;
+                    break;
+                case Field::CameraModel:
+                    expectedValue = reference.model;
+                    break;
+                case Field::ExposureTime:
+                    expectedValue = capture.exposure;
+                    break;
+                case Field::Aperture:
+                    expectedValue = capture.aperture;
+                    break;
+                case Field::Iso:
+                    expectedValue = capture.sensitivity;
+                    break;
+                case Field::FocalLength:
+                    expectedValue = capture.focalLength;
+                    break;
+                default:
+                    throw std::logic_error("Unexpected resolved corpus field.");
+                }
+                std::cout << " | " << static_cast<int>(kind) << '=' << field.selected.value.value
+                          << " [" << field.selected.value.winner.property << ']' << std::flush;
+                check(field.selected.value.value == (expectedValue ? expectedValue : "8"),
+                    "A corpus capture metadata value differed from the reference.");
                 const auto native = std::find_if(discovered.values.begin(), discovered.values.end(),
                     [&](const auto& value) { return value.field == field.selected.value.field; });
                 const bool usesRaw = native != discovered.values.end();
+                check(usesRaw == (expectedValue != nullptr),
+                    "Unexpected native setting availability.");
                 check(field.selected.asset == (usesRaw ? raw.id() : jpeg.id()),
                     "Incorrect RAW metadata precedence.");
                 if (usesRaw) {
                     check(field.selected.value.value == native->value && field.companion
                             && field.companion->asset == jpeg.id() && field.selected.value.conflict,
                         "RAW metadata provenance or conflict was lost.");
-                    if (native->field != MetadataField::Captured) {
+                    if (kind == Field::CameraMake || kind == Field::CameraModel) {
                         check(native->winner.standard == MetadataStandard::LibRaw,
                             "RAW camera identity has incorrect extraction provenance.");
                         ++nativeIdentityFields;
                     }
+                    else {
+                        check(native->winner.standard == MetadataStandard::Exif,
+                            "Native capture settings must use direct EXIF on this corpus.");
+                    }
+                    if (kind == Field::Iso)
+                        check(static_cast<int>(native->sensitivityKind) == capture.sensitivityKind,
+                            "Incorrect corpus sensitivity kind.");
                 }
-                std::cout << " | " << static_cast<int>(field.selected.value.field) << '='
-                          << field.selected.value.value << " ["
-                          << field.selected.value.winner.property
-                          << (usesRaw ? ", RAW]" : ", JPEG fallback]");
+                std::cout << (usesRaw ? " RAW" : " JPEG fallback");
             }
             check(
                 nativeIdentityFields == 2, "A corpus camera did not report source make and model.");
@@ -3154,6 +3316,7 @@ int main(int argc, char** argv)
         checkNativeRaw(window, root);
         checkRawMetadataTimestamps();
         checkRawMetadataBranding();
+        checkRawCaptureSettings();
         checkRawMetadataPersistence(window, root);
         checkLegacyHistogram();
         checkJpegExportPublication(root);

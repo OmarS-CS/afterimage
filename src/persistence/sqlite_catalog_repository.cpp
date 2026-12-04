@@ -1,6 +1,7 @@
 #include "sqlite_catalog_repository.hpp"
 
 #include "catalog_schema.hpp"
+#include "core/metadata_normalization.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +16,6 @@
 namespace darkroom {
 
     namespace {
-
         int serializePickState(PickState state)
         {
             switch (state) {
@@ -91,7 +91,7 @@ namespace darkroom {
                   " ELSE (SELECT CASE min(CASE f.field"
                 + raw
                 + " END) WHEN 2 THEN 1 WHEN 0 THEN 0 END"
-                  " FROM photo_metadata_fields_v2 f WHERE f.photo_id = photos.id) END)";
+                  " FROM photo_metadata_fields_v3 f WHERE f.photo_id = photos.id) END)";
         }();
 
         std::string metadataMatchSql(const MetadataFilter& filter)
@@ -101,7 +101,7 @@ namespace darkroom {
 
         const char* metadataSourcesJoin(const MetadataFilter& filter)
         {
-            return filter.active() ? " JOIN photo_metadata_sources_v2 m ON m.photo_id = photos.id"
+            return filter.active() ? " JOIN photo_metadata_sources_v3 m ON m.photo_id = photos.id"
                                    : "";
         }
 
@@ -872,7 +872,7 @@ namespace darkroom {
         }
         auto query = database_.prepare(R"sql(
             SELECT min(v.value), darkroom_metadata_key_v1(v.field, v.value) AS key
-            FROM photo_metadata_fields_v2 m
+            FROM photo_metadata_fields_v3 m
             JOIN asset_metadata_values v ON v.asset_id = m.asset_id AND v.field = m.field
             WHERE v.field IN (0, 1, 2, 17) AND m.field = ?1 AND key IS NOT NULL
             GROUP BY key ORDER BY key LIMIT 100
@@ -890,7 +890,8 @@ namespace darkroom {
         auto query = database_.prepare(R"sql(
             SELECT m.content_hash, m.discovery_version, m.status,
                    v.position, v.field, v.value, v.standard, v.location, v.property, v.conflict,
-                   o.standard, o.location, o.property, m.container
+                   o.standard, o.location, o.property, m.container, v.sensitivity_kind,
+                   m.capture_settings_malformed
             FROM asset_metadata m
             LEFT JOIN asset_metadata_values v ON v.asset_id = m.asset_id
             LEFT JOIN asset_metadata_origins o ON o.asset_id = v.asset_id AND o.position = v.position
@@ -905,7 +906,8 @@ namespace darkroom {
             return { };
         std::copy(hash.begin(), hash.end(), digest.begin());
         AssetMetadataSnapshot result { id, FileHash(HashAlgorithm::Sha256, digest),
-            query.columnInt(1), { static_cast<MetadataStatus>(query.columnInt(2)), { } },
+            query.columnInt(1),
+            { static_cast<MetadataStatus>(query.columnInt(2)), { }, query.columnInt(15) != 0 },
             static_cast<MetadataContainer>(query.columnInt(13)) };
         const auto origin = [&](int column) {
             return MetadataOrigin { static_cast<MetadataStandard>(query.columnInt(column)),
@@ -919,7 +921,8 @@ namespace darkroom {
             const auto position = query.columnInt(3);
             if (position != last) {
                 result.metadata.values.push_back({ static_cast<MetadataField>(query.columnInt(4)),
-                    query.columnText(5), origin(6), query.columnInt(9) != 0, { } });
+                    query.columnText(5), origin(6), query.columnInt(9) != 0, { },
+                    static_cast<SensitivityKind>(query.columnInt(14)) });
                 last = position;
             }
             if (!query.columnIsNull(10))
@@ -931,19 +934,19 @@ namespace darkroom {
     std::optional<AssetId> SqliteCatalogRepository::metadataJpeg(const PhotoId& id)
     {
         auto query = database_.prepare(
-            "SELECT jpeg_id FROM photo_metadata_sources_v2 WHERE photo_id = ?1");
+            "SELECT jpeg_id FROM photo_metadata_sources_v3 WHERE photo_id = ?1");
         query.bindText(1, id.toString());
         if (!query.step() || query.columnIsNull(0))
             return { };
         return AssetId::parse(query.columnText(0));
     }
 
-    std::vector<PhotoMetadataField> SqliteCatalogRepository::resolvedCameraMetadata(
+    std::vector<PhotoMetadataField> SqliteCatalogRepository::resolvedCaptureMetadata(
         const PhotoId& id)
     {
         auto query = database_.prepare(R"sql(
-            SELECT field, asset_id, companion_id FROM photo_metadata_fields_v2
-            WHERE photo_id = ?1 AND field IN (0, 1, 2) AND asset_id IS NOT NULL ORDER BY field
+            SELECT field, asset_id, companion_id FROM photo_metadata_fields_v3
+            WHERE photo_id = ?1 AND field <> 17 AND asset_id IS NOT NULL ORDER BY field
         )sql");
         query.bindText(1, id.toString());
         std::vector<PhotoMetadataField> values;
@@ -968,7 +971,8 @@ namespace darkroom {
             if (auto selected = candidate(1)) {
                 auto companion = candidate(2);
                 if (companion)
-                    selected->value.conflict |= selected->value.value != companion->value.value;
+                    selected->value.conflict
+                        |= !equivalentMetadata(selected->value, companion->value);
                 values.push_back({ std::move(*selected), std::move(companion) });
             }
         }
@@ -1011,16 +1015,18 @@ namespace darkroom {
         auto remove = database_.prepare("DELETE FROM asset_metadata WHERE asset_id = ?1;");
         remove.bindText(1, asset.id().toString());
         (void)remove.step();
-        auto insert = database_.prepare("INSERT INTO asset_metadata VALUES (?1, ?2, ?3, ?4, ?5);");
+        auto insert
+            = database_.prepare("INSERT INTO asset_metadata VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
         insert.bindText(1, asset.id().toString());
         const auto& digest = snapshot.contentHash.digest();
         insert.bindBlob(2, digest.data(), digest.size());
         insert.bindInt(3, snapshot.discoveryVersion);
         insert.bindInt(4, static_cast<int>(snapshot.metadata.status));
         insert.bindInt(5, static_cast<int>(snapshot.container));
+        insert.bindInt(6, snapshot.metadata.captureSettingsMalformed);
         (void)insert.step();
         auto value = database_.prepare(
-            "INSERT INTO asset_metadata_values VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);");
+            "INSERT INTO asset_metadata_values VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
         auto source = database_.prepare(
             "INSERT INTO asset_metadata_origins VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
         const auto bindOrigin
@@ -1037,6 +1043,7 @@ namespace darkroom {
             value.bindText(4, field.value);
             bindOrigin(value, 5, field.winner);
             value.bindInt(8, field.conflict);
+            value.bindInt(9, static_cast<int>(field.sensitivityKind));
             (void)value.step();
             value.reset();
             int ordinal = 0;

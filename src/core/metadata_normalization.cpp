@@ -3,9 +3,41 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <numeric>
 
 namespace darkroom {
     namespace {
+        std::optional<std::pair<std::uint64_t, std::uint64_t>> metadataRatio(std::string_view text)
+        {
+            const auto read = [](std::string_view part, std::uint64_t& number) {
+                const auto end = part.data() + part.size();
+                const auto result = std::from_chars(part.data(), end, number);
+                return result.ec == std::errc() && result.ptr == end && number > 0;
+            };
+            const auto slash = text.find('/');
+            std::uint64_t numerator = 0;
+            std::uint64_t denominator = 1;
+            if (!read(text.substr(0, slash), numerator)
+                || (slash != text.npos && !read(text.substr(slash + 1), denominator)))
+                return { };
+            const auto divisor = std::gcd(numerator, denominator);
+            return std::pair { numerator / divisor, denominator / divisor };
+        }
+
+        std::optional<double> metadataQuantity(std::string_view text)
+        {
+            if (const auto ratio = metadataRatio(text))
+                return static_cast<double>(ratio->first) / static_cast<double>(ratio->second);
+            double value = 0;
+            const auto end = text.data() + text.size();
+            const auto result = std::from_chars(text.data(), end, value);
+            if (result.ec != std::errc() || result.ptr != end || !std::isfinite(value)
+                || value <= 0)
+                return { };
+            return value;
+        }
+
         using Text = std::string_view;
         std::optional<int> whole(Text text)
         {
@@ -110,5 +142,26 @@ namespace darkroom {
             time[10] = 'T';
         }
         return normalizeCaptureTime(time, fraction, offset, malformed);
+    }
+
+    bool equivalentMetadata(const MetadataValue& left, const MetadataValue& right)
+    {
+        if (left.field != right.field || left.sensitivityKind != right.sensitivityKind)
+            return false;
+        if (left.value == right.value)
+            return true;
+        if (left.field < MetadataField::ExposureTime || left.field > MetadataField::FocalLength)
+            return false;
+        const auto lRatio = metadataRatio(left.value);
+        const auto rRatio = metadataRatio(right.value);
+        const auto derived = [](const MetadataOrigin& origin) {
+            return origin.property.find(" (APEX)") != std::string::npos;
+        };
+        const bool approximate = derived(left.winner) || derived(right.winner);
+        if (lRatio && rRatio && !approximate)
+            return lRatio == rRatio;
+        const auto l = metadataQuantity(left.value);
+        const auto r = metadataQuantity(right.value);
+        return l && r && (approximate ? std::abs(*l - *r) <= std::max(*l, *r) * 1e-8 : *l == *r);
     }
 }

@@ -458,6 +458,65 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion14To15(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                ALTER TABLE asset_metadata ADD COLUMN capture_settings_malformed INTEGER NOT NULL
+                    DEFAULT 0 CHECK(capture_settings_malformed IN (0, 1)
+                        AND (container = 1 OR capture_settings_malformed = 0));
+
+                ALTER TABLE asset_metadata_values ADD COLUMN sensitivity_kind INTEGER NOT NULL
+                    DEFAULT 0 CHECK(sensitivity_kind BETWEEN 0 AND 7
+                        AND (field = 7 OR sensitivity_kind = 0));
+
+                CREATE VIEW photo_metadata_sources_v3 AS
+                    SELECT s.photo_id, s.jpeg_id, s.raw_id, s.jpeg_ready, s.raw_complete,
+                           s.jpeg_unavailable, s.jpeg_malformed, s.raw_unavailable,
+                           COALESCE(r.capture_settings_malformed, 0) AS settings_malformed,
+                           (s.raw_current OR COALESCE(a.availability = 0 AND NOT s.raw_unavailable
+                               AND r.container = 1 AND r.discovery_version = 2, 0)) AS raw_current,
+                           COALESCE(a.availability = 0 AND NOT s.raw_unavailable
+                               AND r.container = 1 AND r.discovery_version = 2, 0) AS settings_current,
+                           (s.raw_malformed OR COALESCE(a.availability = 0 AND r.container = 1
+                               AND r.discovery_version = 2 AND r.status = 2, 0)) AS raw_malformed
+                    FROM photo_metadata_sources_v2 s
+                    LEFT JOIN assets a ON a.id = s.raw_id
+                    LEFT JOIN asset_metadata r ON r.asset_id = s.raw_id;
+
+                CREATE VIEW photo_metadata_fields_v3 AS
+                    WITH fields(field) AS (VALUES (0), (1), (2), (5), (6), (7), (8), (17)),
+                    candidates AS (
+                        SELECT s.*, fields.field,
+                            (CASE WHEN fields.field BETWEEN 5 AND 8 THEN s.settings_current
+                                  ELSE s.raw_current AND fields.field <> 17 END) AND EXISTS (
+                                SELECT 1 FROM asset_metadata_values v
+                                WHERE v.asset_id = s.raw_id AND v.field = fields.field
+                                  AND (v.field BETWEEN 5 AND 8
+                                    OR darkroom_metadata_key_v1(v.field, v.value) IS NOT NULL)
+                            ) AS raw_has,
+                            s.jpeg_ready AND EXISTS (
+                                SELECT 1 FROM asset_metadata_values v
+                                WHERE v.asset_id = s.jpeg_id AND v.field = fields.field
+                                  AND (v.field BETWEEN 5 AND 8
+                                    OR darkroom_metadata_key_v1(v.field, v.value) IS NOT NULL)
+                            ) AS jpeg_has
+                        FROM photo_metadata_sources_v3 s CROSS JOIN fields
+                    )
+                    SELECT photo_id, field,
+                        CASE WHEN raw_has THEN raw_id WHEN jpeg_has THEN jpeg_id END AS asset_id,
+                        CASE WHEN raw_has AND jpeg_has THEN jpeg_id END AS companion_id,
+                        CASE WHEN raw_has OR jpeg_has THEN 1
+                             WHEN field = 17 OR raw_id IS NULL THEN jpeg_ready
+                             ELSE (CASE WHEN field BETWEEN 5 AND 8
+                                        THEN settings_current AND NOT settings_malformed
+                                    ELSE raw_current END)
+                                  AND raw_complete AND (jpeg_id IS NULL OR jpeg_ready)
+                        END AS known
+                    FROM candidates;
+                PRAGMA user_version = 15;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -488,7 +547,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 13> schemas;
+                std::array<std::vector<SchemaObject>, 14> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -515,6 +574,8 @@ namespace darkroom {
                 schemas[11] = readSchema(reference);
                 migrateVersion13To14(reference);
                 schemas[12] = readSchema(reference);
+                migrateVersion14To15(reference);
+                schemas[13] = readSchema(reference);
                 return schemas;
             }();
             const auto& expected
@@ -629,6 +690,9 @@ namespace darkroom {
             }
             if (version < 14) {
                 migrateVersion13To14(database);
+            }
+            if (version < 15) {
+                migrateVersion14To15(database);
             }
             transaction.commit();
         }

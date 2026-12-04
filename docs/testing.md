@@ -176,3 +176,19 @@ Validation started from commit `0e8d5b8`.
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 185 tests passed per build |
 | Windows 11, MSVC v142, x64 Release backend-only | 182 tests passed without Qt or LibRaw |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 182 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## RAW capture settings validation
+
+The synthetic DNG fixtures cover exact EXIF rationals, signed APEX shutter and unsigned APEX aperture, extended ISO 12232 values, malformed types and counts, and the distinction between actual and 35 mm-equivalent focal length. The schema-14 migration and reopen test checks typed sensitivity storage, equivalent ratios, APEX conflict tolerance, RAW-first resolution, deterministic JPEG fallback, and independent camera/date filter status when capture settings are malformed.
+
+The offscreen lifecycle verifies the four fields in Details, tests snapshot reuse and refresh after source changes and Variant operations, compares source bytes, and compares canonical linear RAW pixels exactly before and after discovery. The eight-camera harness checks exact normalized fields, provenance, and source SHA-256. [Corpus and reproduction](raw-metadata.md#qualification-and-next-phase)
+
+Validation started from commit `3d711af`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 Debug and Release | 185 tests passed per build |
+| Windows 11, MSVC v142, x86 Debug and Release | 185 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 186 tests passed per build |
+| Windows 11, MSVC v142, x64 Release backend-only | 183 tests passed without Qt or LibRaw |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 183 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

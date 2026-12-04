@@ -27,6 +27,7 @@ Catalog browsing combines an optional exact rating, favourites-only, and an opti
 | 12 | Adds rebuildable, revision-keyed Asset metadata snapshots and field provenance |
 | 13 | Adds Photo metadata resolution v1, indexed comparison keys, and discovery-unavailability observations |
 | 14 | Extends Asset metadata provenance to RAW and adds field-level Photo metadata resolver v2 |
+| 15 | Stores photographic sensitivity kind and extends RAW-first Photo resolution to capture settings |
 
 The version is stored in `PRAGMA user_version`. Unstamped versions 1–3 must match their expected definitions before they can upgrade. Version 4 and later require the Darkroom application ID. All pending migrations, including the application ID and version stamp, commit in one transaction. The connection rereads the header after acquiring the write lock, so another opener can finish the upgrade first. Opening an already-current catalog skips the migration transaction. Builds that support through version 6 reject version 7 as newer. `assets.photo_id` references `photos.id` with cascading delete. UUIDs are text of length 36. Paths must be nonempty. Size is nonnegative, must fit a signed SQLite integer, and is accompanied by a signed UTC nanosecond mtime. The digest is a raw 32-byte BLOB. Persisted values are pick state `0/1/2` for None/Picked/Rejected, role `0/1` for Primary/Companion, availability `0/1/2/3` for Available/Missing/ModifiedExternally/Unknown, and algorithm `1` for SHA-256.
 
@@ -45,6 +46,8 @@ Schema 12 adds STRICT tables for snapshot headers, ordered values, and additiona
 Schema 13 builds the versioned expression index from those stored values in the migration transaction. The resolver view chooses a single representative JPEG, and a separate table tracks unavailable discovery. Changing an Asset's recorded content hash invalidates its metadata snapshot. Ordinary queries read the current persisted discovery version, successful status, and availability policy. [Filter and index design](metadata-filtering.md)
 
 Schema 14 assigns existing snapshots the JPEG container and keeps their values, origins, and discovery versions. It admits LibRaw provenance and adds views for RAW-primary field selection. The migration rebuilds the same schema-13 comparison index from unchanged values. It does not read any source files. [Native RAW metadata](raw-metadata.md)
+
+Schema 15 adds a sensitivity-kind column to the stored Asset values, a separate RAW capture-setting diagnostic, and v3 resolver views for capture settings. Existing rows retain their values and origins and receive legacy/unknown sensitivity kind. The migration makes no source reads and keeps the existing comparison index. RAW v1 identity fields remain usable, and current capture settings come from RAW discovery v2. [Capture settings](raw-metadata.md#capture-settings)
 
 The catalog stores master curve points as canonical ASCII decimal pairs such as `0,0;0.500,0.350;1,1`. A comma separates coordinates and a semicolon separates points. The coordinates have 0.001 precision and the identity string is `0,0;1,1`. The renderer recipe version defines the meaning of these points. The repository validates the point list when reading a saved edit and reports invalid data as an error. The migration and its schema stamp commit together.
 

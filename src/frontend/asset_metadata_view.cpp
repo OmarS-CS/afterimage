@@ -7,6 +7,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QPushButton>
+#include <QStringList>
 #include <QThread>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -109,9 +110,11 @@ namespace darkroom::frontend {
                     if (cancelled())
                         return;
                     auto session = LibrarySession::open(catalog);
-                    auto resolved = readResolvedCameraMetadata(*session, asset.photoId());
-                    if (!resolved.values.empty())
+                    auto resolved = readResolvedCaptureMetadata(*session, asset.photoId());
+                    if (!resolved.values.empty()) {
+                        resolved.captureSettingsMalformed = result->captureSettingsMalformed;
                         *result = std::move(resolved);
+                    }
                 }
             }
             catch (const std::exception&) {
@@ -169,11 +172,27 @@ namespace darkroom::frontend {
                 text.replace(QLatin1Char('T'), QLatin1Char(' '));
                 break;
             case MetadataField::ExposureTime:
+                if (rationalDecimal().toDouble() >= 1)
+                    text = rationalDecimal();
                 text = tr("%1 s").arg(text);
                 break;
             case MetadataField::Aperture:
                 text = tr("f/%1").arg(rationalDecimal());
                 break;
+            case MetadataField::Iso: {
+                const auto kind = static_cast<int>(item.sensitivityKind);
+                if (!kind)
+                    break;
+                QStringList measures;
+                if (kind & static_cast<int>(SensitivityKind::StandardOutput))
+                    measures << tr("SOS");
+                if (kind & static_cast<int>(SensitivityKind::RecommendedExposure))
+                    measures << tr("REI");
+                if (kind & static_cast<int>(SensitivityKind::IsoSpeed))
+                    measures << tr("ISO Speed");
+                text = tr("%1 (%2)").arg(text, measures.join(QStringLiteral(", ")));
+                break;
+            }
             case MetadataField::FocalLength:
                 text = tr("%1 mm").arg(rationalDecimal());
                 break;
@@ -203,7 +222,7 @@ namespace darkroom::frontend {
         const auto name = displayPath(asset_->path().filename());
         switch (result.status) {
         case MetadataStatus::Ready:
-            status_->setText((resolvePhoto_ ? tr("Resolved camera metadata for %1")
+            status_->setText((resolvePhoto_ ? tr("Resolved capture metadata for %1")
                                             : tr("Embedded metadata for %1"))
                     .arg(name));
             break;
@@ -220,6 +239,9 @@ namespace darkroom::frontend {
             status_->setText(tr("Metadata discovery is unavailable for %1.").arg(name));
             break;
         }
+        if (result.captureSettingsMalformed)
+            status_->setText(
+                status_->text() + tr("\nSome RAW capture settings could not be read."));
         retryButton_->show();
     }
 }

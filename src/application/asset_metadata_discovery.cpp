@@ -98,10 +98,10 @@ namespace darkroom {
         return result;
     }
 
-    DiscoveredMetadata readResolvedCameraMetadata(LibrarySession& session, const PhotoId& id)
+    DiscoveredMetadata readResolvedCaptureMetadata(LibrarySession& session, const PhotoId& id)
     {
         DiscoveredMetadata details;
-        for (auto& field : session.resolvedCameraMetadata(id))
+        for (auto& field : session.resolvedCaptureMetadata(id))
             details.values.push_back(std::move(field.selected.value));
         if (!details.values.empty())
             details.status = MetadataStatus::Ready;

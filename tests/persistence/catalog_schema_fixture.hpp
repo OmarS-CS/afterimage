@@ -4,8 +4,17 @@
 
 namespace darkroom::test {
 
+    inline void dropCaptureSettingsStorage(SqliteDatabase& database)
+    {
+        database.execute("DROP VIEW photo_metadata_fields_v3;"
+                         "DROP VIEW photo_metadata_sources_v3;"
+                         "ALTER TABLE asset_metadata DROP COLUMN capture_settings_malformed;"
+                         "ALTER TABLE asset_metadata_values DROP COLUMN sensitivity_kind;");
+    }
+
     inline void dropMetadataFilterObjects(SqliteDatabase& database)
     {
+        dropCaptureSettingsStorage(database);
         database.execute("DROP VIEW photo_metadata_fields_v2;"
                          "DROP VIEW photo_metadata_sources_v2;"
                          "DROP VIEW photo_metadata_v1;"

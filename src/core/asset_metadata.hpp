@@ -9,7 +9,7 @@
 
 namespace darkroom {
     inline constexpr int metadataDiscoveryVersion = 1;
-    inline constexpr int rawMetadataDiscoveryVersion = 1;
+    inline constexpr int rawMetadataDiscoveryVersion = 2;
 
     // These ordinals are persisted in catalog snapshots.
     enum class MetadataField {
@@ -41,6 +41,13 @@ namespace darkroom {
     enum class MetadataContainer { Jpeg, Raw };
     enum class MetadataLocation { Embedded, Sidecar };
     enum class MetadataStatus { Ready, Absent, Malformed, Unavailable, Unsupported };
+    // Exif SensitivityType may identify more than one ISO 12232 measurement.
+    enum class SensitivityKind {
+        Legacy = 0,
+        StandardOutput = 1,
+        RecommendedExposure = 2,
+        IsoSpeed = 4
+    };
 
     struct MetadataOrigin final {
         MetadataStandard standard;
@@ -62,11 +69,13 @@ namespace darkroom {
         MetadataOrigin winner;
         bool conflict { false };
         std::vector<MetadataOrigin> otherOrigins;
+        SensitivityKind sensitivityKind { SensitivityKind::Legacy };
     };
 
     struct DiscoveredMetadata final {
         MetadataStatus status { MetadataStatus::Absent };
         std::vector<MetadataValue> values;
+        bool captureSettingsMalformed { false };
     };
 
     struct AssetMetadataSnapshot final {

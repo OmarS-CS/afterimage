@@ -38,7 +38,7 @@ namespace darkroom {
         [[nodiscard]] std::optional<AssetMetadataSnapshot> findAssetMetadata(
             const AssetId& id) override;
         [[nodiscard]] std::optional<AssetId> metadataJpeg(const PhotoId& id) override;
-        [[nodiscard]] std::vector<PhotoMetadataField> resolvedCameraMetadata(
+        [[nodiscard]] std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId& id) override;
         void saveAssetMetadata(const Asset& asset, const AssetMetadataSnapshot& snapshot) override;
         [[nodiscard]] bool relinkAsset(const Asset& expected, const Asset& replacement) override;

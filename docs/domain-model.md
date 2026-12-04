@@ -11,4 +11,4 @@
 
 See [the catalog mapping](catalog-and-persistence.md) for the stored representations and [ingestion](ingestion.md) for the grouping rules.
 
-Photo-level metadata filtering resolves the approved camera fields independently for RAW primaries. A resolved field carries the value and provenance of its source Asset and retains the representative JPEG candidate when both provide a value. Comparison keys derive from Asset values. [Metadata filtering](metadata-filtering.md)
+Photo-level resolution selects camera identity, capture time, and capture settings independently for RAW primaries. Asset snapshots store exact direct-setting ratios and the photographic sensitivity kind where established. A resolved field carries the value and provenance of its source Asset and retains the representative JPEG candidate when both provide a value. Comparison keys derive from Asset values. [Metadata filtering](metadata-filtering.md)

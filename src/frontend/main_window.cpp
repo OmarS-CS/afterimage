@@ -1223,7 +1223,7 @@ namespace darkroom::frontend {
                         companion = *found;
                 }
                 if (!discover) {
-                    auto saved = readResolvedCameraMetadata(*library_, asset.photoId());
+                    auto saved = readResolvedCaptureMetadata(*library_, asset.photoId());
                     if (!saved.values.empty())
                         cached = std::move(saved);
                 }

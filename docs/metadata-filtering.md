@@ -4,11 +4,11 @@ Open **Metadata filters** in the Library and enter one value per active text fie
 
 Opening the panel offers up to 100 discovered values for each text field. Suggestions come from successful representative snapshots, use original spelling, and group equivalent comparison keys. Values outside the suggestion list can be entered directly.
 
-## Photo-level resolution v2
+## Photo-level resolution v3
 
 The catalog uses the Primary Asset when it is a JPEG. For a RAW primary, make, model, and capture time each prefer a valid, current native RAW value. The first JPEG companion in Asset ID order supplies a fallback for a field the RAW cannot establish. The representative JPEG is fixed by the catalog relationship and file classification. Flat keywords use that JPEG. THM and embedded preview metadata remain outside this resolver. A RAW Photo may match a camera facet without a JPEG companion.
 
-The policy lives in versioned v2 SQL views and reuses the Qt-free file classifier. The historical v1 view supplies the same representative JPEG selection. Future changes to eligible types, field scope, or sidecar precedence require resolver-policy review. [RAW field and conflict rules](raw-metadata.md#photo-metadata-resolver-v2)
+The policy lives in versioned v3 SQL views and reuses the Qt-free file classifier. The historical v1 view supplies the same representative JPEG selection. The same resolver supplies capture settings to Details and keeps the existing four indexed filter fields. Future changes to eligible types, field scope, or sidecar precedence require resolver-policy review. [RAW field and conflict rules](raw-metadata.md#photo-metadata-resolver-v3)
 
 ## Comparison keys v1
 

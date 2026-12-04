@@ -124,9 +124,9 @@ namespace darkroom {
         return repository_->metadataJpeg(id);
     }
 
-    std::vector<PhotoMetadataField> LibrarySession::resolvedCameraMetadata(const PhotoId& id) const
+    std::vector<PhotoMetadataField> LibrarySession::resolvedCaptureMetadata(const PhotoId& id) const
     {
-        return repository_->resolvedCameraMetadata(id);
+        return repository_->resolvedCaptureMetadata(id);
     }
 
     void LibrarySession::saveAssetMetadata(
