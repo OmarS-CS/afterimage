@@ -707,6 +707,26 @@ namespace darkroom {
                 + std::to_string(descriptiveSearchVersion) + "); PRAGMA user_version = 18;");
         }
 
+        void migrateVersion18To19(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE collections (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(darkroom_uuid_v1(id)),
+                    display_name TEXT NOT NULL,
+                    name_key TEXT NOT NULL UNIQUE
+                        CHECK(name_key IS darkroom_collection_key_v1(display_name))
+                ) STRICT;
+                CREATE TABLE collection_memberships (
+                    collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+                    photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE
+                        CHECK(darkroom_uuid_v1(photo_id)),
+                    PRIMARY KEY(collection_id, photo_id)
+                ) STRICT, WITHOUT ROWID;
+                CREATE INDEX collection_memberships_by_photo ON collection_memberships(photo_id);
+                PRAGMA user_version = 19;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -759,7 +779,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 17> schemas;
+                std::array<std::vector<SchemaObject>, 18> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -794,6 +814,8 @@ namespace darkroom {
                 schemas[15] = readSchema(reference);
                 migrateVersion17To18(reference);
                 schemas[16] = readSchema(reference);
+                migrateVersion18To19(reference);
+                schemas[17] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -940,6 +962,11 @@ namespace darkroom {
             if (version < 18) {
                 migrateVersion17To18(database);
             }
+            if (version < 19) {
+                migrateVersion18To19(database);
+            }
+            if (!descriptiveIndexCurrent(database))
+                rebuildDescriptiveSearchIndex(database);
             transaction.commit();
         }
     } // namespace

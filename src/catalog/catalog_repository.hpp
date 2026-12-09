@@ -2,6 +2,7 @@
 
 #include "core/asset.hpp"
 #include "core/asset_metadata.hpp"
+#include "core/collection.hpp"
 #include "core/metadata_filter.hpp"
 #include "core/photo.hpp"
 #include "core/variant.hpp"
@@ -35,6 +36,7 @@ namespace darkroom {
         bool favouritesOnly { false };
         std::optional<PickState> pickState;
         MetadataFilter metadata;
+        std::optional<CollectionId> collection { };
 
         [[nodiscard]] bool matchesCulling(const Photo& photo) const noexcept
         {
@@ -45,7 +47,7 @@ namespace darkroom {
         [[nodiscard]] bool active() const noexcept
         {
             return rating.has_value() || favouritesOnly || pickState.has_value()
-                || metadata.active();
+                || metadata.active() || collection.has_value();
         }
     };
 
@@ -129,9 +131,36 @@ namespace darkroom {
         {
             throw std::logic_error("This catalog does not support metadata filtering.");
         }
-        [[nodiscard]] virtual std::vector<std::string> metadataFacetOptions(MetadataField)
+        [[nodiscard]] virtual std::vector<std::string> metadataFacetOptions(
+            MetadataField, const std::optional<CollectionId>& = { })
         {
             return { };
+        }
+
+        [[nodiscard]] virtual std::vector<Collection> listCollections() { return { }; }
+        [[nodiscard]] virtual Collection createCollection(std::string_view)
+        {
+            throw std::logic_error("This catalog does not support collections.");
+        }
+        [[nodiscard]] virtual bool renameCollection(const CollectionId&, std::string_view)
+        {
+            throw std::logic_error("This catalog does not support collections.");
+        }
+        [[nodiscard]] virtual bool deleteCollection(const CollectionId&)
+        {
+            throw std::logic_error("This catalog does not support collections.");
+        }
+        virtual void addCollectionPhotos(const CollectionId&, const std::vector<PhotoId>&)
+        {
+            throw std::logic_error("This catalog does not support collections.");
+        }
+        virtual void removeCollectionPhotos(const CollectionId&, const std::vector<PhotoId>&)
+        {
+            throw std::logic_error("This catalog does not support collections.");
+        }
+        [[nodiscard]] virtual std::int64_t collectionPhotoCount(const CollectionId&)
+        {
+            throw std::logic_error("This catalog does not support collections.");
         }
 
         [[nodiscard]] virtual std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) = 0;

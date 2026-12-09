@@ -1,4 +1,5 @@
 #include "frontend/main_window.hpp"
+#include "frontend/catalog_photo_model.hpp"
 #include "frontend/export_file.hpp"
 #include "frontend/photo_preview.hpp"
 #include "frontend/photo_edit.hpp"
@@ -36,6 +37,7 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QInputDialog>
+#include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -262,6 +264,113 @@ namespace {
         check(
             !library->assetMetadata(undiscovered.id()), "Filtering discovered an unselected JPEG.");
         check(readFixture(path) == bytes, "Library Details modified the original JPEG.");
+        window.closeCatalog();
+    }
+
+    void checkManualCollections(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto catalog = root.filePath(QStringLiteral("collections.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        std::vector<std::filesystem::path> paths;
+        for (int i = 0; i < 3; ++i) {
+            const auto path = root.filePath(QStringLiteral("collection-image-%1.jpg").arg(i));
+            QImage image(12, 8, QImage::Format_RGB32);
+            image.fill(QColor(35 * i, 40, 90));
+            check(image.save(path, "JPEG"), "Could not create collection fixture JPEG.");
+            paths.push_back(nativePath(path));
+        }
+        check(library->importPlan(library->previewImport(paths)).imported.size() == 3,
+            "Collection fixtures did not import.");
+        checkSuccess(window.openCatalog(catalog), "Opening collection fixture");
+        auto* scope = window.findChild<QComboBox*>(QStringLiteral("collectionScope"));
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* model = dynamic_cast<CatalogPhotoModel*>(list->model());
+        auto* preview = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        check(scope && model && preview && exportButton && scope->count() == 1
+                && model->rowCount() == 3,
+            "All Photos did not expose the collection fixture.");
+        waitFor([&] { return exportButton->isEnabled(); }, "Collection fixture did not preview.");
+        const auto photo = model->photoAt(list->currentIndex())->photo.id();
+        const auto variant = library->variantsForPhoto(photo).front();
+        const auto originalPreview = preview->image();
+        const auto originalWorking = preview->workingPreview();
+        check(originalWorking && !originalWorking->pixels.empty(),
+            "The collection fixture had no canonical working pixels.");
+        const auto action = [&](const char* name) {
+            auto* found = window.findChild<QAction*>(QString::fromLatin1(name));
+            check(found && found->isEnabled(), "A collection action was unavailable.");
+            return found;
+        };
+        const auto input = [&](const char* actionName, const QString& value, bool item = false) {
+            auto* command = action(actionName);
+            bool handled = false;
+            QTimer::singleShot(0, &window, [&] {
+                if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                    if (item)
+                        dialog->setComboBoxItems({ value });
+                    dialog->setTextValue(value);
+                    dialog->accept();
+                    handled = true;
+                }
+            });
+            command->trigger();
+            check(handled, "The collection dialog did not accept its input.");
+        };
+        input("createCollection", QStringLiteral("Portfolio"));
+        check(scope->count() == 2 && scope->currentIndex() == 0,
+            "Creating a collection switched away from the current selection.");
+        const auto id = library->listCollections().front().id;
+        auto* selection = list->selectionModel();
+        selection->select(model->index(1, 0), QItemSelectionModel::Select);
+        check(selection->selectedIndexes().size() == 2,
+            "Library did not retain two selected Photos.");
+        input("addCollectionPhotos", QStringLiteral("Portfolio"), true);
+        check(library->collectionPhotoCount(id) == 2 && exportButton->isEnabled(),
+            "Adding selected Photos did not preserve membership or authorization.");
+        scope->setCurrentIndex(1);
+        check(model->rowCount() == 2 && selection->selectedIndexes().size() == 2
+                && model->photoAt(list->currentIndex())->photo.id() == photo
+                && exportButton->isEnabled() && preview->image() == originalPreview
+                && preview->workingPreview() == originalWorking,
+            "Switching scope changed surviving selection, preview pixels, or authorization.");
+        input("renameCollection", QStringLiteral("Travel"));
+        check(library->listCollections().front().id == id
+                && scope->currentText() == QStringLiteral("Travel") && exportButton->isEnabled(),
+            "Renaming changed collection identity or preview authorization.");
+        action("removeCollectionPhotos")->trigger();
+        check(model->rowCount() == 0 && library->collectionPhotoCount(id) == 0
+                && !exportButton->isEnabled(),
+            "Removed members stayed visible in their collection.");
+        auto* deletion = action("deleteCollection");
+        QTimer::singleShot(0, &window, [] {
+            if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                dialog->button(QMessageBox::Yes)->click();
+        });
+        deletion->trigger();
+        check(scope->count() == 1 && model->rowCount() == 3 && library->listCollections().empty()
+                && library->variant(variant.key.id).recipe == variant.recipe,
+            "Collection deletion changed a Photo or Variant.");
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const auto index = model->index(row, 0);
+            if (model->photoAt(index)->photo.id() == photo) {
+                list->setCurrentIndex(index);
+                break;
+            }
+        }
+        waitFor([&] { return exportButton->isEnabled(); },
+            "Reselected Photo did not authorize export.");
+        const auto rerendered = preview->workingPreview();
+        check(preview->image() == originalPreview && rerendered
+                && std::equal(originalWorking->pixels.begin(), originalWorking->pixels.end(),
+                    rerendered->pixels.begin(), rerendered->pixels.end(),
+                    [](const auto& a, const auto& b) {
+                        return a.red == b.red && a.green == b.green && a.blue == b.blue;
+                    }),
+            "Collection changes altered the canonical or displayed rerendered pixels.");
         window.closeCatalog();
     }
 
@@ -3483,6 +3592,7 @@ int main(int argc, char** argv)
             QFile::exists(first) && QFile::exists(second), "Close Catalog removed a catalog file.");
         checkBrowser(window, root, second);
         checkAssetMetadata(window, root);
+        checkManualCollections(window, root);
         checkImportPreview(window, root, first);
         checkImportExecution(window, root, second);
         checkManagedCopy(window, root);

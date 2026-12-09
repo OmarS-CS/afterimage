@@ -259,3 +259,30 @@ Validation started from commit `f91386f`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 198 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 199 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 196 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Manual Library collections validation
+
+The backend fixtures exercise Unicode names and stable IDs, schema 18 migration, multi-Photo changes, duplicate membership, foreign keys, rollback, reopen, deletion, cursor order, scoped facet suggestions, and descriptive and facet tri-state counts. The offscreen lifecycle tests the collection controls, multi-selection, preview continuity when remaining visible, and reselection after removal. Backend tests compare JPEG, RAW, and XMP source hashes and check the persisted Variant and metadata after organizational changes. [Collection policy](manual-collections.md)
+
+A connection-initialization regression holds an exclusive catalog write while a second connection opens. It verifies that the lock wait is active before FTS5 registration and that the reader sees the committed result.
+
+The existing `MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos` fixture adds overlapping collections of 50, 1,429, and 9,000 Photos. It measures retrieval of up to 100 Photos, exact membership counts, and exact metadata counts for facets, descriptive search, and combined queries in the medium collection.
+
+Release timings are first page / exact count in milliseconds. Each value is one observed run after fixture setup.
+
+| Scope and criteria | Windows 11 x86 | Windows 11 x64 | Ubuntu x64 |
+| --- | ---: | ---: | ---: |
+| 50 members | 0.82 / 0.02 | 0.77 / 0.02 | 0.88 / 0.02 |
+| 1,429 members | 1.96 / 0.20 | 1.82 / 0.10 | 2.16 / 0.12 |
+| 9,000 members | 5.63 / 0.55 | 5.33 / 0.53 | 9.46 / 0.66 |
+| 1,429 members with facets | 28.97 / 32.86 | 27.15 / 32.46 | 28.10 / 30.09 |
+| 1,429 members with search | 5.72 / 6.04 | 5.15 / 5.36 | 4.47 / 4.69 |
+| 1,429 members with search and facets | 18.55 / 36.20 | 15.62 / 34.17 | 15.82 / 33.54 |
+
+Validation started from commit `c62972f`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 202 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 203 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 200 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

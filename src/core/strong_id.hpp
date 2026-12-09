@@ -50,10 +50,12 @@ namespace darkroom {
     struct AssetIdTag;
     struct RollIdTag;
     struct VariantIdTag;
+    struct CollectionIdTag;
 
     using PhotoId = StrongId<PhotoIdTag>;
     using AssetId = StrongId<AssetIdTag>;
     using RollId = StrongId<RollIdTag>;
     using VariantId = StrongId<VariantIdTag>;
+    using CollectionId = StrongId<CollectionIdTag>;
 
 } // namespace darkroom

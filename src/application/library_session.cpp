@@ -53,9 +53,47 @@ namespace darkroom {
         repository_->setAssetMetadataUnavailable(asset, unavailable);
     }
 
-    std::vector<std::string> LibrarySession::metadataFacetOptions(MetadataField field) const
+    std::vector<std::string> LibrarySession::metadataFacetOptions(
+        MetadataField field, const std::optional<CollectionId>& collection) const
     {
-        return repository_->metadataFacetOptions(field);
+        return repository_->metadataFacetOptions(field, collection);
+    }
+
+    std::vector<Collection> LibrarySession::listCollections() const
+    {
+        return repository_->listCollections();
+    }
+
+    Collection LibrarySession::createCollection(std::string_view name) const
+    {
+        return repository_->createCollection(name);
+    }
+
+    bool LibrarySession::renameCollection(const CollectionId& id, std::string_view name) const
+    {
+        return repository_->renameCollection(id, name);
+    }
+
+    bool LibrarySession::deleteCollection(const CollectionId& id) const
+    {
+        return repository_->deleteCollection(id);
+    }
+
+    void LibrarySession::addCollectionPhotos(
+        const CollectionId& id, const std::vector<PhotoId>& photos) const
+    {
+        repository_->addCollectionPhotos(id, photos);
+    }
+
+    void LibrarySession::removeCollectionPhotos(
+        const CollectionId& id, const std::vector<PhotoId>& photos) const
+    {
+        repository_->removeCollectionPhotos(id, photos);
+    }
+
+    std::int64_t LibrarySession::collectionPhotoCount(const CollectionId& id) const
+    {
+        return repository_->collectionPhotoCount(id);
     }
 
     Photo LibrarySession::updatePhotoCulling(

@@ -58,6 +58,7 @@ namespace darkroom::frontend {
 
     private:
         enum class CatalogOperation { Create, Open };
+        enum class CollectionAction { Create, Rename, Delete, Add, Remove };
         static constexpr std::uint32_t pageSize = 100;
 
         struct PendingImport final {
@@ -83,7 +84,12 @@ namespace darkroom::frontend {
         void updateCullingControls();
         void changePhotoCulling(const PhotoCullingChange& change);
         void applyPhotoFilters();
+        void reloadPhotoScope(CatalogPhotoFilter filter);
         void syncPhotoFilters();
+        void syncCollectionSelector();
+        void updateCollectionActions();
+        void manageCollection(CollectionAction action);
+        [[nodiscard]] std::vector<PhotoId> selectedPhotoIds() const;
         void refreshMetadataFacetOptions();
         void refreshCatalogState();
         void loadMorePhotos();
@@ -122,7 +128,9 @@ namespace darkroom::frontend {
         SourceInterpretation selectedInterpretation_;
         std::unique_ptr<PhotoPreviewResult> preview_;
         CatalogPhotoFilter photoFilter_;
+        std::vector<Collection> collections_;
         MetadataFilterCounts metadataCounts_;
+        std::int64_t collectionMembers_ { };
         bool suppressMetadataDiscovery_ { false };
         QAction* newCatalogAction_;
         QAction* openCatalogAction_;
@@ -173,6 +181,8 @@ namespace darkroom::frontend {
         QWidget* metadataFilters_ { nullptr };
         QPushButton* metadataFilterToggle_ { nullptr };
         QLineEdit* descriptiveSearch_ { nullptr };
+        QComboBox* collectionScope_ { nullptr };
+        std::array<QAction*, 5> collectionActions_ { };
         QCheckBox* filterFavourites_;
         QComboBox* filterPickState_;
         QComboBox* photoRating_;

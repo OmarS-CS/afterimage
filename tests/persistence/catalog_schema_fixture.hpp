@@ -6,8 +6,14 @@
 
 namespace darkroom::test {
 
+    inline void dropCollectionStorage(SqliteDatabase& database)
+    {
+        database.execute("DROP TABLE collection_memberships; DROP TABLE collections;");
+    }
+
     inline void dropDescriptiveSearchStorage(SqliteDatabase& database)
     {
+        dropCollectionStorage(database);
         std::vector<std::string> triggers;
         {
             auto query = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'"

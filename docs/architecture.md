@@ -28,6 +28,8 @@ The Qt-free color adapter owns the pinned LittleCMS transforms. New encoded RGB 
 
 Descriptive search uses the Library's paged repository query and shared Unicode normalization. SQLite registers a Darkroom FTS5 tokenizer and indexes a rebuildable projection of resolved Photo metadata. Search and facets combine their evaluation states before returning matches and incomplete counts. [Descriptive search](descriptive-search.md)
 
+Manual collection scope is an optional constraint on the same repository query. Membership writes use the catalog transaction boundary and affect only Library organization. [Manual collections](manual-collections.md)
+
 The recipe 4 curve evaluator computes its segment tangents once per render and evaluates the same scalar function independently on the three linear channels. Both preview and export call the canonical evaluator. Image quality and numerical correctness set the default. Any later interactive approximation needs an explicit preview mode, and optimization must preserve canonical output semantics.
 
 A filesystem publication and a SQLite commit are separate operations. Managed import verifies and publishes files before committing the catalog, then disarms its destination rollback guard. Export publishes a completed staging file without replacing an occupied destination. See the [ingestion](ingestion.md) and [catalog](catalog-and-persistence.md) guides for failure boundaries.

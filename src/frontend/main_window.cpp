@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <set>
 #include <system_error>
 #include <utility>
 
@@ -231,6 +232,7 @@ namespace darkroom::frontend {
         photoList_->setObjectName(QStringLiteral("photoList"));
         photoList_->setAccessibleName(tr("Catalog photos"));
         photoList_->setUniformItemSizes(true);
+        photoList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
         listLayout->addWidget(photoList_, 1);
         loadMore_->setObjectName(QStringLiteral("loadMorePhotos"));
         listLayout->addWidget(loadMore_);
@@ -467,6 +469,8 @@ namespace darkroom::frontend {
         thumbnailDelegate_->setCatalog({ });
         pendingImport_.reset();
         photoFilter_ = { };
+        collections_.clear();
+        syncCollectionSelector();
         metadataFilterToggle_->setChecked(false);
         syncPhotoFilters();
         photoModel_->replace({ });
@@ -502,11 +506,13 @@ namespace darkroom::frontend {
         };
         std::unique_ptr<LibrarySession> replacement;
         std::vector<CatalogPhotoSummary> photos;
+        std::vector<Collection> collections;
         try {
             const auto file = nativePath(path);
             replacement = operation == CatalogOperation::Create ? LibrarySession::create(file)
                                                                 : LibrarySession::open(file);
             photos = replacement->listPhotos(pageSize + 1);
+            collections = replacement->listCollections();
         }
         catch (const std::filesystem::filesystem_error& error) {
             if (error.code() == std::errc::filename_too_long) {
@@ -527,6 +533,8 @@ namespace darkroom::frontend {
         thumbnailDelegate_->setCatalog(catalogPath());
         pendingImport_.reset();
         photoFilter_ = { };
+        collections_ = std::move(collections);
+        syncCollectionSelector();
         metadataFilterToggle_->setChecked(false);
         syncPhotoFilters();
         showCatalogPage(std::move(photos));
@@ -753,6 +761,52 @@ namespace darkroom::frontend {
 
         auto* filterLayout = new QVBoxLayout { photoFilters_ };
         filterLayout->setContentsMargins(0, 0, 0, 0);
+        auto* collectionsRow = new QHBoxLayout;
+        filterLayout->addLayout(collectionsRow);
+        collectionScope_ = new QComboBox(photoFilters_);
+        collectionScope_->setObjectName(QStringLiteral("collectionScope"));
+        auto* collectionLabel = new QLabel(tr("Library scope"), photoFilters_);
+        collectionLabel->setBuddy(collectionScope_);
+        auto* collectionButton = new QPushButton(tr("Collections"), photoFilters_);
+        auto* collectionMenu = new QMenu(collectionButton);
+        collectionButton->setMenu(collectionMenu);
+        collectionsRow->addWidget(collectionLabel);
+        collectionsRow->addWidget(collectionScope_, 1);
+        collectionsRow->addWidget(collectionButton);
+        const std::array collectionLabels { tr("New Collection..."), tr("Rename Collection..."),
+            tr("Delete Collection..."), tr("Add Selected Photos to Collection..."),
+            tr("Remove Selected Photos from Collection") };
+        const std::array<const char*, 5> collectionNames { "createCollection", "renameCollection",
+            "deleteCollection", "addCollectionPhotos", "removeCollectionPhotos" };
+        for (std::size_t i = 0; i < collectionActions_.size(); ++i) {
+            auto* action = collectionMenu->addAction(collectionLabels[i]);
+            action->setObjectName(QString::fromLatin1(collectionNames[i]));
+            collectionActions_[i] = action;
+            connect(action, &QAction::triggered, this,
+                [this, i] { manageCollection(static_cast<CollectionAction>(i)); });
+        }
+        connect(collectionScope_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
+                if (!library_ || catalogBusy() || showingImported_)
+                    return;
+                auto filter = photoFilter_;
+                filter.collection = index > 0
+                    ? std::optional { collections_[static_cast<std::size_t>(index - 1)].id }
+                    : std::nullopt;
+                try {
+                    reloadPhotoScope(std::move(filter));
+                }
+                catch (const std::exception& error) {
+                    syncCollectionSelector();
+                    statusBar()->showMessage(
+                        tr("Could not open Library scope. %1").arg(QString::fromUtf8(error.what())),
+                        7000);
+                }
+            });
+        connect(photoList_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            &MainWindow::updateCollectionActions);
+        collectionScope_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        syncCollectionSelector();
         auto* filters = new QHBoxLayout;
         filterLayout->addLayout(filters);
         filters->addWidget(new QLabel { tr("Filter"), photoFilters_ });
@@ -935,7 +989,8 @@ namespace darkroom::frontend {
                 return;
             for (std::size_t i = 0; i < fields.size(); ++i) {
                 QStringList values;
-                for (const auto& value : library_->metadataFacetOptions(fields[i])) {
+                for (const auto& value :
+                    library_->metadataFacetOptions(fields[i], photoFilter_.collection)) {
                     values.push_back(QString::fromStdString(value));
                 }
                 auto* model
@@ -967,6 +1022,117 @@ namespace darkroom::frontend {
         descriptiveSearch_->setText(QString::fromStdString(metadata.descriptive.query()));
     }
 
+    std::vector<PhotoId> MainWindow::selectedPhotoIds() const
+    {
+        std::vector<PhotoId> photos;
+        for (const auto& index : photoList_->selectionModel()->selectedIndexes()) {
+            if (const auto* summary = photoModel_->photoAt(index))
+                photos.push_back(summary->photo.id());
+        }
+        return photos;
+    }
+
+    void MainWindow::syncCollectionSelector()
+    {
+        const QSignalBlocker blocker(collectionScope_);
+        collectionScope_->clear();
+        collectionScope_->addItem(tr("All Photos"));
+        int active = 0;
+        for (const auto& collection : collections_) {
+            if (photoFilter_.collection == collection.id)
+                active = collectionScope_->count();
+            collectionScope_->addItem(QString::fromStdString(collection.name.display));
+        }
+        collectionScope_->setCurrentIndex(active);
+        updateCollectionActions();
+    }
+
+    void MainWindow::updateCollectionActions()
+    {
+        const bool enabled = library_ && !catalogBusy() && !showingImported_;
+        const bool manual = enabled && photoFilter_.collection.has_value();
+        const bool selected = enabled && photoList_->selectionModel()->hasSelection();
+        collectionActions_[0]->setEnabled(enabled);
+        collectionActions_[1]->setEnabled(manual);
+        collectionActions_[2]->setEnabled(manual);
+        collectionActions_[3]->setEnabled(selected && !collections_.empty());
+        collectionActions_[4]->setEnabled(manual && selected);
+    }
+
+    void MainWindow::manageCollection(CollectionAction action)
+    {
+        if (!library_ || catalogBusy() || showingImported_)
+            return;
+        const auto active = photoFilter_.collection;
+        const auto display = collectionScope_->currentText();
+        bool accepted = false;
+        try {
+            switch (action) {
+            case CollectionAction::Create:
+            case CollectionAction::Rename: {
+                const bool creating = action == CollectionAction::Create;
+                if (!creating && !active)
+                    return;
+                const auto name = QInputDialog::getText(this,
+                    creating ? tr("New Collection") : tr("Rename Collection"), tr("Name"),
+                    QLineEdit::Normal, creating ? QString { } : display, &accepted);
+                if (!accepted)
+                    return;
+                const auto utf8 = name.toUtf8().toStdString();
+                if (creating)
+                    (void)library_->createCollection(utf8);
+                else if (!library_->renameCollection(*active, utf8))
+                    throw std::runtime_error("The collection no longer exists.");
+                break;
+            }
+            case CollectionAction::Delete: {
+                if (!active
+                    || QMessageBox::question(this, tr("Delete Collection"),
+                           tr("Delete collection \"%1\"?\nPhotos will remain in the catalog.")
+                               .arg(display),
+                           QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+                        != QMessageBox::Yes)
+                    return;
+                (void)library_->deleteCollection(*active);
+                auto filter = photoFilter_;
+                filter.collection.reset();
+                reloadPhotoScope(std::move(filter));
+                break;
+            }
+            case CollectionAction::Add: {
+                const auto photos = selectedPhotoIds();
+                if (photos.empty() || collections_.empty())
+                    return;
+                QStringList names;
+                for (const auto& collection : collections_)
+                    names.push_back(QString::fromStdString(collection.name.display));
+                const auto name
+                    = QInputDialog::getItem(this, tr("Add Selected Photos"), tr("Collection"),
+                        names, std::max(0, collectionScope_->currentIndex() - 1), false, &accepted);
+                if (accepted) {
+                    const auto index = static_cast<std::size_t>(names.indexOf(name));
+                    library_->addCollectionPhotos(collections_.at(index).id, photos);
+                }
+                return;
+            }
+            case CollectionAction::Remove:
+                if (active) {
+                    library_->removeCollectionPhotos(*active, selectedPhotoIds());
+                    reloadPhotoScope(photoFilter_);
+                    if (metadataFilterToggle_->isChecked())
+                        refreshMetadataFacetOptions();
+                }
+                return;
+            }
+            collections_ = library_->listCollections();
+            syncCollectionSelector();
+        }
+        catch (const std::exception& error) {
+            statusBar()->showMessage(
+                tr("Could not change collections. %1").arg(QString::fromUtf8(error.what())), 7000);
+        }
+    }
+
     void MainWindow::applyPhotoFilters()
     {
         if (!library_ || catalogBusy() || showingImported_) {
@@ -974,6 +1140,7 @@ namespace darkroom::frontend {
             return;
         }
         CatalogPhotoFilter filter;
+        filter.collection = photoFilter_.collection;
         if (filterRating_->currentIndex() > 0) {
             filter.rating = filterRating_->currentIndex() - 1;
         }
@@ -987,28 +1154,39 @@ namespace darkroom::frontend {
         try {
             filter.metadata = { input(0), input(1), input(2), input(3), input(4),
                 DescriptiveSearch(descriptiveSearch_->text().toUtf8().toStdString()) };
-            const auto* selected = photoModel_->photoAt(photoList_->currentIndex());
-            std::optional<PhotoId> preferred;
-            auto limit = pageSize;
-            if (selected && filter.matchesCulling(selected->photo)) {
-                preferred = selected->photo.id();
-                // Keep the matching prefix so a surviving selection stays visible without a gap.
-                limit = std::max(limit, library_->countPhotosThrough(*preferred, filter));
-            }
-            auto photos = library_->listPhotos(limit + 1, std::nullopt, filter);
-            const auto counts = filter.metadata.active() ? library_->metadataFilterCounts(filter)
-                                                         : MetadataFilterCounts { };
-            photoFilter_ = filter;
-            metadataCounts_ = counts;
-            const QScopedValueRollback<bool> noDiscovery(suppressMetadataDiscovery_, true);
-            showCatalogPage(std::move(photos), limit, preferred, true);
-            updatePageControls();
+            reloadPhotoScope(std::move(filter));
         }
         catch (const std::exception& error) {
             syncPhotoFilters();
             statusBar()->showMessage(
                 tr("Could not filter photos. %1").arg(QString::fromUtf8(error.what())), 7000);
         }
+    }
+
+    void MainWindow::reloadPhotoScope(CatalogPhotoFilter filter)
+    {
+        const auto* selected = photoModel_->photoAt(photoList_->currentIndex());
+        std::optional<PhotoId> preferred;
+        auto limit = pageSize;
+        if (selected && filter.matchesCulling(selected->photo)) {
+            preferred = selected->photo.id();
+            // Keep the matching prefix so a surviving selection stays visible without a gap.
+            limit = std::max(limit, library_->countPhotosThrough(*preferred, filter));
+        }
+        auto photos = library_->listPhotos(limit + 1, std::nullopt, filter);
+        const auto counts = filter.metadata.active() ? library_->metadataFilterCounts(filter)
+                                                     : MetadataFilterCounts { };
+        const auto members
+            = filter.collection ? library_->collectionPhotoCount(*filter.collection) : 0;
+        const bool scopeChanged = filter.collection != photoFilter_.collection;
+        photoFilter_ = std::move(filter);
+        metadataCounts_ = counts;
+        collectionMembers_ = members;
+        const QScopedValueRollback<bool> noDiscovery(suppressMetadataDiscovery_, true);
+        showCatalogPage(std::move(photos), limit, preferred, true);
+        updatePageControls();
+        if (scopeChanged && metadataFilterToggle_->isChecked())
+            refreshMetadataFacetOptions();
     }
 
     void MainWindow::showAllPhotos()
@@ -1019,6 +1197,8 @@ namespace darkroom::frontend {
         try {
             if (photoFilter_.metadata.active())
                 metadataCounts_ = library_->metadataFilterCounts(photoFilter_);
+            if (photoFilter_.collection)
+                collectionMembers_ = library_->collectionPhotoCount(*photoFilter_.collection);
             showCatalogPage(library_->listPhotos(pageSize + 1, std::nullopt, photoFilter_));
             updatePageControls();
         }
@@ -1042,10 +1222,23 @@ namespace darkroom::frontend {
                 [&](const auto& summary) { return summary.photo.id() == *preferred; });
             if (match != photos.end()) {
                 const auto row = static_cast<int>(std::distance(photos.begin(), match));
-                const QSignalBlocker blocker(photoList_->selectionModel());
+                std::set<std::string> selected;
+                for (const auto& id : selectedPhotoIds())
+                    selected.insert(id.toString());
+                auto* selection = photoList_->selectionModel();
+                const QSignalBlocker blocker(selection);
                 photoModel_->replace(photos);
                 const auto index = photoModel_->index(row, 0);
-                photoList_->setCurrentIndex(index);
+                QItemSelection visible;
+                for (std::size_t i = 0; i < photos.size(); ++i) {
+                    if (selected.count(photos[i].photo.id().toString())
+                        || i == static_cast<std::size_t>(row)) {
+                        const auto selectedIndex = photoModel_->index(static_cast<int>(i), 0);
+                        visible.select(selectedIndex, selectedIndex);
+                    }
+                }
+                selection->select(visible, QItemSelectionModel::ClearAndSelect);
+                selection->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
                 photoList_->scrollTo(index);
                 return;
             }
@@ -1092,6 +1285,7 @@ namespace darkroom::frontend {
         updateRelinkControl();
         updateCullingControls();
         updateEditControls();
+        updateCollectionActions();
     }
 
     void MainWindow::refreshCatalogState()
@@ -1129,11 +1323,18 @@ namespace darkroom::frontend {
             browserMessage_->setText(message);
             browserMessage_->show();
         }
+        else if (!showingImported_ && photoFilter_.collection) {
+            browserMessage_->setText(collectionMembers_ == 0 ? tr("This collection is empty.")
+                    : empty ? tr("No collection members match the filters.")
+                            : tr("Collection members: %1").arg(collectionMembers_));
+            browserMessage_->show();
+        }
         showAllPhotos_->setVisible(showingImported_);
         showAllPhotos_->setText(
             photoFilter_.active() ? tr("Back to Filtered Catalog") : tr("Show all photos"));
         photoFilters_->setVisible(!showingImported_);
         loadMore_->setEnabled(morePhotos_ && !showingImported_ && !catalogBusy());
+        updateCollectionActions();
     }
 
     void MainWindow::loadMorePhotos()

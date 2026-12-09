@@ -3,6 +3,8 @@
 #include "catalog_schema.hpp"
 #include "core/metadata_normalization.hpp"
 
+#include <sqlite3.h>
+
 #include <algorithm>
 #include <array>
 #include <tuple>
@@ -55,6 +57,13 @@ namespace darkroom {
         constexpr auto photoFilterSql = " AND (?2 IS NULL OR rating = ?2)"
                                         " AND (?3 = 0 OR favourite = 1)"
                                         " AND (?4 IS NULL OR pick_state = ?4)";
+
+        const char* collectionScopeJoin(const CatalogPhotoFilter& filter)
+        {
+            return filter.collection
+                ? " JOIN collection_memberships cm ON cm.collection_id = ?17 AND cm.photo_id = photos.id"
+                : "";
+        }
 
         enum class MetadataEvaluation { Match, KnownNonMatch, Unknown, Unavailable, Malformed };
 
@@ -176,6 +185,8 @@ namespace darkroom {
 
         void bindPhotoFilter(SqliteStatement& statement, const CatalogPhotoFilter& filter)
         {
+            if (filter.collection)
+                statement.bindText(17, filter.collection->toString());
             if (filter.rating) {
                 statement.bindInt(2, *filter.rating);
             }
@@ -474,7 +485,6 @@ namespace darkroom {
     SqliteCatalogRepository::SqliteCatalogRepository(SqliteDatabase database, bool requireExisting)
         : database_ { std::move(database) }
     {
-        database_.execute("PRAGMA busy_timeout = 5000;");
         if (requireExisting) {
             openExistingCatalogSchema(database_);
         }
@@ -792,6 +802,7 @@ namespace darkroom {
         const PhotoId& id, const CatalogPhotoFilter& filter)
     {
         auto statement = database_.prepare(std::string { "SELECT COUNT(*) FROM photos" }
+            + collectionScopeJoin(filter)
             + metadataSourcesJoin(filter.metadata) + " WHERE id <= ?1" + photoFilterSql
             + metadataMatchSql(filter.metadata));
         statement.bindText(1, id.toString());
@@ -815,6 +826,7 @@ namespace darkroom {
         auto statement = database_.prepare(std::string { R"sql(
             WITH page AS (
                 SELECT id, rating, favourite, pick_state FROM photos)sql" }
+            + collectionScopeJoin(filter)
             + metadataSourcesJoin(filter.metadata) + " WHERE id > ?1" + photoFilterSql
             + metadataMatchSql(filter.metadata) +
             R"sql(
@@ -886,6 +898,7 @@ namespace darkroom {
                     ? "0 AS search_unavailable, 0 AS search_malformed, "
                     : "d.unavailable AS search_unavailable, d.malformed AS search_malformed, ")
             + metadataEvaluationSql(filter.metadata) + " AS evaluation FROM photos"
+            + collectionScopeJoin(filter)
             + metadataSourcesJoin(filter.metadata)
             + (filter.metadata.descriptive.tokens().empty()
                     ? ""
@@ -922,37 +935,150 @@ namespace darkroom {
         return counts;
     }
 
-    std::vector<std::string> SqliteCatalogRepository::metadataFacetOptions(MetadataField field)
+    std::vector<std::string> SqliteCatalogRepository::metadataFacetOptions(
+        MetadataField field, const std::optional<CollectionId>& collection)
     {
         if (field != MetadataField::CameraMake && field != MetadataField::CameraModel
             && field != MetadataField::Keyword) {
             return { };
         }
-        constexpr auto keywords = R"sql(
+        const std::string scope = collection
+            ? " JOIN collection_memberships cm ON cm.collection_id = ?2 AND cm.photo_id = "
+            : "";
+        const auto join = [&](const char* photo) { return collection ? scope + photo : scope; };
+        const auto keywords = std::string(R"sql(
             SELECT min(value), darkroom_metadata_key_v1(17, value) AS key FROM (
                 SELECT v.value FROM photo_xmp_v1 s
+            )sql") + join("s.photo_id") + R"sql(
                 JOIN asset_xmp_values v ON v.asset_id = s.asset_id AND v.field = 17
                 WHERE s.has_keywords AND v.value <> ''
                 UNION ALL
                 SELECT v.value FROM photo_xmp_v1 s
+            )sql" + join("s.photo_id") + R"sql(
                 JOIN photo_metadata_fields_v3 m ON m.photo_id = s.photo_id AND m.field = 17
                 JOIN asset_metadata_values v ON v.asset_id = m.asset_id AND v.field = 17
                 WHERE NOT s.has_keywords AND v.value <> ''
             ) GROUP BY key ORDER BY key LIMIT 100
         )sql";
-        auto query = database_.prepare(field == MetadataField::Keyword ? keywords : R"sql(
+        auto query = database_.prepare(field == MetadataField::Keyword ? keywords : std::string(R"sql(
             SELECT min(v.value), darkroom_metadata_key_v1(v.field, v.value) AS key
             FROM photo_metadata_fields_v3 m
+        )sql") + join("m.photo_id") + R"sql(
             JOIN asset_metadata_values v ON v.asset_id = m.asset_id AND v.field = m.field
             WHERE v.field IN (0, 1, 2, 17) AND m.field = ?1 AND key IS NOT NULL
             GROUP BY key ORDER BY key LIMIT 100
         )sql");
         if (field != MetadataField::Keyword)
             query.bindInt(1, static_cast<int>(field));
+        if (collection)
+            query.bindText(2, collection->toString());
         std::vector<std::string> values;
         while (query.step())
             values.push_back(query.columnText(0));
         return values;
+    }
+
+    std::vector<Collection> SqliteCatalogRepository::listCollections()
+    {
+        auto query = database_.prepare("SELECT id, display_name, name_key FROM collections"
+                                       " ORDER BY name_key");
+        std::vector<Collection> collections;
+        while (query.step()) {
+            auto id = CollectionId::parse(query.columnText(0));
+            if (!id)
+                throw std::runtime_error("Invalid Collection ID in catalog.");
+            collections.push_back({ *id, { query.columnText(1), query.columnText(2) } });
+        }
+        return collections;
+    }
+
+    Collection SqliteCatalogRepository::createCollection(std::string_view input)
+    {
+        Collection collection { CollectionId::generate(), collectionNameV1(input) };
+        auto query = database_.prepare("INSERT INTO collections VALUES (?1, ?2, ?3)"
+                                       " ON CONFLICT(name_key) DO NOTHING RETURNING id");
+        query.bindText(1, collection.id.toString());
+        query.bindText(2, collection.name.display);
+        query.bindText(3, collection.name.key);
+        if (!query.step())
+            throw std::invalid_argument("A collection with that name already exists.");
+        (void)query.step();
+        return collection;
+    }
+
+    bool SqliteCatalogRepository::renameCollection(const CollectionId& id, std::string_view input)
+    {
+        const auto name = collectionNameV1(input);
+        auto query = database_.prepare("UPDATE collections SET display_name = ?2, name_key = ?3"
+                                       " WHERE id = ?1 RETURNING id");
+        query.bindText(1, id.toString());
+        query.bindText(2, name.display);
+        query.bindText(3, name.key);
+        try {
+            const bool renamed = query.step();
+            if (renamed)
+                (void)query.step();
+            return renamed;
+        }
+        catch (const SqliteError& error) {
+            if (error.code() != SQLITE_CONSTRAINT_UNIQUE)
+                throw;
+            throw std::invalid_argument("A collection with that name already exists.");
+        }
+    }
+
+    bool SqliteCatalogRepository::deleteCollection(const CollectionId& id)
+    {
+        auto query = database_.prepare("DELETE FROM collections WHERE id = ?1 RETURNING id");
+        query.bindText(1, id.toString());
+        const bool removed = query.step();
+        if (removed)
+            (void)query.step();
+        return removed;
+    }
+
+    namespace {
+        void writeCollectionMembership(SqliteDatabase& database, const CollectionId& id,
+            const std::vector<PhotoId>& photos, const char* sql)
+        {
+            if (photos.empty())
+                return;
+            SqliteTransaction transaction(database);
+            auto query = database.prepare(sql);
+            const auto collection = id.toString();
+            for (const auto& photo : photos) {
+                query.bindText(1, collection);
+                query.bindText(2, photo.toString());
+                (void)query.step();
+                query.reset();
+            }
+            transaction.commit();
+        }
+    }
+
+    void SqliteCatalogRepository::addCollectionPhotos(
+        const CollectionId& id, const std::vector<PhotoId>& photos)
+    {
+        writeCollectionMembership(database_, id, photos,
+            "INSERT INTO collection_memberships VALUES (?1, ?2)"
+            " ON CONFLICT(collection_id, photo_id) DO NOTHING");
+    }
+
+    void SqliteCatalogRepository::removeCollectionPhotos(
+        const CollectionId& id, const std::vector<PhotoId>& photos)
+    {
+        writeCollectionMembership(database_, id, photos,
+            "DELETE FROM collection_memberships WHERE collection_id = ?1 AND photo_id = ?2");
+    }
+
+    std::int64_t SqliteCatalogRepository::collectionPhotoCount(const CollectionId& id)
+    {
+        auto query = database_.prepare(
+            "SELECT count(*) FROM collection_memberships WHERE collection_id = ?1");
+        query.bindText(1, id.toString());
+        if (!query.step())
+            throw std::runtime_error("The catalog did not return a collection count.");
+        return query.columnInt64(0);
     }
 
     std::optional<AssetMetadataSnapshot> SqliteCatalogRepository::findAssetMetadata(

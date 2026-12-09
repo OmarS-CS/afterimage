@@ -1,4 +1,5 @@
 #include "sqlite_database.hpp"
+#include "core/collection.hpp"
 #include "core/metadata_filter.hpp"
 #include "core/photo_file_type.hpp"
 
@@ -38,6 +39,35 @@ namespace darkroom {
             if (!text)
                 throw std::bad_alloc { };
             return { text, static_cast<std::size_t>(sqlite3_value_bytes(value)) };
+        }
+
+        void canonicalUuid(sqlite3_context* context, int, sqlite3_value** args) noexcept
+        {
+            try {
+                const auto text = sqlText(args[0]);
+                const auto id = Uuid::parse(text);
+                sqlite3_result_int(context, id && id->toString() == text);
+            }
+            catch (const std::bad_alloc&) {
+                sqlite3_result_error_nomem(context);
+            }
+        }
+
+        void collectionKey(sqlite3_context* context, int, sqlite3_value** args) noexcept
+        {
+            try {
+                const auto text = sqlText(args[0]);
+                const auto name = collectionNameV1(text);
+                if (name.display == text)
+                    sqlite3_result_text(context, name.key.data(), static_cast<int>(name.key.size()),
+                        SQLITE_TRANSIENT);
+            }
+            catch (const std::invalid_argument&) {
+                // Invalid names produce NULL so the schema rejects them.
+            }
+            catch (const std::bad_alloc&) {
+                sqlite3_result_error_nomem(context);
+            }
         }
 
         void metadataKey(sqlite3_context* context, int, sqlite3_value** args) noexcept
@@ -166,6 +196,11 @@ namespace darkroom {
         // Return detailed SQLite result codes.
         sqlite3_extended_result_codes(database, 1);
 
+        // FTS5 registration prepares a statement and can encounter a concurrent catalog write.
+        const auto timeout = sqlite3_busy_timeout(database, 5000);
+        if (timeout != SQLITE_OK)
+            throwSqliteError(database, timeout, "Failed to set SQLite lock wait");
+
         // Foreign keys are intentionally enabled for every
         // Darkroom database connection.
         //
@@ -188,6 +223,8 @@ namespace darkroom {
         };
         addFunction("darkroom_metadata_key_v1", 2, metadataKey);
         addFunction("darkroom_metadata_source_v1", 1, sourceKind);
+        addFunction("darkroom_uuid_v1", 1, canonicalUuid);
+        addFunction("darkroom_collection_key_v1", 1, collectionKey);
         registerDescriptiveTokenizer(database);
         database_ = connection.release();
     }

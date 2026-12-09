@@ -32,7 +32,17 @@ namespace darkroom {
             const PhotoId& id, const CatalogPhotoFilter& filter) override;
         [[nodiscard]] MetadataFilterCounts metadataFilterCounts(
             const CatalogPhotoFilter& filter) override;
-        [[nodiscard]] std::vector<std::string> metadataFacetOptions(MetadataField field) override;
+        [[nodiscard]] std::vector<std::string> metadataFacetOptions(
+            MetadataField field, const std::optional<CollectionId>& collection = { }) override;
+        [[nodiscard]] std::vector<Collection> listCollections() override;
+        [[nodiscard]] Collection createCollection(std::string_view name) override;
+        [[nodiscard]] bool renameCollection(const CollectionId& id, std::string_view name) override;
+        [[nodiscard]] bool deleteCollection(const CollectionId& id) override;
+        void addCollectionPhotos(
+            const CollectionId& id, const std::vector<PhotoId>& photos) override;
+        void removeCollectionPhotos(
+            const CollectionId& id, const std::vector<PhotoId>& photos) override;
+        [[nodiscard]] std::int64_t collectionPhotoCount(const CollectionId& id) override;
         void setAssetMetadataUnavailable(const Asset& asset, bool unavailable) override;
 
         [[nodiscard]] std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) override;

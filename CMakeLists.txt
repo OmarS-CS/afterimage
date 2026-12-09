@@ -93,6 +93,7 @@ add_library(darkroom-core
     src/core/photo_file_type.cpp
     src/core/xmp_association.cpp
     src/core/metadata_filter.cpp
+    src/core/collection.cpp
     src/core/metadata_normalization.cpp
     src/core/asset.cpp
     src/core/photo.cpp

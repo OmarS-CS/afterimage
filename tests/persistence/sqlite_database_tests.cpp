@@ -4,7 +4,9 @@
 #include "persistence/sqlite_database.hpp"
 
 #include <cstdint>
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -173,6 +175,28 @@ TEST(SqliteDatabaseTests, FileDatabasePersistsAcrossConnections)
 
         EXPECT_EQ(query.columnText(0), "persistent");
     }
+}
+
+TEST(SqliteDatabaseTests, ConnectionInitializationWaitsForConcurrentWriter)
+{
+    using namespace std::chrono_literals;
+    TemporaryDatabasePath temporary;
+    SqliteDatabase writer(temporary.path());
+    writer.execute("CREATE TABLE example (value TEXT); BEGIN EXCLUSIVE;"
+                   "INSERT INTO example VALUES ('committed');");
+    std::promise<void> starting;
+    auto started = starting.get_future();
+    auto reader = std::async(std::launch::async, [&] {
+        starting.set_value();
+        SqliteDatabase database(temporary.path(), SqliteOpenMode::OpenExisting);
+        auto query = database.prepare("SELECT value FROM example");
+        return query.step() ? query.columnText(0) : std::string { };
+    });
+    started.wait();
+    const auto waiting = reader.wait_for(100ms);
+    writer.execute("COMMIT;");
+    EXPECT_EQ(waiting, std::future_status::timeout);
+    EXPECT_EQ(reader.get(), "committed");
 }
 
 TEST(SqliteTransactionTests, UncommittedTransactionRollsBack)

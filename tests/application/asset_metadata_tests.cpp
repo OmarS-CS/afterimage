@@ -634,13 +634,225 @@ TEST(DescriptiveSearch, RebuildsPersistedWinnersAndTracksIncompleteObservations)
     EXPECT_EQ(evaluate("Paris").matched, 0);
 }
 
+TEST(ManualCollections, NamesAndIdentitySurviveRenameAndReopen)
+{
+    TemporaryCatalog temp;
+    auto library = LibrarySession::create(temp.catalog);
+    const auto travel = library->createCollection(u8"\u00a0Travel \u3000");
+    EXPECT_EQ(travel.name.display, "Travel");
+    EXPECT_EQ(travel.name.key, "travel");
+    EXPECT_THROW((void)library->createCollection("TRAVEL"), std::invalid_argument);
+    const auto street = library->createCollection(u8"Stra\u00dfe");
+    EXPECT_THROW((void)library->createCollection("STRASSE"), std::invalid_argument);
+    const auto accented = library->createCollection(u8"Caf\u00e9");
+    const auto unaccented = library->createCollection("Cafe");
+    EXPECT_NE(accented.id, unaccented.id);
+    EXPECT_THROW((void)library->createCollection(u8"Cafe\u0301"), std::invalid_argument);
+    for (const auto& name : { "", " \t \n ", u8"\u3000", " ALL PHOTOS ", "\xff" })
+        EXPECT_THROW((void)library->createCollection(name), std::invalid_argument);
+    EXPECT_THROW((void)library->createCollection(std::string(257, 'x')), std::invalid_argument);
+    EXPECT_THROW((void)library->createCollection(std::string("a\0b", 3)), std::invalid_argument);
+    EXPECT_THROW((void)library->renameCollection(travel.id, "strasse"), std::invalid_argument);
+    const auto before = library->listCollections();
+    ASSERT_EQ(before.size(), 4u);
+    EXPECT_EQ(before.back().name.display, "Travel");
+    EXPECT_TRUE(library->renameCollection(travel.id, "  Road  Trips  "));
+    EXPECT_TRUE(library->deleteCollection(street.id));
+    EXPECT_NE(library->createCollection("STRASSE").id, street.id);
+    library = LibrarySession::open(temp.catalog);
+    const auto reopened = library->listCollections();
+    const auto found = std::find_if(reopened.begin(), reopened.end(),
+        [&](const Collection& collection) { return collection.id == travel.id; });
+    ASSERT_NE(found, reopened.end());
+    EXPECT_EQ(found->name.display, "Road  Trips");
+    EXPECT_EQ(found->name.key, "road  trips");
+    EXPECT_EQ(CollectionId::parse(found->id.toString()), travel.id);
+}
+
+TEST(ManualCollections, MigratesAndMutatesOnlyOrganizationalState)
+{
+    TemporaryCatalog temp;
+    const auto jpeg = temp.directory / "original.jpg";
+    const auto raw = temp.directory / "original.NEF";
+    const auto xmp = temp.directory / "original.xmp";
+    for (const auto& path : { jpeg, raw, xmp }) {
+        std::ofstream output(path, std::ios::binary);
+        output << path.extension().string();
+    }
+    const Sha256FileHasher hasher;
+    const auto jpgHash = hasher.hashFile(jpeg);
+    const auto rawHash = hasher.hashFile(raw);
+    const auto xmpHash = hasher.hashFile(xmp);
+    const Photo first { PhotoId::generate() };
+    const Photo second { PhotoId::generate() };
+    const Photo third { PhotoId::generate() };
+    auto asset = testAsset(first, "original.jpg");
+    asset.setPath(jpeg);
+    auto native = testAsset(second, "original.NEF");
+    native.setPath(raw);
+    {
+        const auto created = LibrarySession::create(temp.catalog);
+        SqliteCatalogRepository repo(temp.catalog);
+        repo.addPhotoWithAssets(first, { asset });
+        repo.addPhotoWithAssets(second, { native });
+        repo.addPhotoWithAssets(third, { testAsset(third, "third.jpg") });
+        saveFixture(repo, asset, { metadataValue(Field::Title, "Migration sentinel") });
+        repo.saveSidecarMetadata(
+            native, { xmp, xmpHash, sidecarDiscoveryVersion, { SidecarStatus::Ready, { } } });
+        SqliteDatabase database(temp.catalog);
+        dropCollectionStorage(database);
+        database.execute("PRAGMA user_version = 18;");
+    }
+    auto library = LibrarySession::open(temp.catalog);
+    EXPECT_TRUE(library->listCollections().empty());
+    CatalogPhotoFilter search;
+    search.metadata.descriptive = DescriptiveSearch("migration sentinel");
+    EXPECT_EQ(library->metadataFilterCounts(search).matched, 1);
+    const auto variant = library->variantsForPhoto(first.id()).front();
+    const auto copy = library->createVirtualCopy(variant.key.id);
+    const auto one = library->createCollection("One");
+    const auto two = library->createCollection("Two");
+    library->addCollectionPhotos(one.id, { first.id() });
+    library->addCollectionPhotos(one.id, { first.id(), second.id() });
+    library->addCollectionPhotos(two.id, { first.id(), third.id() });
+    EXPECT_TRUE(library->renameCollection(one.id, "First"));
+    EXPECT_EQ(library->collectionPhotoCount(one.id), 2);
+    EXPECT_THROW(
+        library->addCollectionPhotos(one.id, { third.id(), PhotoId::generate() }), SqliteError);
+    EXPECT_EQ(library->collectionPhotoCount(one.id), 2);
+    {
+        SqliteDatabase database(temp.catalog);
+        EXPECT_THROW(database.execute("INSERT INTO collections VALUES"
+                                      " ('zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz', 'Bad', 'bad')"),
+            SqliteError);
+        EXPECT_THROW(
+            database.execute("INSERT INTO collections VALUES"
+                             " ('12345678-1234-1234-1234-123456789abc', 'Bad', 'incorrect')"),
+            SqliteError);
+        const auto sql
+            = "CREATE TRIGGER fixture_abort_remove BEFORE DELETE ON collection_memberships"
+              " WHEN OLD.photo_id = '"
+            + second.id().toString() + "' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;";
+        database.execute(sql);
+        EXPECT_THROW(
+            library->removeCollectionPhotos(one.id, { first.id(), second.id() }), SqliteError);
+        EXPECT_EQ(library->collectionPhotoCount(one.id), 2);
+        database.execute("DROP TRIGGER fixture_abort_remove;");
+    }
+    library = LibrarySession::open(temp.catalog);
+    search.collection = one.id;
+    EXPECT_EQ(library->listPhotos(10, { }, search).front().photo.id(), first.id());
+    library->removeCollectionPhotos(one.id, { first.id() });
+    library->removeCollectionPhotos(one.id, { first.id(), second.id() });
+    EXPECT_EQ(library->collectionPhotoCount(one.id), 0);
+    EXPECT_EQ(library->collectionPhotoCount(two.id), 2);
+    library->addCollectionPhotos(one.id, { first.id(), second.id() });
+    EXPECT_TRUE(library->deleteCollection(one.id));
+    EXPECT_EQ(library->collectionPhotoCount(one.id), 0);
+    EXPECT_EQ(library->listCollections().size(), 1u);
+    EXPECT_EQ(library->listPhotos().size(), 3u);
+    const auto assets = library->assetsForPhoto(first.id());
+    ASSERT_EQ(assets.size(), 1u);
+    EXPECT_EQ(assets.front().id(), asset.id());
+    ASSERT_TRUE(library->assetMetadata(asset.id()));
+    const auto sidecar = library->sidecarMetadata(native);
+    ASSERT_TRUE(sidecar);
+    EXPECT_EQ(sidecar->contentHash, xmpHash);
+    EXPECT_EQ(library->variant(copy.key.id).recipe, copy.recipe);
+    EXPECT_EQ(library->variant(variant.key.id).recipe, variant.recipe);
+    EXPECT_EQ(hasher.hashFile(jpeg), jpgHash);
+    EXPECT_EQ(hasher.hashFile(raw), rawHash);
+    EXPECT_EQ(hasher.hashFile(xmp), xmpHash);
+    {
+        SqliteDatabase database(temp.catalog);
+        database.execute("DELETE FROM photos WHERE id = '" + first.id().toString() + "';");
+    }
+    EXPECT_EQ(library->collectionPhotoCount(two.id), 1);
+}
+
+TEST(ManualCollections, ScopesPagingFacetsSearchAndUnknownCounts)
+{
+    SqliteCatalogRepository repo(SqliteDatabase::inMemory());
+    const auto id = [](char digit) {
+        return *PhotoId::parse(std::string("00000000-0000-0000-0000-00000000000") + digit);
+    };
+    for (char digit : { '1', '2', '3', '4', '5' }) {
+        const Photo photo { id(digit) };
+        const auto asset = testAsset(photo, "collection.jpg");
+        repo.addPhotoWithAssets(photo, { asset });
+        if (digit != '2' && digit != '5') {
+            saveFixture(repo, asset,
+                { metadataValue(Field::CameraMake, digit == '4' ? "Other brand" : "Nikon"),
+                    metadataValue(Field::CameraModel, digit == '1' ? "D40" : "D50"),
+                    metadataValue(Field::Keyword, digit == '4' ? "Elsewhere" : "Street"),
+                    metadataValue(Field::Captured, "2026-11-01T01:02:03"),
+                    metadataValue(
+                        Field::Title, digit == '3' ? "Summer sunrise" : "Winter sunset") });
+        }
+    }
+    const auto collection = repo.createCollection("Portfolio");
+    repo.addCollectionPhotos(collection.id, { id('3'), id('2'), id('1'), id('1') });
+    CatalogPhotoFilter filter;
+    filter.collection = collection.id;
+    ASSERT_EQ(repo.collectionPhotoCount(collection.id), 3);
+    const auto firstPage = repo.listPhotoSummaries(2, { }, filter);
+    ASSERT_EQ(firstPage.size(), 2u);
+    EXPECT_EQ(firstPage[0].photo.id(), id('1'));
+    EXPECT_EQ(firstPage[1].photo.id(), id('2'));
+    EXPECT_EQ(repo.listPhotoSummaries(2, id('2'), filter).front().photo.id(), id('3'));
+    EXPECT_EQ(repo.countPhotosThrough(id('2'), filter), 2u);
+    EXPECT_EQ(repo.metadataFacetOptions(Field::CameraMake, collection.id),
+        (std::vector<std::string> { "Nikon" }));
+    EXPECT_EQ(repo.metadataFacetOptions(Field::Keyword, collection.id),
+        (std::vector<std::string> { "Street" }));
+    for (const auto& query : { "sunset", "winter sunset", "absent" }) {
+        filter.metadata.descriptive = DescriptiveSearch(query);
+        const auto counts = repo.metadataFilterCounts(filter);
+        const int matched = std::string_view(query) == "absent" ? 0 : 1;
+        EXPECT_EQ(counts.matched, matched);
+        EXPECT_EQ(counts.knownNonMatch, 2 - matched);
+        EXPECT_EQ(counts.unknown, 1);
+    }
+    filter.metadata = { "nikon", "d40", "street", "2026-11-01", "2026-11-01",
+        DescriptiveSearch("winter sunset") };
+    auto counts = repo.metadataFilterCounts(filter);
+    EXPECT_EQ(counts.matched, 1);
+    EXPECT_EQ(counts.knownNonMatch, 1);
+    EXPECT_EQ(counts.unknown, 1);
+    filter.metadata.descriptive = DescriptiveSearch("summer");
+    counts = repo.metadataFilterCounts(filter);
+    EXPECT_EQ(counts.matched, 0);
+    EXPECT_EQ(counts.knownNonMatch, 2);
+    EXPECT_EQ(counts.unknown, 1);
+}
+
 TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
 {
     SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
+    std::array<std::vector<PhotoId>, 3> members;
+    int facetMatches = 0;
+    int searchMatches = 0;
+    int combinedMatches = 0;
+    int unknownMembers = 0;
     for (int i = 0; i < 10000; ++i) {
         const Photo photo { PhotoId::generate() };
         const auto asset = testAsset(photo, "fixture.jpg");
         catalog.addPhotoWithAssets(photo, { asset });
+        if (i % 200 == 1)
+            members[0].push_back(photo.id());
+        if (i % 7 == 0)
+            members[1].push_back(photo.id());
+        if (i % 10 != 9)
+            members[2].push_back(photo.id());
+        if (i % 7 == 0) {
+            const bool discovered = i % 10 != 0;
+            const bool facet = i % 6 == 0;
+            const bool search = i % 4 == 0;
+            unknownMembers += !discovered;
+            facetMatches += discovered && facet;
+            searchMatches += discovered && search;
+            combinedMatches += discovered && facet && search;
+        }
         if (i % 10 != 0)
             saveFixture(catalog, asset,
                 { metadataValue(Field::CameraMake, "NIKON"),
@@ -648,7 +860,7 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
                     metadataValue(Field::Keyword, i % 2 == 0 ? "Street" : "Portrait"),
                     metadataValue(Field::Title, i % 4 == 0 ? "Winter sunset" : "City sunset"),
                     metadataValue(Field::Caption, "Photographs from the river crossing"),
-                    metadataValue(Field::Creator, "Marta Szab\u00f3"),
+                    metadataValue(Field::Creator, u8"Marta Szab\u00f3"),
                     metadataValue(Field::Copyright, i % 101 == 0 ? "Archive" : "Contributor") });
     }
     CatalogPhotoFilter filter;
@@ -685,6 +897,46 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
     const auto micros = [](auto delta) {
         return std::chrono::duration_cast<std::chrono::microseconds>(delta).count();
     };
+    const auto qualify = [&](const char* label, int expected, int unknown = 0) {
+        const auto started = std::chrono::steady_clock::now();
+        const auto collectionPage = catalog.listPhotoSummaries(100, { }, filter);
+        const auto collectionPaged = std::chrono::steady_clock::now();
+        if (filter.metadata.active()) {
+            const auto scoped = catalog.metadataFilterCounts(filter);
+            EXPECT_EQ(scoped.matched, expected);
+            EXPECT_EQ(scoped.unknown, unknown);
+            EXPECT_EQ(
+                scoped.knownNonMatch, static_cast<int>(members[1].size()) - expected - unknown);
+        }
+        else {
+            EXPECT_EQ(catalog.collectionPhotoCount(*filter.collection), expected);
+        }
+        const auto collectionCounted = std::chrono::steady_clock::now();
+        EXPECT_EQ(collectionPage.size(), static_cast<std::size_t>(std::min(100, expected)));
+        std::cout << "Manual collections, 10,000 photos, [" << label
+                  << "], first page: " << micros(collectionPaged - started)
+                  << " us, exact count: " << micros(collectionCounted - collectionPaged) << " us\n";
+    };
+    filter.metadata = { };
+    const std::array names { "Small", "Medium", "Large" };
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        filter.collection = catalog.createCollection(names[i]).id;
+        catalog.addCollectionPhotos(*filter.collection, members[i]);
+        qualify(names[i], static_cast<int>(members[i].size()));
+    }
+    const auto collections = catalog.listCollections();
+    const auto medium = std::find_if(collections.begin(), collections.end(),
+        [](const Collection& collection) { return collection.name.display == "Medium"; });
+    ASSERT_NE(medium, collections.end());
+    filter.collection = medium->id;
+    filter.metadata = { "nikon", "D40", "street", { }, { } };
+    qualify("Medium plus facets", facetMatches, unknownMembers);
+    filter.metadata = { };
+    filter.metadata.descriptive = DescriptiveSearch("winter sunset");
+    qualify("Medium plus search", searchMatches, unknownMembers);
+    filter.metadata.cameraModel = "D40";
+    filter.metadata.flatKeyword = "street";
+    qualify("Medium plus search and facets", combinedMatches, unknownMembers);
     std::cout << "Metadata filter, 10,000 photos, first 100 results: " << micros(paged - start)
               << " us, complete counts: " << micros(counted - paged) << " us\n";
 }

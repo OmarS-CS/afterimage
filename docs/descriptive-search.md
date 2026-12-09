@@ -26,6 +26,4 @@ Schema 18 uses SQLite 3.54.1, the existing pinned amalgamation, with `SQLITE_ENA
 
 The index semantics are version 1. They include the four fields, winner selection, Unicode policy, token boundaries, and query matching. Reopening replaces missing FTS storage or a stale version using the resolved snapshots. A normal Library open verifies FTS consistency against its external content and rebuilds on FTS-specific corruption. The scoped rebuild replaces only derived search data. Background discovery connections reuse healthy storage without repeating the full consistency check. The original metadata is stored separately and remains the recovery source. [Validation and performance](testing.md#descriptive-metadata-search-validation)
 
-## Next phase for review
-
-Propose manual Library collections with catalog-owned membership by Photo ID. Review collection naming and identity, add/remove and deletion behavior, and interaction with existing search, facets, and ordering. Saved queries and automatic membership are separate decisions.
+Search can also be scoped to a [manual Library collection](manual-collections.md#membership-and-scope).
