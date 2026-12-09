@@ -1,6 +1,6 @@
 # Library descriptive metadata search
 
-Enter plain text in the Library search field and press Enter or select **Search**. Clearing the field removes the search constraint. Search uses the Photo's resolved title, caption, creator, and copyright. A query can match across fields. For example, `Ansel Yosemite` can find Ansel in Creator and Yosemite in Caption. Search combines with camera, date, flat keyword, and culling filters. Results retain the catalog's Photo ID order and paging.
+Enter plain text in the Library search field and press Enter or select **Search**. Clearing the field removes the search constraint. Search uses the Photo's resolved title, caption, creator, and copyright. A query can match across fields. For example, `Ansel Yosemite` can find Ansel in Creator and Yosemite in Caption. Search combines with camera, date, flat keyword, and culling filters. Results retain the active Library order and paging.
 
 ## Tokens and queries
 

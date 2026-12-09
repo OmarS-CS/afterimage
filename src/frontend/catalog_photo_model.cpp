@@ -74,7 +74,7 @@ namespace darkroom::frontend {
                 photo.primaryAsset ? std::optional { CatalogAssetPath {
                                          photo.primaryAsset->id(), photo.primaryAsset->path() } }
                                    : std::nullopt,
-                photo.companions });
+                photo.companions, photo.localCaptureKey });
         }
         return rows;
     }

@@ -6,8 +6,24 @@
 
 namespace darkroom::test {
 
+    inline void dropCaptureOrderStorage(SqliteDatabase& database)
+    {
+        std::vector<std::string> triggers;
+        {
+            auto query = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'"
+                                          " AND name GLOB 'capture_order_*'");
+            while (query.step())
+                triggers.push_back(query.columnText(0));
+        }
+        for (const auto& trigger : triggers)
+            database.execute("DROP TRIGGER " + trigger);
+        database.execute("DROP VIEW refresh_capture_order_v1; DROP VIEW resolved_capture_order_v1;"
+                         " DROP TABLE photo_capture_order_v1;");
+    }
+
     inline void dropCollectionStorage(SqliteDatabase& database)
     {
+        dropCaptureOrderStorage(database);
         database.execute("DROP TABLE collection_memberships; DROP TABLE collections;");
     }
 

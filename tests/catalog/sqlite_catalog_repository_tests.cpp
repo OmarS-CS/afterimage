@@ -100,10 +100,10 @@ TEST(SqliteCatalogRepositoryTests, FiltersBeforeApplyingPageLimits)
     ASSERT_EQ(first.size(), 2u);
     EXPECT_EQ(first[0].photo.id(), ids[0]);
     EXPECT_EQ(first[1].photo.id(), ids[3]);
-    const auto next = repository.listPhotoSummaries(2, first.back().photo.id(), filter);
+    const auto next = repository.listPhotoSummaries(2, first.back().cursor(), filter);
     ASSERT_EQ(next.size(), 1u);
     EXPECT_EQ(next[0].photo.id(), ids[4]);
-    EXPECT_TRUE(repository.listPhotoSummaries(2, next.back().photo.id(), filter).empty());
+    EXPECT_TRUE(repository.listPhotoSummaries(2, next.back().cursor(), filter).empty());
     EXPECT_EQ(repository.countPhotosThrough(ids[3], filter), 2u);
     EXPECT_EQ(repository.countPhotosThrough(ids[3], { }), 4u);
 }

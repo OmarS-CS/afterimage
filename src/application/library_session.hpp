@@ -24,7 +24,7 @@ namespace darkroom {
 
         [[nodiscard]] const std::filesystem::path& catalogPath() const noexcept;
         [[nodiscard]] std::vector<CatalogPhotoSummary> listPhotos(std::uint32_t limit = 100,
-            const std::optional<PhotoId>& afterId = std::nullopt,
+            const std::optional<CatalogPhotoCursor>& after = std::nullopt,
             const CatalogPhotoFilter& filter = { }) const;
         [[nodiscard]] std::uint32_t countPhotosThrough(
             const PhotoId& id, const CatalogPhotoFilter& filter) const;

@@ -92,8 +92,8 @@ namespace {
             return std::nullopt;
         }
 
-        std::vector<CatalogPhotoSummary> listPhotoSummaries(
-            std::uint32_t, const std::optional<PhotoId>&, const CatalogPhotoFilter&) override
+        std::vector<CatalogPhotoSummary> listPhotoSummaries(std::uint32_t,
+            const std::optional<CatalogPhotoCursor>&, const CatalogPhotoFilter&) override
         {
             return { };
         }
@@ -173,8 +173,8 @@ namespace {
             return duplicate;
         }
 
-        std::vector<CatalogPhotoSummary> listPhotoSummaries(
-            std::uint32_t, const std::optional<PhotoId>&, const CatalogPhotoFilter&) override
+        std::vector<CatalogPhotoSummary> listPhotoSummaries(std::uint32_t,
+            const std::optional<CatalogPhotoCursor>&, const CatalogPhotoFilter&) override
         {
             return { };
         }

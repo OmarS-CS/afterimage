@@ -727,6 +727,65 @@ namespace darkroom {
             )sql");
         }
 
+        void migrateVersion19To20(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE VIEW resolved_capture_order_v1 AS
+                    SELECT f.photo_id, COALESCE((
+                        SELECT darkroom_capture_order_key_v1(v.value)
+                        FROM asset_metadata_values v
+                        WHERE v.asset_id = f.asset_id AND v.field = 0
+                        ORDER BY v.position LIMIT 1
+                    ), '') AS local_time
+                    FROM photo_metadata_fields_v3 f WHERE f.field = 0;
+                CREATE TABLE photo_capture_order_v1 (
+                    photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    local_time TEXT NOT NULL,
+                    undated INTEGER GENERATED ALWAYS AS (local_time = '') STORED
+                ) STRICT, WITHOUT ROWID;
+                INSERT INTO photo_capture_order_v1(photo_id, local_time)
+                    SELECT photo_id, local_time FROM resolved_capture_order_v1;
+                CREATE INDEX photo_capture_oldest_v1
+                    ON photo_capture_order_v1(undated, local_time, photo_id);
+                CREATE INDEX photo_capture_newest_v1
+                    ON photo_capture_order_v1(undated, local_time DESC, photo_id);
+                CREATE VIEW refresh_capture_order_v1 AS SELECT id AS photo_id FROM photos;
+                CREATE TRIGGER capture_order_refresh_v1 INSTEAD OF INSERT ON refresh_capture_order_v1 BEGIN
+                    INSERT INTO photo_capture_order_v1(photo_id, local_time)
+                        SELECT photo_id, local_time FROM resolved_capture_order_v1
+                        WHERE photo_id = NEW.photo_id
+                    ON CONFLICT(photo_id) DO UPDATE SET local_time = excluded.local_time
+                        WHERE local_time <> excluded.local_time;
+                END;
+                CREATE TRIGGER capture_order_photo_insert AFTER INSERT ON photos BEGIN
+                    INSERT INTO photo_capture_order_v1(photo_id, local_time) VALUES (NEW.id, '');
+                END;
+            )sql");
+            const auto refresh = [&](const char* table, const char* event, const char* row,
+                                     const char* condition, bool asset) {
+                const auto photo = asset
+                    ? std::string(row) + ".photo_id"
+                    : std::string("(SELECT photo_id FROM assets WHERE id = ") + row + ".asset_id)";
+                database.execute(std::string("CREATE TRIGGER capture_order_") + table + '_'
+                    + std::string(event).substr(0, std::string_view(event).find(' ')) + " AFTER "
+                    + event + " ON " + table + condition
+                    + " BEGIN INSERT INTO refresh_capture_order_v1 VALUES (" + photo + "); END;");
+            };
+            refresh("assets", "INSERT", "NEW", "", true);
+            refresh("assets", "DELETE", "OLD", "", true);
+            refresh("assets", "UPDATE OF path, role, availability, content_hash", "NEW", "", true);
+            for (const auto* table : { "asset_metadata", "asset_metadata_unavailable" }) {
+                refresh(table, "INSERT", "NEW", "", false);
+                refresh(table, "DELETE", "OLD", "", false);
+            }
+            refresh("asset_metadata", "UPDATE", "NEW", "", false);
+            refresh("asset_metadata_values", "INSERT", "NEW", " WHEN NEW.field = 0", false);
+            refresh("asset_metadata_values", "DELETE", "OLD", " WHEN OLD.field = 0", false);
+            refresh("asset_metadata_values", "UPDATE", "NEW",
+                " WHEN NEW.field = 0 OR OLD.field = 0", false);
+            database.execute("PRAGMA user_version = 20;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -779,7 +838,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 18> schemas;
+                std::array<std::vector<SchemaObject>, 19> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -816,6 +875,8 @@ namespace darkroom {
                 schemas[16] = readSchema(reference);
                 migrateVersion18To19(reference);
                 schemas[17] = readSchema(reference);
+                migrateVersion19To20(reference);
+                schemas[18] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -964,6 +1025,9 @@ namespace darkroom {
             }
             if (version < 19) {
                 migrateVersion18To19(database);
+            }
+            if (version < 20) {
+                migrateVersion19To20(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

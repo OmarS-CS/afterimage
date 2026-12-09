@@ -773,6 +773,31 @@ namespace darkroom::frontend {
         collectionsRow->addWidget(collectionLabel);
         collectionsRow->addWidget(collectionScope_, 1);
         collectionsRow->addWidget(collectionButton);
+        librarySort_ = new QComboBox(photoFilters_);
+        librarySort_->setObjectName(QStringLiteral("librarySort"));
+        auto* sortLabel = new QLabel(tr("Sort"), photoFilters_);
+        sortLabel->setBuddy(librarySort_);
+        librarySort_->addItems({ tr("Photo ID"), tr("Capture Date - Oldest First"),
+            tr("Capture Date - Newest First") });
+        collectionsRow->addWidget(sortLabel);
+        collectionsRow->addWidget(librarySort_);
+        connect(librarySort_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
+                if (!library_ || catalogBusy() || showingImported_ || index < 0)
+                    return;
+                auto filter = photoFilter_;
+                filter.order = static_cast<LibraryPhotoOrder>(index);
+                try {
+                    reloadPhotoScope(std::move(filter));
+                }
+                catch (const std::exception& error) {
+                    const QSignalBlocker blocker(librarySort_);
+                    librarySort_->setCurrentIndex(static_cast<int>(photoFilter_.order));
+                    statusBar()->showMessage(tr("Could not sort Library photos. %1")
+                                                 .arg(QString::fromUtf8(error.what())),
+                        7000);
+                }
+            });
         const std::array collectionLabels { tr("New Collection..."), tr("Rename Collection..."),
             tr("Delete Collection..."), tr("Add Selected Photos to Collection..."),
             tr("Remove Selected Photos from Collection") };
@@ -1010,6 +1035,8 @@ namespace darkroom::frontend {
         const QSignalBlocker rating { filterRating_ };
         const QSignalBlocker favourites { filterFavourites_ };
         const QSignalBlocker pick { filterPickState_ };
+        const QSignalBlocker sort { librarySort_ };
+        librarySort_->setCurrentIndex(static_cast<int>(photoFilter_.order));
         filterRating_->setCurrentIndex(photoFilter_.rating ? *photoFilter_.rating + 1 : 0);
         filterFavourites_->setChecked(photoFilter_.favouritesOnly);
         filterPickState_->setCurrentIndex(
@@ -1141,6 +1168,7 @@ namespace darkroom::frontend {
         }
         CatalogPhotoFilter filter;
         filter.collection = photoFilter_.collection;
+        filter.order = photoFilter_.order;
         if (filterRating_->currentIndex() > 0) {
             filter.rating = filterRating_->currentIndex() - 1;
         }
@@ -1345,8 +1373,8 @@ namespace darkroom::frontend {
         try {
             const auto* last
                 = photoModel_->photoAt(photoModel_->index(photoModel_->rowCount() - 1, 0));
-            auto photos = library_->listPhotos(pageSize + 1,
-                last ? std::optional { last->photo.id() } : std::nullopt, photoFilter_);
+            auto photos = library_->listPhotos(
+                pageSize + 1, last ? std::optional { last->cursor() } : std::nullopt, photoFilter_);
             const bool hasMore = photos.size() > pageSize;
             if (hasMore) {
                 photos.pop_back();

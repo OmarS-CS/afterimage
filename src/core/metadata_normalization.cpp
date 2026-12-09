@@ -40,6 +40,7 @@ namespace darkroom {
         }
 
         using Text = std::string_view;
+        constexpr std::size_t maxCaptureFractionDigits = 18;
         std::optional<int> whole(Text text)
         {
             if (text.empty())
@@ -122,7 +123,7 @@ namespace darkroom {
         if (original.size() == 10)
             return result;
         if (!fraction.empty()) {
-            if (fraction.size() <= 18 && digits(fraction))
+            if (fraction.size() <= maxCaptureFractionDigits && digits(fraction))
                 result += '.' + std::string(fraction);
             else
                 malformed = true;
@@ -143,6 +144,33 @@ namespace darkroom {
             time[10] = 'T';
         }
         return normalizeCaptureTime(time, fraction, offset, malformed);
+    }
+
+    std::string captureLocalOrderKeyV1(Text normalized)
+    {
+        if (!isLocalMetadataDate(normalized.substr(0, 10)))
+            return { };
+        if (normalized.size() == 10)
+            return std::string(normalized);
+        if (normalized.size() < 19 || normalized[10] != 'T'
+            || !validClock(normalized.substr(11, 8)))
+            return { };
+        auto tail = normalized.substr(19);
+        Text fraction;
+        if (!tail.empty() && tail.front() == '.') {
+            const auto offset = tail.find_first_of("+-Z");
+            fraction = tail.substr(1, offset == Text::npos ? offset : offset - 1);
+            if (fraction.size() > maxCaptureFractionDigits || !digits(fraction))
+                return { };
+            tail.remove_prefix(1 + fraction.size());
+        }
+        if (!zone(tail))
+            return { };
+        std::string key(normalized.substr(0, 19));
+        key += '.';
+        key += fraction;
+        key.append(maxCaptureFractionDigits - fraction.size(), '0');
+        return key;
     }
 
     bool equivalentMetadata(const MetadataValue& left, const MetadataValue& right)

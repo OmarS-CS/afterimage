@@ -146,6 +146,55 @@ namespace darkroom {
                 : "";
         }
 
+        bool captureOrder(LibraryPhotoOrder order) { return order != LibraryPhotoOrder::ByPhotoId; }
+
+        const char* timeDirection(LibraryPhotoOrder order)
+        {
+            return order == LibraryPhotoOrder::CaptureNewestFirst ? " DESC" : " ASC";
+        }
+
+        std::string capturePageSql(
+            const CatalogPhotoFilter& filter, const std::optional<CatalogPhotoCursor>& after)
+        {
+            const auto* direction = timeDirection(filter.order);
+            const auto constraints
+                = std::string(collectionScopeJoin(filter)) + metadataSourcesJoin(filter.metadata);
+            const auto matches = std::string(photoFilterSql) + metadataMatchSql(filter.metadata);
+            std::string ctes = "WITH ";
+            std::string ranges;
+            const auto addRange = [&](const std::string& name, const std::string& predicate) {
+                if (!ranges.empty()) {
+                    ctes += ", ";
+                    ranges += " UNION ALL ";
+                }
+                ranges += "SELECT * FROM " + name;
+                ctes += name
+                    + " AS (SELECT photos.id, rating, favourite, pick_state,"
+                      " o.undated, o.local_time FROM photo_capture_order_v1 o"
+                      " JOIN photos ON photos.id = o.photo_id"
+                    + constraints + " WHERE " + predicate + matches + " ORDER BY o.local_time"
+                    + direction + ", o.photo_id LIMIT ?5)";
+            };
+            // Separate index ranges for the rest of a tie, the remaining dates and
+            // undated rows. Every branch is bounded in the same SQLite read snapshot.
+            if (!after) {
+                addRange("dated", "o.undated = 0");
+            }
+            else if (!after->localCaptureKey.empty()) {
+                addRange("ties", "o.undated = 0 AND o.local_time = ?18 AND o.photo_id > ?1");
+                const char* comparison
+                    = filter.order == LibraryPhotoOrder::CaptureNewestFirst ? " < " : " > ";
+                addRange(
+                    "dated", std::string("o.undated = 0 AND o.local_time") + comparison + "?18");
+            }
+            const bool afterUndated = after && after->localCaptureKey.empty();
+            addRange("undated",
+                afterUndated ? "o.undated = 1 AND o.local_time = '' AND o.photo_id > ?1"
+                             : "o.undated = 1 AND o.local_time = ''");
+            return ctes + ", page AS (" + ranges + " ORDER BY undated, local_time" + direction
+                + ", id LIMIT ?5)";
+        }
+
         void bindMetadataFilter(SqliteStatement& query, const MetadataFilter& filter)
         {
             if (!filter.active())
@@ -801,9 +850,20 @@ namespace darkroom {
     std::uint32_t SqliteCatalogRepository::countPhotosThrough(
         const PhotoId& id, const CatalogPhotoFilter& filter)
     {
-        auto statement = database_.prepare(std::string { "SELECT COUNT(*) FROM photos" }
-            + collectionScopeJoin(filter)
-            + metadataSourcesJoin(filter.metadata) + " WHERE id <= ?1" + photoFilterSql
+        std::string from = "SELECT COUNT(*) FROM photos";
+        std::string boundary = "photos.id <= ?1";
+        if (captureOrder(filter.order)) {
+            from += " JOIN photo_capture_order_v1 o ON o.photo_id = photos.id"
+                    " JOIN photo_capture_order_v1 anchor ON anchor.photo_id = ?1";
+            const char* before
+                = filter.order == LibraryPhotoOrder::CaptureNewestFirst ? " > " : " < ";
+            boundary = std::string("(o.undated < anchor.undated OR"
+                                   " (o.undated = anchor.undated AND (o.local_time")
+                + before
+                + "anchor.local_time OR (o.local_time = anchor.local_time AND o.photo_id <= ?1))))";
+        }
+        auto statement = database_.prepare(from + collectionScopeJoin(filter)
+            + metadataSourcesJoin(filter.metadata) + " WHERE " + boundary + photoFilterSql
             + metadataMatchSql(filter.metadata));
         statement.bindText(1, id.toString());
         bindPhotoFilter(statement, filter);
@@ -819,22 +879,22 @@ namespace darkroom {
     }
 
     std::vector<CatalogPhotoSummary> SqliteCatalogRepository::listPhotoSummaries(
-        std::uint32_t limit, const std::optional<PhotoId>& afterId,
+        std::uint32_t limit, const std::optional<CatalogPhotoCursor>& after,
         const CatalogPhotoFilter& filter)
     {
         // Limit photos before looking up assets, and keep photos with no primary in the page.
-        auto statement = database_.prepare(std::string { R"sql(
+        const bool chronological = captureOrder(filter.order);
+        const auto page = chronological ? capturePageSql(filter, after)
+                                        : std::string { R"sql(
             WITH page AS (
-                SELECT id, rating, favourite, pick_state FROM photos)sql" }
-            + collectionScopeJoin(filter)
-            + metadataSourcesJoin(filter.metadata) + " WHERE id > ?1" + photoFilterSql
-            + metadataMatchSql(filter.metadata) +
-            R"sql(
-                ORDER BY id LIMIT ?5
-            )
+                SELECT id, rating, favourite, pick_state, '' AS local_time FROM photos)sql" }
+                + collectionScopeJoin(filter) + metadataSourcesJoin(filter.metadata)
+                + " WHERE id > ?1" + photoFilterSql + metadataMatchSql(filter.metadata)
+                + " ORDER BY id LIMIT ?5)";
+        auto statement = database_.prepare(page + R"sql(
             SELECT p.id, p.rating, p.favourite, p.pick_state,
                    a.id, a.photo_id, a.path, a.role, a.availability, a.size_bytes,
-                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path, c.id
+                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path, c.id, p.local_time
             FROM page p
             LEFT JOIN assets a ON a.id = (
                 SELECT candidate.id FROM assets candidate
@@ -842,9 +902,14 @@ namespace darkroom {
                 ORDER BY candidate.id LIMIT 1
             )
             LEFT JOIN assets c ON c.photo_id = p.id AND c.role = ?7
-            ORDER BY p.id, c.id;
-        )sql");
-        statement.bindText(1, afterId ? afterId->toString() : std::string { });
+            ORDER BY )sql"
+            + (chronological
+                    ? std::string("p.undated, p.local_time") + timeDirection(filter.order) + ", "
+                    : std::string { })
+            + "p.id, c.id;");
+        statement.bindText(1, after ? after->photo.toString() : std::string { });
+        if (chronological && after && !after->localCaptureKey.empty())
+            statement.bindText(18, after->localCaptureKey);
         bindPhotoFilter(statement, filter);
         bindMetadataFilter(statement, filter.metadata);
         statement.bindInt64(5, limit);
@@ -857,6 +922,7 @@ namespace darkroom {
             auto id = statement.columnText(0);
             if (photos.empty() || id != previousId) {
                 CatalogPhotoSummary summary { deserializePhoto(statement), std::nullopt, { } };
+                summary.localCaptureKey = statement.columnText(15);
                 if (!statement.columnIsNull(4)) {
                     summary.primaryAsset = deserializeAsset(statement, 4);
                 }

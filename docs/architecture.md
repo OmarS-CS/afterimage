@@ -30,6 +30,8 @@ Descriptive search uses the Library's paged repository query and shared Unicode 
 
 Manual collection scope is an optional constraint on the same repository query. Membership writes use the catalog transaction boundary and affect only Library organization. [Manual collections](manual-collections.md)
 
+Capture-date order reads indexed local-time keys derived from the authoritative Photo metadata resolver. Library cursors retain the timestamp key and Photo ID from the page query. [Capture-date sorting](capture-date-sorting.md)
+
 The recipe 4 curve evaluator computes its segment tangents once per render and evaluates the same scalar function independently on the three linear channels. Both preview and export call the canonical evaluator. Image quality and numerical correctness set the default. Any later interactive approximation needs an explicit preview mode, and optimization must preserve canonical output semantics.
 
 A filesystem publication and a SQLite commit are separate operations. Managed import verifies and publishes files before committing the catalog, then disarms its destination rollback guard. Export publishes a completed staging file without replacing an occupied destination. See the [ingestion](ingestion.md) and [catalog](catalog-and-persistence.md) guides for failure boundaries.

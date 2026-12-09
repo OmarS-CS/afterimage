@@ -20,6 +20,12 @@ namespace darkroom::frontend {
             Photo photo;
             std::optional<CatalogAssetPath> primary;
             std::vector<CatalogAssetPath> companions;
+            std::string localCaptureKey { };
+
+            [[nodiscard]] CatalogPhotoCursor cursor() const
+            {
+                return { photo.id(), localCaptureKey };
+            }
         };
 
         [[nodiscard]] const Row* photoAt(const QModelIndex& index) const;

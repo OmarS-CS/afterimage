@@ -15,6 +15,7 @@
 | Representative Assets, comparison keys, and Library metadata filters | [Metadata filtering](metadata-filtering.md) |
 | Library descriptive metadata search and index recovery | [Descriptive search](descriptive-search.md) |
 | Manual Library scopes, membership and naming | [Manual collections](manual-collections.md) |
+| Library capture-date order, pagination, and persisted keys | [Capture-date sorting](capture-date-sorting.md) |
 | Qualified camera sample coverage | [RAW support](raw-support.md) |
 | Native RAW camera metadata and companion fallback | [RAW metadata](raw-metadata.md) |
 | Read-only lens evidence and RAW/JPEG lens resolution | [RAW lens identity](raw-lens-metadata.md) |

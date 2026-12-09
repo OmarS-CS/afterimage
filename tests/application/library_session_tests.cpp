@@ -222,10 +222,10 @@ TEST(LibrarySessionTests, OpensCatalogAndBrowsesImportedPreviewWithPaging)
     library = LibrarySession::open(catalog);
     const auto pageOne = library->listPhotos(1);
     ASSERT_EQ(pageOne.size(), 1u);
-    const auto pageTwo = library->listPhotos(1, pageOne.front().photo.id());
+    const auto pageTwo = library->listPhotos(1, pageOne.front().cursor());
     ASSERT_EQ(pageTwo.size(), 1u);
     EXPECT_LT(pageOne.front().photo.id().toString(), pageTwo.front().photo.id().toString());
-    EXPECT_TRUE(library->listPhotos(1, pageTwo.front().photo.id()).empty());
+    EXPECT_TRUE(library->listPhotos(1, pageTwo.front().cursor()).empty());
     EXPECT_TRUE(library->listPhotos(0).empty());
     ASSERT_TRUE(pageOne.front().primaryAsset.has_value());
     ASSERT_TRUE(pageTwo.front().primaryAsset.has_value());

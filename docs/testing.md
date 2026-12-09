@@ -286,3 +286,38 @@ Validation started from commit `c62972f`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 202 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 203 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 200 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Library capture-date sorting validation
+
+The capture fixture checks both directions across exact ties, fractional values, date-only values, opposite offsets, and the undated bucket. It checks the same Photo ID sequence at several page sizes and across host timezones after upgrading a schema 19 catalog whose sources are unavailable. The resolver fixture checks RAW and representative JPEG precedence, metadata and source changes, exclusion of technical sidecar fields, and unchanged source hashes. Collection tests compare scoped membership and counts with existing descriptive search, camera, keyword, and date filters.
+
+The offscreen lifecycle checks that changing sort retains the selected Photo, working preview, and export authorization. It then follows a capture-date cursor into the remaining undated Photos. [Ordering policy](capture-date-sorting.md)
+
+Run the Release tests with `--gtest_filter=MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos` to reproduce the benchmark. The fixture includes overlapping collections, dated and undated Photos, and repeated capture timestamps. It measures 100-row pages in Photo ID and both capture-date orders, both near the start and after dated and undated cursors. Collection measurements include counts with and without search and facets.
+
+Release timings below are milliseconds from one observed run per platform after fixture setup.
+
+All Photos cells show 100-row page retrieval at cursor depths 0 / 100 / 5,000 / 8,500. At 8,500 the capture-date cursors are inside the undated bucket.
+
+| Library order | Windows 11 x86 | Windows 11 x64 | Ubuntu x64 |
+| --- | ---: | ---: | ---: |
+| Photo ID | 1.68 / 1.66 / 1.69 / 1.72 | 0.93 / 0.84 / 0.81 / 0.83 | 1.43 / 1.36 / 1.36 / 1.25 |
+| Oldest | 1.76 / 1.89 / 1.90 / 1.43 | 1.53 / 1.60 / 1.59 / 1.09 | 2.40 / 3.01 / 2.55 / 1.70 |
+| Newest | 1.95 / 1.92 / 1.92 / 1.26 | 1.50 / 1.53 / 1.66 / 1.10 | 2.46 / 2.64 / 2.45 / 1.68 |
+
+The 1,429-member collection cells show first page / exact count in Photo ID order, followed by those measurements in Capture Date - Newest First order.
+
+| Collection criteria | Windows 11 x86 | Windows 11 x64 | Ubuntu x64 |
+| --- | ---: | ---: | ---: |
+| Collection only | 1.85 / 0.09 → 3.59 / 0.12 | 1.73 / 0.09 → 3.94 / 0.19 | 1.86 / 0.10 → 5.37 / 0.21 |
+| Facets | 31.38 / 38.45 → 43.43 / 40.01 | 28.88 / 33.51 → 39.11 / 32.36 | 47.24 / 55.38 → 61.32 / 52.09 |
+| Descriptive search | 6.41 / 6.02 → 13.33 / 5.99 | 4.64 / 5.03 → 12.53 / 5.27 | 8.05 / 8.32 → 18.11 / 8.18 |
+| Search and facets | 18.69 / 40.84 → 40.72 / 43.45 | 16.23 / 38.31 → 36.91 / 37.07 | 26.20 / 57.45 → 59.05 / 59.27 |
+
+Validation started from commit `63d8258`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 205 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 206 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 203 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

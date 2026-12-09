@@ -27,7 +27,8 @@ namespace darkroom {
             const PhotoId& id, const PhotoCullingChange& change) override;
 
         [[nodiscard]] std::vector<CatalogPhotoSummary> listPhotoSummaries(std::uint32_t limit,
-            const std::optional<PhotoId>& afterId, const CatalogPhotoFilter& filter = { }) override;
+            const std::optional<CatalogPhotoCursor>& after,
+            const CatalogPhotoFilter& filter = { }) override;
         [[nodiscard]] std::uint32_t countPhotosThrough(
             const PhotoId& id, const CatalogPhotoFilter& filter) override;
         [[nodiscard]] MetadataFilterCounts metadataFilterCounts(

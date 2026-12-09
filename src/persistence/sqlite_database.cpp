@@ -1,6 +1,7 @@
 #include "sqlite_database.hpp"
 #include "core/collection.hpp"
 #include "core/metadata_filter.hpp"
+#include "core/metadata_normalization.hpp"
 #include "core/photo_file_type.hpp"
 
 #include <sqlite3.h>
@@ -84,6 +85,21 @@ namespace darkroom {
             }
             catch (...) {
                 sqlite3_result_error(context, "Could not normalize metadata search value", -1);
+            }
+        }
+
+        void captureOrderKey(sqlite3_context* context, int, sqlite3_value** args) noexcept
+        {
+            if (sqlite3_value_type(args[0]) == SQLITE_NULL)
+                return;
+            try {
+                const auto key = captureLocalOrderKeyV1(sqlText(args[0]));
+                if (!key.empty())
+                    sqlite3_result_text(
+                        context, key.data(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
+            }
+            catch (const std::bad_alloc&) {
+                sqlite3_result_error_nomem(context);
             }
         }
 
@@ -225,6 +241,7 @@ namespace darkroom {
         addFunction("darkroom_metadata_source_v1", 1, sourceKind);
         addFunction("darkroom_uuid_v1", 1, canonicalUuid);
         addFunction("darkroom_collection_key_v1", 1, collectionKey);
+        addFunction("darkroom_capture_order_key_v1", 1, captureOrderKey);
         registerDescriptiveTokenizer(database);
         database_ = connection.release();
     }

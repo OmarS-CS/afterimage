@@ -285,12 +285,14 @@ namespace {
             "Collection fixtures did not import.");
         checkSuccess(window.openCatalog(catalog), "Opening collection fixture");
         auto* scope = window.findChild<QComboBox*>(QStringLiteral("collectionScope"));
+        auto* sort = window.findChild<QComboBox*>(QStringLiteral("librarySort"));
+        auto* load = window.findChild<QPushButton*>(QStringLiteral("loadMorePhotos"));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* model = dynamic_cast<CatalogPhotoModel*>(list->model());
         auto* preview = dynamic_cast<PhotoPreviewView*>(
             window.findChild<QLabel*>(QStringLiteral("photoPreview")));
         auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
-        check(scope && model && preview && exportButton && scope->count() == 1
+        check(scope && sort && load && model && preview && exportButton && scope->count() == 1
                 && model->rowCount() == 3,
             "All Photos did not expose the collection fixture.");
         waitFor([&] { return exportButton->isEnabled(); }, "Collection fixture did not preview.");
@@ -337,6 +339,26 @@ namespace {
                 && exportButton->isEnabled() && preview->image() == originalPreview
                 && preview->workingPreview() == originalWorking,
             "Switching scope changed surviving selection, preview pixels, or authorization.");
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const auto member = model->photoAt(model->index(row, 0))->photo.id();
+            const auto asset = library->assetsForPhoto(member).front();
+            library->saveAssetMetadata(asset,
+                { asset.id(), asset.fingerprint().contentHash, metadataDiscoveryVersion,
+                    { MetadataStatus::Ready,
+                        { { MetadataField::Captured,
+                            member == photo ? "2026-12-04T09:00:00-08:00"
+                                            : "2026-12-04T11:00:00+05:00",
+                            { MetadataStandard::Exif, MetadataLocation::Embedded,
+                                "DateTimeOriginal" },
+                            false, { } } } } });
+        }
+        sort->setCurrentIndex(1);
+        check(list->currentIndex().row() == 0, "Oldest-first lost the local-time order.");
+        sort->setCurrentIndex(2);
+        check(list->currentIndex().row() == 1 && selection->selectedIndexes().size() == 2
+                && model->photoAt(list->currentIndex())->photo.id() == photo
+                && preview->workingPreview() == originalWorking && exportButton->isEnabled(),
+            "Newest-first changed the selected Photo, render, or export authorization.");
         input("renameCollection", QStringLiteral("Travel"));
         check(library->listCollections().front().id == id
                 && scope->currentText() == QStringLiteral("Travel") && exportButton->isEnabled(),
@@ -371,6 +393,26 @@ namespace {
                         return a.red == b.red && a.green == b.green && a.blue == b.blue;
                     }),
             "Collection changes altered the canonical or displayed rerendered pixels.");
+        const auto source = library->assetsForPhoto(photo).front();
+        const auto hash = Sha256FileHasher { }.hashFile(source.path());
+        {
+            SqliteCatalogRepository repo(nativePath(catalog));
+            for (int i = 0; i < 100; ++i) {
+                const Photo undated { PhotoId::generate() };
+                repo.addPhotoWithAssets(undated,
+                    { Asset { AssetId::generate(), undated.id(), source.path(), AssetRole::Primary,
+                        source.fingerprint() } });
+            }
+        }
+        sort->setCurrentIndex(1);
+        check(model->rowCount() == 100 && load->isEnabled(), "Sorted Library did not page.");
+        load->click();
+        check(model->rowCount() == 103 && !load->isEnabled() && exportButton->isEnabled()
+                && model->photoAt(list->currentIndex())->photo.id() == photo
+                && preview->workingPreview() == rerendered
+                && Sha256FileHasher { }.hashFile(source.path()) == hash
+                && library->variant(variant.key.id).recipe == variant.recipe,
+            "Capture-date paging changed selection, source bytes, or the current render.");
         window.closeCatalog();
     }
 

@@ -25,10 +25,21 @@ namespace darkroom {
         std::filesystem::path path;
     };
 
+    enum class LibraryPhotoOrder { ByPhotoId, CaptureOldestFirst, CaptureNewestFirst };
+
+    struct CatalogPhotoCursor final {
+        PhotoId photo;
+        // Empty for the undated bucket (and unused in Photo ID order).
+        std::string localCaptureKey { };
+    };
+
     struct CatalogPhotoSummary final {
         Photo photo;
         std::optional<Asset> primaryAsset;
         std::vector<CatalogAssetPath> companions;
+        std::string localCaptureKey { };
+
+        [[nodiscard]] CatalogPhotoCursor cursor() const { return { photo.id(), localCaptureKey }; }
     };
 
     struct CatalogPhotoFilter final {
@@ -37,6 +48,7 @@ namespace darkroom {
         std::optional<PickState> pickState;
         MetadataFilter metadata;
         std::optional<CollectionId> collection { };
+        LibraryPhotoOrder order { LibraryPhotoOrder::ByPhotoId };
 
         [[nodiscard]] bool matchesCulling(const Photo& photo) const noexcept
         {
@@ -117,9 +129,9 @@ namespace darkroom {
             throw std::logic_error("This catalog does not support photo culling.");
         }
 
-        // Return up to limit photos ordered by ID, starting strictly after afterId.
+        // Continue after a cursor from a page in the same order and scope.
         [[nodiscard]] virtual std::vector<CatalogPhotoSummary> listPhotoSummaries(
-            std::uint32_t limit, const std::optional<PhotoId>& afterId,
+            std::uint32_t limit, const std::optional<CatalogPhotoCursor>& after,
             const CatalogPhotoFilter& filter = { }) = 0;
 
         [[nodiscard]] virtual std::uint32_t countPhotosThrough(

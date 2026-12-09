@@ -31,9 +31,9 @@ namespace darkroom {
     const std::filesystem::path& LibrarySession::catalogPath() const noexcept { return path_; }
 
     std::vector<CatalogPhotoSummary> LibrarySession::listPhotos(std::uint32_t limit,
-        const std::optional<PhotoId>& afterId, const CatalogPhotoFilter& filter) const
+        const std::optional<CatalogPhotoCursor>& after, const CatalogPhotoFilter& filter) const
     {
-        return repository_->listPhotoSummaries(limit, afterId, filter);
+        return repository_->listPhotoSummaries(limit, after, filter);
     }
 
     std::uint32_t LibrarySession::countPhotosThrough(

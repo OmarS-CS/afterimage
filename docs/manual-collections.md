@@ -16,14 +16,10 @@ The comparison key uses pinned utf8proc 2.12.0 and the same stable canonical dec
 
 Each membership is a pair of CollectionId and PhotoId. All Variants of that Photo share its membership. The same Photo can belong to multiple collections, and adding an existing pair or removing an absent pair is harmless. Each multi-Photo change is transactional. A Collection deletion cascades to its memberships. A Photo deletion through the catalog cascades to that Photo's memberships in every collection.
 
-The Library applies membership before existing culling, descriptive search, and metadata facets. Match and Unknown counts cover only eligible members, and facet suggestions draw from the collection's persisted metadata. Collection pages use the ordinary Photo ID cursor and order. There is no collection position or added-at ordering.
+The Library applies membership before existing culling, descriptive search, and metadata facets. Match and Unknown counts cover only eligible members, and facet suggestions draw from the collection's persisted metadata. Collection pages use the active Library order and cursor. There is no collection position or added-at ordering. [Capture-date sorting](capture-date-sorting.md)
 
 When the current Photo stays visible, the Library retains its selection and rendered preview. When it leaves the visible set after removal or navigation, the existing selection workflow clears it or selects a visible Photo. Reselecting a hidden Photo follows normal preview validation. Collection writes do not read source files or change Assets, metadata, Variants, render identities, or export rules.
 
 ## Catalog storage
 
 Schema 19 adds the STRICT `collections` and `collection_memberships` tables. The unique normalized-name key is checked against the stored display name. Membership has a composite primary key on `(collection_id, photo_id)` and a reverse index on `photo_id` for cascading deletion. Both membership references enforce foreign keys. The migration adds empty tables in the normal schema transaction and preserves existing Photos, Assets, Variants, metadata, FTS contents, and sidecar associations. [Qualification](testing.md#manual-library-collections-validation)
-
-## Next phase for review
-
-Propose Library capture-date sorting within All Photos and manual collections. Review local wall-clock versus absolute chronology, placement of unknown dates, stable cursor ordering for tied dates, and whether to offer ascending and descending order in the first increment.

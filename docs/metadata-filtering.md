@@ -20,7 +20,7 @@ The capture date uses the first ten characters of the normalized, Gregorian ISO 
 
 ## Result status and freshness
 
-The repository reports matched, known non-match, and unknown counts over Photos that meet the active culling filters. It returns matching Photos in existing Photo ID order, with cursor paging. A ready or absent snapshot supports a definite match decision. Missing, outdated, malformed, or observably unavailable metadata is unknown. The result count identifies incomplete evaluation and includes unavailable and malformed subtotals when applicable.
+The repository reports matched, known non-match, and unknown counts over Photos that meet the active culling filters. It pages matching Photos in the active Library order. A ready or absent snapshot supports a definite match decision. Missing, outdated, malformed, or observably unavailable metadata is unknown. The result count identifies incomplete evaluation and includes unavailable and malformed subtotals when applicable. [Capture-date sorting](capture-date-sorting.md)
 
 Catalog queries read persisted rows and never open a source file. When the catalog records a different Asset content hash, it invalidates that Asset's snapshot. An explicit discovery read that cannot obtain the source records unavailability, and a successful read clears it and replaces the snapshot when the observed bytes or parser version changed. File changes made outside Darkroom become visible to filtering after the catalog or discovery observes them. A regular filter evaluation has no independent observation of offline or changed file bytes. With an active metadata filter, Details uses saved values and offers explicit refresh. Browsing without an active filter retains the earlier on-selection discovery behavior.
 

@@ -182,6 +182,7 @@ namespace darkroom::frontend {
         QPushButton* metadataFilterToggle_ { nullptr };
         QLineEdit* descriptiveSearch_ { nullptr };
         QComboBox* collectionScope_ { nullptr };
+        QComboBox* librarySort_ { nullptr };
         std::array<QAction*, 5> collectionActions_ { };
         QCheckBox* filterFavourites_;
         QComboBox* filterPickState_;
