@@ -1,6 +1,8 @@
 #include "catalog_schema.hpp"
 #include "core/asset_metadata.hpp"
 
+#include <sqlite3.h>
+
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -586,10 +588,151 @@ namespace darkroom {
             )sql");
         }
 
+        constexpr int descriptiveSearchVersion = 1;
+
+        constexpr auto descriptiveDocumentSelect = R"sql(
+            SELECT photo_id, min(known), max(unavailable), max(malformed),
+                max(CASE WHEN field = 11 THEN value END),
+                max(CASE WHEN field = 12 THEN value END),
+                max(CASE WHEN field = 13 THEN value END),
+                max(CASE WHEN field = 14 THEN value END)
+            FROM photo_descriptive_fields_v1)sql";
+
+        constexpr auto insertDescriptiveDocuments = R"sql(
+            INSERT INTO descriptive_documents
+                (photo_id, complete, unavailable, malformed, title, caption, creator, copyright)
+        )sql";
+
+        void createDescriptiveFts(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE VIRTUAL TABLE descriptive_fts USING fts5(title, caption, creator, copyright,
+                    content='descriptive_documents', tokenize='darkroom_descriptive_v1');
+                INSERT INTO descriptive_fts(descriptive_fts) VALUES ('rebuild');
+            )sql");
+        }
+
+        void createDescriptiveDocumentTriggers(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TRIGGER descriptive_document_insert AFTER INSERT ON descriptive_documents BEGIN
+                    INSERT INTO descriptive_fts(rowid, title, caption, creator, copyright)
+                        VALUES (NEW.rowid, NEW.title, NEW.caption, NEW.creator, NEW.copyright);
+                END;
+                CREATE TRIGGER descriptive_document_delete AFTER DELETE ON descriptive_documents BEGIN
+                    INSERT INTO descriptive_fts(descriptive_fts, rowid, title, caption, creator, copyright)
+                        VALUES ('delete', OLD.rowid, OLD.title, OLD.caption, OLD.creator, OLD.copyright);
+                END;
+            )sql");
+        }
+
+        void migrateVersion17To18(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE VIEW photo_descriptive_fields_v1 AS
+                    WITH fields(field) AS (VALUES (11), (12), (13), (14)),
+                    candidates AS (
+                        SELECT m.photo_id, f.field, m.jpeg_ready,
+                            m.jpeg_unavailable OR s.status = 3 AS unavailable,
+                            m.jpeg_malformed OR s.status = 2 AS malformed,
+                            s.asset_id IS NOT NULL AND
+                                (s.discovery_version <> 1 OR s.status IN (2, 3, 4))
+                                AS sidecar_uncertain,
+                            (SELECT group_concat(v.value, char(10)) FROM (
+                                SELECT value FROM asset_xmp_values WHERE asset_id = s.asset_id
+                                    AND field = f.field AND s.status = 0
+                                    AND s.discovery_version = 1 ORDER BY position
+                            ) v) AS sidecar_value,
+                            (SELECT group_concat(v.value, char(10)) FROM (
+                                SELECT value FROM asset_metadata_values WHERE asset_id = m.jpeg_id
+                                    AND field = f.field ORDER BY position
+                            ) v) AS jpeg_value
+                        FROM photo_metadata_sources_v3 m
+                        LEFT JOIN assets a ON a.id = COALESCE(m.raw_id, m.jpeg_id)
+                        LEFT JOIN asset_xmp_sidecars s ON s.asset_id = a.id AND s.image_path = a.path
+                        CROSS JOIN fields f
+                        WHERE m.jpeg_ready OR m.jpeg_unavailable OR m.jpeg_malformed OR s.asset_id IS NOT NULL
+                    )
+                    SELECT photo_id, field,
+                        COALESCE(sidecar_value, CASE WHEN jpeg_ready THEN jpeg_value END) AS value,
+                        sidecar_value IS NOT NULL OR (jpeg_ready AND NOT sidecar_uncertain) AS known,
+                        COALESCE(unavailable, 0) AS unavailable, COALESCE(malformed, 0) AS malformed
+                    FROM candidates;
+                CREATE TABLE descriptive_documents (
+                    rowid INTEGER PRIMARY KEY, photo_id TEXT NOT NULL UNIQUE
+                        REFERENCES photos(id) ON DELETE CASCADE,
+                    complete INTEGER NOT NULL, unavailable INTEGER NOT NULL, malformed INTEGER NOT NULL,
+                    title TEXT, caption TEXT, creator TEXT, copyright TEXT
+                ) STRICT;
+                CREATE TABLE descriptive_search_version (version INTEGER PRIMARY KEY) STRICT;
+            )sql");
+            database.execute(std::string(insertDescriptiveDocuments) + descriptiveDocumentSelect
+                + " GROUP BY photo_id;");
+            createDescriptiveFts(database);
+            createDescriptiveDocumentTriggers(database);
+            database.execute(std::string(R"sql(
+                CREATE VIEW refresh_descriptive_document AS SELECT id AS photo_id FROM photos;
+                CREATE TRIGGER refresh_descriptive_document_insert
+                    INSTEAD OF INSERT ON refresh_descriptive_document
+                    WHEN EXISTS (SELECT 1 FROM photos WHERE id = NEW.photo_id) BEGIN
+                    DELETE FROM descriptive_documents WHERE photo_id = NEW.photo_id;
+            )sql")
+                + insertDescriptiveDocuments + descriptiveDocumentSelect
+                + " WHERE photo_id = NEW.photo_id GROUP BY photo_id; END;");
+            const auto refreshTrigger
+                = [&](std::string table, std::string event, bool old, bool fields, bool asset) {
+                      const std::string row = old ? "OLD" : "NEW";
+                      const auto photo = asset
+                          ? row + ".photo_id"
+                          : "(SELECT photo_id FROM assets WHERE id = " + row + ".asset_id)";
+                      database.execute("CREATE TRIGGER descriptive_" + table + '_'
+                          + event.substr(0, event.find(' ')) + " AFTER " + event + " ON " + table
+                          + (fields ? " WHEN " + row + ".field BETWEEN 11 AND 14" : "")
+                          + " BEGIN INSERT INTO refresh_descriptive_document VALUES (" + photo
+                          + "); END;");
+                  };
+            for (const std::string table : { "asset_metadata", "asset_metadata_unavailable",
+                     "asset_xmp_sidecars", "asset_metadata_values", "asset_xmp_values" }) {
+                const bool fields = table == "asset_metadata_values" || table == "asset_xmp_values";
+                refreshTrigger(table, "INSERT", false, fields, false);
+                refreshTrigger(table, "DELETE", true, fields, false);
+                if (table == "asset_metadata" || table == "asset_xmp_sidecars")
+                    refreshTrigger(table, "UPDATE", false, false, false);
+            }
+            refreshTrigger("assets", "INSERT", false, false, true);
+            refreshTrigger("assets", "DELETE", true, false, true);
+            refreshTrigger(
+                "assets", "UPDATE OF path, availability, content_hash", false, false, true);
+            database.execute("INSERT INTO descriptive_search_version VALUES ("
+                + std::to_string(descriptiveSearchVersion) + "); PRAGMA user_version = 18;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
         };
+
+        bool isRepairableSearchObject(const SchemaObject& object)
+        {
+            constexpr std::array<std::string_view, 6> names { "descriptive_fts",
+                "descriptive_fts_config", "descriptive_fts_data", "descriptive_fts_docsize",
+                "descriptive_fts_idx", "descriptive_search_version" };
+            return std::find(names.begin(), names.end(), object.name) != names.end();
+        }
+
+        bool descriptiveIndexCurrent(SqliteDatabase& database)
+        {
+            auto objects = database.prepare(R"sql(
+                SELECT count(*) FROM main.sqlite_schema WHERE type = 'table' AND name IN (
+                    'descriptive_fts', 'descriptive_fts_config', 'descriptive_fts_data',
+                    'descriptive_fts_docsize', 'descriptive_fts_idx', 'descriptive_search_version')
+            )sql");
+            if (!objects.step() || objects.columnInt(0) != 6)
+                return false;
+            auto version = database.prepare("SELECT version FROM descriptive_search_version");
+            return version.step() && version.columnInt(0) == descriptiveSearchVersion
+                && !version.step();
+        }
 
         std::vector<SchemaObject> readSchema(SqliteDatabase& database)
         {
@@ -616,7 +759,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 16> schemas;
+                std::array<std::vector<SchemaObject>, 17> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -649,11 +792,26 @@ namespace darkroom {
                 schemas[14] = readSchema(reference);
                 migrateVersion16To17(reference);
                 schemas[15] = readSchema(reference);
+                migrateVersion17To18(reference);
+                schemas[16] = readSchema(reference);
                 return schemas;
             }();
-            const auto& expected
+            auto expected
                 = known[static_cast<std::size_t>(version < 4 ? version - 1 : version - 2)];
-            const auto actual = readSchema(database);
+            auto actual = readSchema(database);
+            if (version >= 18) {
+                // Permit missing derived FTS objects. Present objects must still have their
+                // expected definitions before repair is permitted to modify them.
+                expected.erase(std::remove_if(expected.begin(), expected.end(),
+                                   [&](const auto& object) {
+                                       return isRepairableSearchObject(object)
+                                           && std::none_of(actual.begin(), actual.end(),
+                                               [&](const auto& existing) {
+                                                   return existing.name == object.name;
+                                               });
+                                   }),
+                    expected.end());
+            }
             if (actual.size() != expected.size()) {
                 throw std::runtime_error("The catalog schema has missing or unexpected tables, "
                                          "indexes, or other objects.");
@@ -709,6 +867,12 @@ namespace darkroom {
         {
             if (checkedCatalogVersion(database, allowEmpty) == CATALOG_SCHEMA_VERSION) {
                 validateSchema(database, CATALOG_SCHEMA_VERSION);
+                if (!descriptiveIndexCurrent(database)) {
+                    SqliteTransaction transaction(database);
+                    if (!descriptiveIndexCurrent(database))
+                        rebuildDescriptiveSearchIndex(database);
+                    transaction.commit();
+                }
                 return;
             }
 
@@ -773,6 +937,9 @@ namespace darkroom {
             if (version < 17) {
                 migrateVersion16To17(database);
             }
+            if (version < 18) {
+                migrateVersion17To18(database);
+            }
             transaction.commit();
         }
     } // namespace
@@ -785,5 +952,51 @@ namespace darkroom {
     void initializeCatalogSchema(SqliteDatabase& database) { prepareCatalog(database, true); }
 
     void openExistingCatalogSchema(SqliteDatabase& database) { prepareCatalog(database, false); }
+
+    void rebuildDescriptiveSearchIndex(SqliteDatabase& database)
+    {
+        // SAVEPOINT also allows repair during the transaction that rechecks missing objects.
+        database.execute("SAVEPOINT rebuild_descriptive_search;");
+        try {
+            database.execute(R"sql(
+                DROP TABLE IF EXISTS descriptive_fts;
+                DROP TABLE IF EXISTS descriptive_fts_config;
+                DROP TABLE IF EXISTS descriptive_fts_data;
+                DROP TABLE IF EXISTS descriptive_fts_docsize;
+                DROP TABLE IF EXISTS descriptive_fts_idx;
+                DROP TRIGGER descriptive_document_insert;
+                DROP TRIGGER descriptive_document_delete;
+                DELETE FROM descriptive_documents;
+                CREATE TABLE IF NOT EXISTS descriptive_search_version
+                    (version INTEGER PRIMARY KEY) STRICT;
+                DELETE FROM descriptive_search_version;
+            )sql");
+            database.execute(std::string(insertDescriptiveDocuments) + descriptiveDocumentSelect
+                + " GROUP BY photo_id;");
+            createDescriptiveFts(database);
+            createDescriptiveDocumentTriggers(database);
+            database.execute("INSERT INTO descriptive_search_version VALUES ("
+                + std::to_string(descriptiveSearchVersion)
+                + "); RELEASE rebuild_descriptive_search;");
+        }
+        catch (...) {
+            database.execute(
+                "ROLLBACK TO rebuild_descriptive_search; RELEASE rebuild_descriptive_search;");
+            throw;
+        }
+    }
+
+    void verifyDescriptiveSearchIndex(SqliteDatabase& database)
+    {
+        try {
+            database.execute("INSERT INTO descriptive_fts(descriptive_fts, rank)"
+                             " VALUES ('integrity-check', 1);");
+        }
+        catch (const SqliteError& error) {
+            if (error.code() != SQLITE_CORRUPT_VTAB)
+                throw;
+            rebuildDescriptiveSearchIndex(database);
+        }
+    }
 
 } // namespace darkroom

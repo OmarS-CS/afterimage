@@ -22,10 +22,11 @@ namespace darkroom {
 
     } // namespace
 
-    std::unique_ptr<LibrarySession> LibrarySession::open(const std::filesystem::path& path)
+    std::unique_ptr<LibrarySession> LibrarySession::open(
+        const std::filesystem::path& path, bool verifySearchIndex)
     {
         auto catalogPath = catalogFilePath(path);
-        auto repository = std::make_unique<SqliteCatalogRepository>(catalogPath);
+        auto repository = std::make_unique<SqliteCatalogRepository>(catalogPath, verifySearchIndex);
         return std::unique_ptr<LibrarySession> { new LibrarySession {
             std::move(catalogPath), std::move(repository) } };
     }

@@ -10,6 +10,8 @@ Use C++17, CMake 3.17 or later, Ninja, and shared QtBase 5.15.19. Expat 2.11.0 r
 
 The color adapter statically links the base LittleCMS 2.19 engine. On Linux, colord discovery uses the optional `gdbus` runtime client. X11 and XRandR development files optionally enable the XCB session profile reader, which uses the host's X11 runtime libraries. The sRGB fallback is built in. [Color management](color-management.md)
 
+The pinned SQLite 3.54.1 amalgamation builds with `SQLITE_ENABLE_FTS5`. Darkroom registers its tokenizer in the Qt-free adapter. [Descriptive search](descriptive-search.md)
+
 ## Windows toolchain
 
 With [standalone Visual Studio Build Tools](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#evergreen-bootstrappers), select the **Desktop development with C++** workload. Include **MSVC v142 - VS 2019 C++ x64/x86 build tools (v14.29)** and a Windows SDK. CMake and Ninja can come from the C++ CMake tools component or from standalone installations. See [Microsoft's Build Tools components](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022).

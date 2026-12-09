@@ -74,6 +74,67 @@ namespace darkroom {
             }
         }
 
+        void registerDescriptiveTokenizer(sqlite3* database)
+        {
+            sqlite3_stmt* raw = nullptr;
+            const auto prepared
+                = sqlite3_prepare_v2(database, "SELECT fts5(?1)", -1, &raw, nullptr);
+            const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(
+                raw, sqlite3_finalize);
+            if (prepared != SQLITE_OK)
+                throwSqliteError(database, prepared, "Could not locate SQLite FTS5");
+            fts5_api* api = nullptr;
+            const auto bound = sqlite3_bind_pointer(raw, 1, &api, "fts5_api_ptr", nullptr);
+            if (bound != SQLITE_OK)
+                throwSqliteError(database, bound, "Could not bind SQLite FTS5 API pointer");
+            const auto result = sqlite3_step(raw);
+            if (result != SQLITE_ROW || !api)
+                throwSqliteError(database, result, "Could not obtain SQLite FTS5 API");
+
+            fts5_tokenizer tokenizer { [](void* context, const char**, int arguments,
+                                           Fts5Tokenizer** instance) {
+                                          if (arguments != 0)
+                                              return SQLITE_ERROR;
+                                          *instance = static_cast<Fts5Tokenizer*>(context);
+                                          return SQLITE_OK;
+                                      },
+                [](Fts5Tokenizer*) { },
+                [](Fts5Tokenizer*, void* context, int, const char* text, int size,
+                    int (*emit)(void*, int, const char*, int, int, int)) {
+                    if (size <= 0)
+                        return SQLITE_OK;
+                    try {
+                        // A column can contain several separately bounded values of one field.
+                        if (size > 5 * 1024 * 1024)
+                            return SQLITE_TOOBIG;
+                        const auto normalized
+                            = normalizedMetadataTextV1({ text, static_cast<std::size_t>(size) });
+                        if (!normalized)
+                            return SQLITE_OK;
+                        for (const auto& token : descriptiveTokensV1(*normalized)) {
+                            // V1 uses token positions only. A folded token can expand across bytes
+                            // and no source substring offsets are exposed by Library search.
+                            const auto code = emit(context, 0, normalized->data() + token.begin,
+                                static_cast<int>(token.end - token.begin), 0, size);
+                            if (code != SQLITE_OK)
+                                return code;
+                        }
+                        return SQLITE_OK;
+                    }
+                    catch (const std::bad_alloc&) {
+                        return SQLITE_NOMEM;
+                    }
+                    catch (...) {
+                        return SQLITE_ERROR;
+                    }
+                } };
+            static char statelessTokenizer;
+            const auto code = api->xCreateTokenizer(
+                api, "darkroom_descriptive_v1", &statelessTokenizer, &tokenizer, nullptr);
+            if (code != SQLITE_OK)
+                throwSqliteError(database, code, "Could not register descriptive search tokenizer");
+        }
+
     } // namespace
 
     SqliteError::SqliteError(int code, std::string message)
@@ -127,6 +188,7 @@ namespace darkroom {
         };
         addFunction("darkroom_metadata_key_v1", 2, metadataKey);
         addFunction("darkroom_metadata_source_v1", 1, sourceKind);
+        registerDescriptiveTokenizer(database);
         database_ = connection.release();
     }
 

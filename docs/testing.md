@@ -234,3 +234,28 @@ Validation started from commit `f8470a9`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 195 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 196 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 193 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Descriptive metadata search validation
+
+The backend fixtures exercise Unicode case folding, canonical accents, whole-token boundaries, cross-field AND, query limits, literal operator words, and combination with existing facets. A schema 17 fixture upgrades without the source image present. The recovery fixture removes FTS storage, changes the index version, and damages the postings while preserving authoritative snapshots. It verifies identical winners after repair and tests explicit-empty, removed, malformed, and unavailable XMP, stale discovery, source revision invalidation, and Variant independence.
+
+The offscreen lifecycle checks that submitting a matching search keeps the selected Photo and preview authorization. It also checks that a prefix miss reports previously undiscovered Photos as unevaluated without starting discovery. [Search policy](descriptive-search.md)
+
+To reproduce the performance fixture, run the Release test executable with `--gtest_filter=MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos`. It measures retrieval of up to 100 Photos and exact tri-state counts for four consecutive search terms. The catalog holds 10,000 Photos, including 1,000 with undiscovered metadata.
+
+Release fixture timings in milliseconds, shown as first page / exact counts. Each value is one observed run after fixture setup.
+
+| Query | Confirmed matches | Windows 11 x86 | Windows 11 x64 | Ubuntu x64 |
+| --- | ---: | ---: | ---: | ---: |
+| `sunset` | 9,000 | 11.67 / 24.43 | 9.89 / 24.60 | 9.20 / 20.58 |
+| `sunset winter` | 2,000 | 4.76 / 15.11 | 4.03 / 13.87 | 3.43 / 11.40 |
+| `Archive` | 90 | 1.36 / 10.89 | 1.33 / 10.13 | 1.12 / 8.76 |
+| `unrecorded` | 0 | 0.38 / 10.45 | 0.43 / 10.07 | 0.38 / 8.43 |
+
+Validation started from commit `f91386f`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 198 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 199 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 196 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace darkroom {
     namespace {
@@ -26,16 +27,79 @@ namespace darkroom {
         }
     }
 
-    std::optional<std::string> metadataTextKeyV1(std::string_view text)
+    std::optional<std::string> normalizedMetadataTextV1(std::string_view text)
     {
         if (text.empty())
             return std::string { };
-        if (text.size() > 8192 || text.find('\0') != std::string_view::npos)
+        if (text.find('\0') != std::string_view::npos)
             return { };
         const auto decomposed = map(text, UTF8PROC_STABLE | UTF8PROC_DECOMPOSE);
         if (!decomposed)
             return { };
         return map(*decomposed, UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_CASEFOLD);
+    }
+
+    std::optional<std::string> metadataTextKeyV1(std::string_view text)
+    {
+        return text.size() <= 8192 ? normalizedMetadataTextV1(text) : std::nullopt;
+    }
+
+    std::vector<DescriptiveTokenV1> descriptiveTokensV1(std::string_view normalized)
+    {
+        std::vector<DescriptiveTokenV1> tokens;
+        std::size_t start = 0;
+        bool inToken = false;
+        bool afterLetter = false;
+        for (std::size_t offset = 0; offset < normalized.size();) {
+            utf8proc_int32_t codepoint;
+            const auto size = utf8proc_iterate(
+                reinterpret_cast<const utf8proc_uint8_t*>(normalized.data() + offset),
+                static_cast<utf8proc_ssize_t>(normalized.size() - offset), &codepoint);
+            if (size < 0)
+                throw std::invalid_argument("Descriptive search text is not valid UTF-8.");
+            const auto category = utf8proc_category(codepoint);
+            const bool letter
+                = category >= UTF8PROC_CATEGORY_LU && category <= UTF8PROC_CATEGORY_LO;
+            const bool number
+                = category >= UTF8PROC_CATEGORY_ND && category <= UTF8PROC_CATEGORY_NO;
+            const bool mark = category >= UTF8PROC_CATEGORY_MN && category <= UTF8PROC_CATEGORY_ME;
+            if (letter || number || (mark && afterLetter)) {
+                if (!inToken)
+                    start = offset;
+                inToken = true;
+                afterLetter = letter || mark;
+            }
+            else {
+                if (inToken)
+                    tokens.push_back({ start, offset });
+                inToken = false;
+                afterLetter = false;
+            }
+            offset += static_cast<std::size_t>(size);
+        }
+        if (inToken)
+            tokens.push_back({ start, normalized.size() });
+        return tokens;
+    }
+
+    DescriptiveSearch::DescriptiveSearch(std::string query) : query_(std::move(query))
+    {
+        constexpr std::size_t maxQueryBytes = 4096;
+        constexpr std::size_t maxQueryTokens = 64;
+        if (query_.size() > maxQueryBytes)
+            throw std::invalid_argument("Descriptive search accepts at most 4096 UTF-8 bytes.");
+        const auto normalized = metadataTextKeyV1(query_);
+        if (!normalized)
+            throw std::invalid_argument("Descriptive search requires valid UTF-8 without NUL.");
+        const auto spans = descriptiveTokensV1(*normalized);
+        if (spans.size() > maxQueryTokens)
+            throw std::invalid_argument("Descriptive search accepts at most 64 tokens.");
+        std::unordered_set<std::string> seen;
+        for (const auto& span : spans) {
+            auto token = normalized->substr(span.begin, span.end - span.begin);
+            if (seen.insert(token).second)
+                tokens_.push_back(std::move(token));
+        }
     }
 
     bool isLocalMetadataDate(std::string_view date) noexcept

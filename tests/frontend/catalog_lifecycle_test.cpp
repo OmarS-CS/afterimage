@@ -142,7 +142,10 @@ namespace {
         image.fill(Qt::lightGray);
         check(image.save(path, "JPEG"), "Could not encode the metadata test photograph.");
         auto bytes = readFixture(path);
-        const auto app = test::metadataExif("") + test::metadataXmp("<xmp:Rating>4</xmp:Rating>");
+        const auto app = test::metadataExif("")
+            + test::metadataXmp("<xmp:Rating>4</xmp:Rating><dc:title><rdf:Alt>"
+                                "<rdf:li xml:lang=\"x-default\">Winter sunset</rdf:li>"
+                                "</rdf:Alt></dc:title>");
         bytes.insert(2, QByteArray(app.data(), static_cast<int>(app.size())));
         writeFixture(path, bytes);
         auto library = LibrarySession::create(nativePath(catalog));
@@ -191,7 +194,8 @@ namespace {
         auto* message = window.findChild<QLabel*>(QStringLiteral("browserMessage"));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
-        check(modelFilter && apply && toggle && message && list && exportButton,
+        auto* search = window.findChild<QLineEdit*>(QStringLiteral("descriptiveMetadataSearch"));
+        check(modelFilter && apply && toggle && message && list && exportButton && search,
             "Metadata filter controls are missing.");
         toggle->click();
         const auto* suggestions = modelFilter->completer()->model();
@@ -224,8 +228,24 @@ namespace {
         check(lookup(QStringLiteral("XMP sidecar")).contains(QStringLiteral("missing"))
                 && exportButton->isEnabled(),
             "Sidecar removal was not diagnosed or invalidated the preview.");
+        search->setText(QStringLiteral("SUNSET"));
+        check(QMetaObject::invokeMethod(search, "returnPressed"), "Could not submit search.");
+        check(list->model()->rowCount() == 1 && exportButton->isEnabled()
+                && lookup(QStringLiteral("Title")) == QStringLiteral("Winter sunset")
+                && message->text().contains(QStringLiteral("Matching photos: 1"))
+                && message->text().contains(QStringLiteral("evaluated for 1"))
+                && !library->assetMetadata(undiscovered.id()),
+            "Search changed discovery, the selected preview, or the incomplete result count.");
+        search->setText(QStringLiteral("sun"));
+        check(QMetaObject::invokeMethod(search, "returnPressed"), "Could not submit search.");
+        check(list->model()->rowCount() == 0
+                && message->text().contains(QStringLiteral("Matching photos: 0"))
+                && message->text().contains(QStringLiteral("evaluated for 1")),
+            "Search matched a prefix or hid incomplete discovery.");
+        search->clear();
         modelFilter->setText(QStringLiteral("d40"));
         apply->click();
+        waitFor([&] { return exportButton->isEnabled(); }, "Filtered preview did not recover.");
         check(list->model()->rowCount() == 1 && exportButton->isEnabled(),
             "Metadata filtering lost a matching photo or its current preview authorization.");
         check(message->text().contains(QStringLiteral("Matching photos: 1"))

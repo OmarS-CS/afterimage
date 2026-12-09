@@ -26,6 +26,8 @@ The Library metadata filters query catalog snapshots through the Qt-free reposit
 
 The Qt-free color adapter owns the pinned LittleCMS transforms. New encoded RGB source interpretation converts decoded pixels into linear ROMM RGB. Native RAW enters in the same working space. The worker retains the edited float preview for destination conversion and measures the authoritative histogram before the preview downscale. Monitor association and cached ICC transforms live in the view. Export uses its own output configuration and reads the same edit semantics in float scanlines. [Color management](color-management.md)
 
+Descriptive search uses the Library's paged repository query and shared Unicode normalization. SQLite registers a Darkroom FTS5 tokenizer and indexes a rebuildable projection of resolved Photo metadata. Search and facets combine their evaluation states before returning matches and incomplete counts. [Descriptive search](descriptive-search.md)
+
 The recipe 4 curve evaluator computes its segment tangents once per render and evaluates the same scalar function independently on the three linear channels. Both preview and export call the canonical evaluator. Image quality and numerical correctness set the default. Any later interactive approximation needs an explicit preview mode, and optimization must preserve canonical output semantics.
 
 A filesystem publication and a SQLite commit are separate operations. Managed import verifies and publishes files before committing the catalog, then disarms its destination rollback guard. Export publishes a completed staging file without replacing an occupied destination. See the [ingestion](ingestion.md) and [catalog](catalog-and-persistence.md) guides for failure boundaries.

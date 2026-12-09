@@ -51,6 +51,7 @@ endif()
 add_library(darkroom-sqlite STATIC
     ${sqlite_SOURCE_DIR}/sqlite3.c
 )
+target_compile_definitions(darkroom-sqlite PRIVATE SQLITE_ENABLE_FTS5)
 
 target_include_directories(darkroom-sqlite
     PUBLIC

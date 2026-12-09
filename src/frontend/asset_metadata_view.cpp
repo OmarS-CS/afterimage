@@ -109,7 +109,7 @@ namespace darkroom::frontend {
                     (void)discoverAssetMetadata(catalog, *companion, retry, cancelled);
                 if (cancelled())
                     return;
-                auto session = LibrarySession::open(catalog);
+                auto session = LibrarySession::open(catalog, false);
                 discoverXmpSidecar(*session, asset, retry, cancelled);
                 if (!cancelled())
                     *result

@@ -15,7 +15,7 @@ namespace darkroom {
     class LibrarySession final {
     public:
         [[nodiscard]] static std::unique_ptr<LibrarySession> open(
-            const std::filesystem::path& path);
+            const std::filesystem::path& path, bool verifySearchIndex = true);
         [[nodiscard]] static std::unique_ptr<LibrarySession> create(
             const std::filesystem::path& path);
 

@@ -2,10 +2,31 @@
 
 #include "persistence/sqlite_database.hpp"
 
+#include <vector>
+
 namespace darkroom::test {
+
+    inline void dropDescriptiveSearchStorage(SqliteDatabase& database)
+    {
+        std::vector<std::string> triggers;
+        {
+            auto query = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'"
+                                          " AND (name GLOB 'descriptive_*'"
+                                          " OR name = 'refresh_descriptive_document_insert')");
+            while (query.step())
+                triggers.push_back(query.columnText(0));
+        }
+        for (const auto& trigger : triggers)
+            database.execute("DROP TRIGGER " + trigger);
+        database.execute(
+            "DROP VIEW refresh_descriptive_document; DROP VIEW photo_descriptive_fields_v1;"
+            "DROP TABLE descriptive_fts; DROP TABLE descriptive_documents;"
+            "DROP TABLE descriptive_search_version;");
+    }
 
     inline void dropSidecarStorage(SqliteDatabase& database)
     {
+        dropDescriptiveSearchStorage(database);
         database.execute("DROP VIEW photo_xmp_v1; DROP TABLE asset_xmp_values;"
                          "DROP TABLE asset_xmp_sidecars;");
     }

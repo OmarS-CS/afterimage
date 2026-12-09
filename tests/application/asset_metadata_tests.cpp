@@ -13,6 +13,7 @@
 #include "metadata_fixture.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -468,6 +469,171 @@ TEST(MetadataFilter, MigratesAndReopensWithoutReadingSourcesAndRefreshesObserved
     EXPECT_EQ(session->metadataFilterCounts(filter).matched, 1);
 }
 
+TEST(DescriptiveSearch, TokenizesPlainUnicodeTextAndEnforcesLimits)
+{
+    const auto tokens
+        = [](std::string text) { return DescriptiveSearch(std::move(text)).tokens(); };
+    EXPECT_EQ(tokens(" ((Jean-Luc))  O'Connor\n f/2.8  * AND OR NOT NEAR "),
+        (std::vector<std::string> {
+            "jean", "luc", "o", "connor", "f", "2", "8", "and", "or", "not", "near" }));
+    EXPECT_EQ(tokens(u8"STRASSE Stra\u00dfe CAFE\u0301 CAF\u00c9 Cafe \u042f\u041d\u0410 \u044f\u043d\u0430 \u6771\u4eac \u0915\u093f"),
+        (std::vector<std::string> { u8"strasse", u8"caf\u00e9", "cafe", u8"\u044f\u043d\u0430", u8"\u6771\u4eac", u8"\u0915\u093f" }));
+    EXPECT_EQ(tokens(u8"\u0301 z\u0301 7\u0301x"), (std::vector<std::string> { u8"\u017a", "7", "x" }));
+    EXPECT_TRUE(tokens("  * (() / - ! \t").empty());
+    EXPECT_TRUE(tokens("").empty());
+    EXPECT_THROW(tokens(std::string("\xff", 1)), std::invalid_argument);
+    EXPECT_THROW(tokens(std::string("a\0b", 3)), std::invalid_argument);
+    EXPECT_THROW(tokens(std::string(4097, 'a')), std::invalid_argument);
+    std::string repeated;
+    for (int i = 0; i < 65; ++i)
+        repeated += "a ";
+    EXPECT_THROW(tokens(repeated), std::invalid_argument);
+}
+
+TEST(DescriptiveSearch, FindsResolvedWholeTokensAcrossFieldsAndCombinesFilters)
+{
+    SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
+    const Photo photo { PhotoId::generate() };
+    const auto jpeg = testAsset(photo, "discovered.jpg");
+    catalog.addPhotoWithAssets(photo, { jpeg });
+    const Photo unknown { PhotoId::generate() };
+    catalog.addPhotoWithAssets(unknown, { testAsset(unknown, "unknown.jpg") });
+    saveFixture(catalog, jpeg,
+        { metadataValue(Field::Title, u8"Stra\u00dfe Caf\u00e9 Sunset"),
+            metadataValue(Field::Caption, u8"Sunset\nYosemite \u0444\u043e\u0442\u043e\u0433\u0440\u0430\u0444 \u6771\u4eac photography"),
+            metadataValue(Field::Creator, "Ansel Adams"),
+            metadataValue(Field::Copyright, "Jean-Luc O'Connor 2024 AND OR NOT NEAR"),
+            metadataValue(Field::CameraMake, "Nikon"), metadataValue(Field::CameraModel, "D40"),
+            metadataValue(Field::Keyword, "Street"),
+            metadataValue(Field::Captured, "2024-06-01T12:00:00") });
+    CatalogPhotoFilter filter;
+    const auto evaluate = [&](std::string text) {
+        filter.metadata.descriptive = DescriptiveSearch(std::move(text));
+        return catalog.metadataFilterCounts(filter);
+    };
+    for (const auto& query : { "sunset", "ANSEL YOSEMITE", u8"STRASSE Cafe\u0301",
+             u8"\u0424\u041e\u0422\u041e\u0413\u0420\u0410\u0424 \u6771\u4eac", "((Jean-Luc)) O'Connor 2024*", "AND OR NOT NEAR", "\"sunset\"" }) {
+        const auto counts = evaluate(query);
+        EXPECT_EQ(counts.matched, 1) << query;
+        EXPECT_EQ(counts.unknown, 1) << query;
+        const auto page = catalog.listPhotoSummaries(10, { }, filter);
+        ASSERT_EQ(page.size(), 1u) << query;
+        EXPECT_EQ(page.front().photo.id(), photo.id());
+        EXPECT_EQ(catalog.countPhotosThrough(photo.id(), filter), 1u);
+    }
+    for (const auto& query : { "set", "yosem*", "photograph", "Cafe", "sunset absent", "street",
+             "Nikon", "ansel OR missing" }) {
+        const auto counts = evaluate(query);
+        EXPECT_EQ(counts.knownNonMatch, 1) << query;
+        EXPECT_EQ(counts.unknown, 1) << query;
+        EXPECT_TRUE(catalog.listPhotoSummaries(10, { }, filter).empty());
+    }
+    (void)evaluate(" \"()* ");
+    EXPECT_FALSE(filter.metadata.active());
+    EXPECT_EQ(catalog.listPhotoSummaries(10, { }, filter).size(), 2u);
+    filter.metadata.cameraMake = "nikon";
+    filter.metadata.cameraModel = "D40";
+    filter.metadata.flatKeyword = "street";
+    filter.metadata.fromDate = "2024-06-01";
+    filter.metadata.throughDate = "2024-06-01";
+    EXPECT_EQ(evaluate("ansel").matched, 1);
+    filter.metadata.cameraModel = "other";
+    EXPECT_EQ(evaluate("ansel").knownNonMatch, 1);
+    EXPECT_EQ(evaluate("ansel").unknown, 1);
+    EXPECT_EQ(field(catalog.findAssetMetadata(jpeg.id())->metadata, Field::Title).value,
+        u8"Stra\u00dfe Caf\u00e9 Sunset");
+}
+
+TEST(DescriptiveSearch, RebuildsPersistedWinnersAndTracksIncompleteObservations)
+{
+    TemporaryCatalog temp;
+    auto session = LibrarySession::create(temp.catalog);
+    const Photo photo { PhotoId::generate() };
+    auto jpeg = testAsset(photo, "descriptive.jpg");
+    jpeg.setPath(temp.directory / "descriptive.jpg");
+    const auto xmp = temp.directory / "descriptive.jpg.xmp";
+    const auto evaluate = [&](std::string text) {
+        CatalogPhotoFilter filter;
+        filter.metadata.descriptive = DescriptiveSearch(std::move(text));
+        return session->metadataFilterCounts(filter);
+    };
+    {
+        SqliteCatalogRepository repo(temp.catalog);
+        repo.addPhotoWithAssets(photo, { jpeg });
+        saveFixture(repo, jpeg,
+            { metadataValue(Field::Caption, "Paris"), metadataValue(Field::Title, "Regatta") });
+        SqliteDatabase legacy(temp.catalog);
+        dropDescriptiveSearchStorage(legacy);
+        legacy.execute("PRAGMA user_version = 17;");
+    }
+    session.reset();
+    session = LibrarySession::open(temp.catalog); // Image does not exist during migration.
+    EXPECT_EQ(evaluate("Paris Regatta").matched, 1);
+    const auto original = session->variantsForPhoto(photo.id()).front();
+    auto copy = session->createVirtualCopy(original.key.id);
+    copy.recipe.exposure = ExposureAdjustment { 12 };
+    session->setVariantRecipe(copy.key.id, copy.recipe);
+    EXPECT_EQ(evaluate("Paris").matched, 1);
+
+    auto value = metadataValue(Field::Caption, "London");
+    value.winner = { MetadataStandard::Xmp, MetadataLocation::Sidecar, "dc:description" };
+    const auto saveSidecar = [&](SidecarStatus status, std::vector<MetadataValue> fields) {
+        SqliteCatalogRepository repo(temp.catalog);
+        FileHash::Digest digest { };
+        digest[0] = static_cast<std::uint8_t>(fields.empty() ? 1 : fields.front().value.size());
+        repo.saveSidecarMetadata(jpeg,
+            { xmp, FileHash(HashAlgorithm::Sha256, digest), sidecarDiscoveryVersion,
+                { status, std::move(fields) } });
+    };
+    saveSidecar(SidecarStatus::Ready, { value });
+    EXPECT_EQ(evaluate("Paris").knownNonMatch, 1);
+    EXPECT_EQ(evaluate("London Regatta").matched, 1);
+    value.value.clear();
+    saveSidecar(SidecarStatus::Ready, { value });
+    EXPECT_EQ(evaluate("London").knownNonMatch, 1);
+    EXPECT_EQ(evaluate("Paris").knownNonMatch, 1);
+    saveSidecar(SidecarStatus::Malformed, { });
+    EXPECT_EQ(evaluate("Paris").matched, 1);
+    EXPECT_EQ(evaluate("London").malformed, 1);
+    saveSidecar(SidecarStatus::Unavailable, { });
+    EXPECT_EQ(evaluate("London").unavailable, 1);
+    saveSidecar(SidecarStatus::Missing, { });
+    EXPECT_EQ(evaluate("London").knownNonMatch, 1);
+    EXPECT_EQ(evaluate("Paris").matched, 1);
+
+    session.reset();
+    for (const char* damage :
+        { "DROP TABLE descriptive_fts;", "UPDATE descriptive_search_version SET version = 2;",
+            "INSERT INTO descriptive_fts(descriptive_fts) VALUES ('delete-all');" }) {
+        {
+            SqliteDatabase database(temp.catalog);
+            database.execute(damage);
+        }
+        session = LibrarySession::open(temp.catalog);
+        EXPECT_EQ(evaluate("Paris").matched, 1) << damage;
+        EXPECT_EQ(evaluate("London").knownNonMatch, 1) << damage;
+        session.reset();
+    }
+    session = LibrarySession::open(temp.catalog);
+    {
+        SqliteDatabase database(temp.catalog);
+        database.execute("UPDATE asset_metadata SET discovery_version = discovery_version + 1;");
+    }
+    EXPECT_EQ(evaluate("Paris").unknown, 1);
+    {
+        SqliteCatalogRepository repo(temp.catalog);
+        saveFixture(repo, jpeg, { metadataValue(Field::Caption, "Paris") });
+        repo.setAssetMetadataUnavailable(jpeg, true);
+    }
+    EXPECT_EQ(evaluate("Paris").unavailable, 1);
+    {
+        SqliteDatabase database(temp.catalog);
+        database.execute("UPDATE assets SET content_hash = zeroblob(32);");
+    }
+    EXPECT_EQ(evaluate("Paris").unknown, 1);
+    EXPECT_EQ(evaluate("Paris").matched, 0);
+}
+
 TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
 {
     SqliteCatalogRepository catalog(SqliteDatabase::inMemory());
@@ -479,7 +645,11 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
             saveFixture(catalog, asset,
                 { metadataValue(Field::CameraMake, "NIKON"),
                     metadataValue(Field::CameraModel, i % 3 == 0 ? "D40" : "D50"),
-                    metadataValue(Field::Keyword, i % 2 == 0 ? "Street" : "Portrait") });
+                    metadataValue(Field::Keyword, i % 2 == 0 ? "Street" : "Portrait"),
+                    metadataValue(Field::Title, i % 4 == 0 ? "Winter sunset" : "City sunset"),
+                    metadataValue(Field::Caption, "Photographs from the river crossing"),
+                    metadataValue(Field::Creator, "Marta Szab\u00f3"),
+                    metadataValue(Field::Copyright, i % 101 == 0 ? "Archive" : "Contributor") });
     }
     CatalogPhotoFilter filter;
     filter.metadata = { "nikon", "D40", "street", { }, { } };
@@ -492,6 +662,26 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
     EXPECT_EQ(counts.matched, 1333);
     EXPECT_EQ(counts.unknown, 1000);
     EXPECT_EQ(counts.knownNonMatch, 7667);
+    filter.metadata = { };
+    for (const auto& [text, expected] :
+        std::array { std::pair { "sunset", 9000 }, std::pair { "sunset winter", 2000 },
+            std::pair { "Archive", 90 }, std::pair { "unrecorded", 0 } }) {
+        filter.metadata.descriptive = DescriptiveSearch(text);
+        const auto before = std::chrono::steady_clock::now();
+        const auto searchPage = catalog.listPhotoSummaries(100, { }, filter);
+        const auto afterPage = std::chrono::steady_clock::now();
+        const auto totals = catalog.metadataFilterCounts(filter);
+        const auto end = std::chrono::steady_clock::now();
+        using Micros = std::chrono::microseconds;
+        EXPECT_EQ(totals.matched, expected);
+        EXPECT_EQ(totals.knownNonMatch, 9000 - expected);
+        EXPECT_EQ(totals.unknown, 1000);
+        EXPECT_EQ(searchPage.size(), static_cast<std::size_t>(std::min(expected, 100)));
+        std::cout << "Descriptive search, 10,000 photos, [" << text << "], first page: "
+                  << std::chrono::duration_cast<Micros>(afterPage - before).count()
+                  << " us, exact counts: "
+                  << std::chrono::duration_cast<Micros>(end - afterPage).count() << " us\n";
+    }
     const auto micros = [](auto delta) {
         return std::chrono::duration_cast<std::chrono::microseconds>(delta).count();
     };

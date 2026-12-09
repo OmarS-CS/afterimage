@@ -13,6 +13,7 @@
 | Library source-thumbnail storage and recovery | [Library thumbnail cache](library-thumbnail-cache.md) |
 | Embedded JPEG EXIF, IPTC, and XMP | [Asset metadata](metadata.md) |
 | Representative Assets, comparison keys, and Library metadata filters | [Metadata filtering](metadata-filtering.md) |
+| Library descriptive metadata search and index recovery | [Descriptive search](descriptive-search.md) |
 | Qualified camera sample coverage | [RAW support](raw-support.md) |
 | Native RAW camera metadata and companion fallback | [RAW metadata](raw-metadata.md) |
 | Read-only lens evidence and RAW/JPEG lens resolution | [RAW lens identity](raw-lens-metadata.md) |

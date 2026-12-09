@@ -26,7 +26,7 @@ namespace darkroom {
         }
         const auto unavailable = [&] {
             if (!interrupted())
-                LibrarySession::open(catalog)->setAssetMetadataUnavailable(asset, true);
+                LibrarySession::open(catalog, false)->setAssetMetadataUnavailable(asset, true);
             return DiscoveredMetadata { MetadataStatus::Unavailable, { } };
         };
         std::error_code error;
@@ -43,7 +43,7 @@ namespace darkroom {
             const auto current = std::filesystem::canonical(asset.path(), error);
             return !error && current == resolved && readMoveSourceState(resolved) == before;
         };
-        auto session = LibrarySession::open(catalog);
+        auto session = LibrarySession::open(catalog, false);
         const auto container = raw ? MetadataContainer::Raw : MetadataContainer::Jpeg;
         const auto version = raw ? rawMetadataDiscoveryVersion : metadataDiscoveryVersion;
         const auto existing = retry ? std::nullopt : session->assetMetadata(asset.id());

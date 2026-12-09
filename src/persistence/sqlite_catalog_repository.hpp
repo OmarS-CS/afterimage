@@ -9,7 +9,8 @@ namespace darkroom {
 
     public:
         explicit SqliteCatalogRepository(SqliteDatabase database);
-        explicit SqliteCatalogRepository(const std::filesystem::path& existingCatalog);
+        explicit SqliteCatalogRepository(
+            const std::filesystem::path& existingCatalog, bool verifySearchIndex = true);
 
         void addPhotoWithAssets(const Photo& photo, const std::vector<Asset>& assets) override;
 

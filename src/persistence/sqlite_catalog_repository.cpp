@@ -100,16 +100,31 @@ namespace darkroom {
             " AND darkroom_metadata_key_v1(v.field, v.value) = ?10)"
             " WHEN m.jpeg_ready THEN " + metadataIndexProbe("m.jpeg_id", "17", "= ?10") + " END)";
 
+        constexpr auto descriptiveMatch
+            = "photos.id IN (SELECT photo_id FROM descriptive_documents WHERE rowid IN"
+              " (SELECT rowid FROM descriptive_fts WHERE descriptive_fts MATCH ?16))";
+
         std::string metadataEvaluationSql(const MetadataFilter& filter)
         {
-            if (filter.flatKeyword.empty())
-                return metadataCriteria;
-            return '(' + metadataCriteria + " AND " + keywordCriteria + ')';
+            auto result = filter.facetsActive() ? metadataCriteria : "1";
+            if (!filter.flatKeyword.empty())
+                result += " AND " + keywordCriteria;
+            if (!filter.descriptive.tokens().empty())
+                result += std::string(" AND (CASE WHEN ") + descriptiveMatch
+                    + " THEN 1 WHEN d.complete THEN 0 END)";
+            return result;
         }
 
         std::string metadataMatchSql(const MetadataFilter& filter)
         {
-            return filter.active() ? " AND " + metadataEvaluationSql(filter) : std::string { };
+            if (!filter.active())
+                return { };
+            auto result = filter.facetsActive() ? " AND " + metadataCriteria : std::string { };
+            if (!filter.flatKeyword.empty())
+                result += " AND " + keywordCriteria;
+            if (!filter.descriptive.tokens().empty())
+                result += std::string(" AND ") + descriptiveMatch;
+            return result;
         }
 
         const char* metadataSourcesJoin(const MetadataFilter& filter)
@@ -117,8 +132,9 @@ namespace darkroom {
             if (!filter.flatKeyword.empty())
                 return " JOIN photo_metadata_sources_v3 m ON m.photo_id = photos.id"
                        " JOIN photo_xmp_v1 s ON s.photo_id = photos.id";
-            return filter.active() ? " JOIN photo_metadata_sources_v3 m ON m.photo_id = photos.id"
-                                   : "";
+            return filter.facetsActive()
+                ? " JOIN photo_metadata_sources_v3 m ON m.photo_id = photos.id"
+                : "";
         }
 
         void bindMetadataFilter(SqliteStatement& query, const MetadataFilter& filter)
@@ -136,6 +152,16 @@ namespace darkroom {
             bindTextKey(8, filter.cameraMake);
             bindTextKey(9, filter.cameraModel);
             bindTextKey(10, filter.flatKeyword);
+            if (!filter.descriptive.tokens().empty()) {
+                std::string expression;
+                for (const auto& token : filter.descriptive.tokens()) {
+                    // Only tokens from Darkroom's letter/mark/number tokenizer reach MATCH.
+                    if (!expression.empty())
+                        expression += " AND ";
+                    expression += '"' + token + '"';
+                }
+                query.bindText(16, expression);
+            }
             if (!filter.fromDate.empty() || !filter.throughDate.empty()) {
                 const std::string from = filter.fromDate.empty() ? "0001-01-01" : filter.fromDate;
                 const std::string through
@@ -435,11 +461,14 @@ namespace darkroom {
     {
     }
 
-    SqliteCatalogRepository::SqliteCatalogRepository(const std::filesystem::path& existingCatalog)
+    SqliteCatalogRepository::SqliteCatalogRepository(
+        const std::filesystem::path& existingCatalog, bool verifySearchIndex)
         : SqliteCatalogRepository {
               SqliteDatabase { existingCatalog, SqliteOpenMode::OpenExisting }, true
           }
     {
+        if (verifySearchIndex)
+            verifyDescriptiveSearchIndex(database_);
     }
 
     SqliteCatalogRepository::SqliteCatalogRepository(SqliteDatabase database, bool requireExisting)
@@ -842,13 +871,25 @@ namespace darkroom {
         auto query = database_.prepare(std::string { R"sql(
             SELECT evaluation, count(*) FROM (
                 SELECT CASE evaluation WHEN 1 THEN 0 WHEN 0 THEN 1 ELSE
-                    CASE WHEN jpeg_unavailable OR (?15 AND raw_unavailable) THEN 3
-                         WHEN jpeg_malformed OR (?15 AND raw_malformed) THEN 4 ELSE 2 END
+                    CASE WHEN jpeg_unavailable OR (?15 AND raw_unavailable)
+                                   OR search_unavailable THEN 3
+                         WHEN jpeg_malformed OR (?15 AND raw_malformed)
+                                   OR search_malformed THEN 4 ELSE 2 END
                     END AS evaluation
                 FROM (
-                    SELECT m.jpeg_unavailable, m.raw_unavailable, m.jpeg_malformed, m.raw_malformed, )sql" }
+                    SELECT )sql" }
+            + (filter.metadata.facetsActive()
+                    ? "m.jpeg_unavailable, m.raw_unavailable, m.jpeg_malformed, m.raw_malformed, "
+                    : "0 AS jpeg_unavailable, 0 AS raw_unavailable, 0 AS jpeg_malformed,"
+                      " 0 AS raw_malformed, ")
+            + (filter.metadata.descriptive.tokens().empty()
+                    ? "0 AS search_unavailable, 0 AS search_malformed, "
+                    : "d.unavailable AS search_unavailable, d.malformed AS search_malformed, ")
             + metadataEvaluationSql(filter.metadata) + " AS evaluation FROM photos"
             + metadataSourcesJoin(filter.metadata)
+            + (filter.metadata.descriptive.tokens().empty()
+                    ? ""
+                    : " LEFT JOIN descriptive_documents d ON d.photo_id = photos.id")
             + " WHERE 1" + photoFilterSql + ")) GROUP BY evaluation");
         query.bindInt(15,
             !filter.metadata.cameraMake.empty() || !filter.metadata.cameraModel.empty()

@@ -57,6 +57,4 @@ The review keeps the active catalog attached and pauses imports in the current w
 
 Rollback is best-effort and process-local. An already-open writer can still modify a Linux source between the final check and unlink. An external change to a destination after the post-commit check can still race source cleanup. The journal describes process interruptions and does not flush managed file data or directory metadata for power-loss durability.
 
-## Next phase for review
-
-Proposed next is Library descriptive metadata search over persisted title, caption, creator, and copyright. Review field scope, exact versus token-based matching, Unicode comparison, and how the UI should distinguish a known non-match from metadata that has not been discovered.
+The Library can search persisted descriptive metadata after normal discovery. [Descriptive search](descriptive-search.md)

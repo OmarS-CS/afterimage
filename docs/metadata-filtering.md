@@ -31,3 +31,5 @@ Schema 13 adds `asset_metadata_key_v1`, a partial expression index over the four
 The versioned SQL key function and index define which comparison semantics a database contains. A future Unicode or key-policy change requires a new version and a transactional index rebuild. Pages use indexed membership checks before the page limit, and exact counts evaluate the culling-qualified Photo set in the database. [Qualification](testing.md)
 
 See [XMP association, precedence, and the next phase](xmp-sidecars.md).
+
+[Descriptive search](descriptive-search.md) adds a plain-text constraint across four resolved descriptive fields. It combines with facets and uses the same Unknown accounting and Photo order.

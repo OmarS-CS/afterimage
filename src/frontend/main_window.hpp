@@ -172,6 +172,7 @@ namespace darkroom::frontend {
         std::array<QLineEdit*, 5> metadataInputs_ { };
         QWidget* metadataFilters_ { nullptr };
         QPushButton* metadataFilterToggle_ { nullptr };
+        QLineEdit* descriptiveSearch_ { nullptr };
         QCheckBox* filterFavourites_;
         QComboBox* filterPickState_;
         QComboBox* photoRating_;

@@ -764,6 +764,21 @@ namespace darkroom::frontend {
         metadataFilterToggle_->setCheckable(true);
         filters->addWidget(metadataFilterToggle_);
         filters->addStretch();
+        descriptiveSearch_ = new QLineEdit(photoFilters_);
+        descriptiveSearch_->setObjectName(QStringLiteral("descriptiveMetadataSearch"));
+        descriptiveSearch_->setAccessibleName(tr("Search descriptive metadata"));
+        descriptiveSearch_->setPlaceholderText(tr("Search title, caption, creator, copyright"));
+        descriptiveSearch_->setClearButtonEnabled(true);
+        auto* search = new QPushButton(tr("Search"), photoFilters_);
+        filters->addWidget(descriptiveSearch_, 1);
+        filters->addWidget(search);
+        connect(
+            descriptiveSearch_, &QLineEdit::returnPressed, this, &MainWindow::applyPhotoFilters);
+        connect(search, &QPushButton::clicked, this, &MainWindow::applyPhotoFilters);
+        connect(descriptiveSearch_, &QLineEdit::textEdited, this, [this](const QString& value) {
+            if (value.isEmpty())
+                applyPhotoFilters();
+        });
         metadataFilters_ = new QWidget(photoFilters_);
         auto* metadataLayout = new QGridLayout(metadataFilters_);
         metadataLayout->setContentsMargins(0, 0, 0, 0);
@@ -949,6 +964,7 @@ namespace darkroom::frontend {
             &metadata.flatKeyword, &metadata.fromDate, &metadata.throughDate };
         for (std::size_t i = 0; i < values.size(); ++i)
             metadataInputs_[i]->setText(QString::fromStdString(*values[i]));
+        descriptiveSearch_->setText(QString::fromStdString(metadata.descriptive.query()));
     }
 
     void MainWindow::applyPhotoFilters()
@@ -968,8 +984,9 @@ namespace darkroom::frontend {
         const auto input = [&](std::size_t index) {
             return metadataInputs_[index]->text().toUtf8().toStdString();
         };
-        filter.metadata = { input(0), input(1), input(2), input(3), input(4) };
         try {
+            filter.metadata = { input(0), input(1), input(2), input(3), input(4),
+                DescriptiveSearch(descriptiveSearch_->text().toUtf8().toStdString()) };
             const auto* selected = photoModel_->photoAt(photoList_->currentIndex());
             std::optional<PhotoId> preferred;
             auto limit = pageSize;
