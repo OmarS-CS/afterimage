@@ -35,6 +35,7 @@ namespace darkroom::frontend {
     class AssetMetadataView;
     class CatalogPhotoModel;
     class ImportWorker;
+    struct MetadataBatchUiState;
     class PhotoHistogramView;
     class PhotoPreviewLoader;
     class PhotoPreviewView;
@@ -75,6 +76,13 @@ namespace darkroom::frontend {
         void reviewImportRecovery();
         void refreshRecoveryNotice();
         void updateImportControls();
+        void startMetadataBatch();
+        void startPendingMetadataBatch();
+        void cancelMetadataBatch();
+        void finishMetadataBatch();
+        void refreshAfterMetadataBatch();
+        void updateMetadataBatchControls();
+        void showMetadataBatchDetails();
         void showAllPhotos();
         void showCatalogPage(std::vector<CatalogPhotoSummary> photos,
             std::uint32_t limit = pageSize, const std::optional<PhotoId>& preferred = { },
@@ -121,6 +129,10 @@ namespace darkroom::frontend {
         QThread* relinkWorker_ { nullptr };
         QThread* exportWorker_ { nullptr };
         QThread* editSaveWorker_ { nullptr };
+        QThread* metadataBatchWorker_ { nullptr };
+        std::shared_ptr<MetadataBatchUiState> metadataBatch_;
+        bool metadataBatchWaiting_ { false };
+        bool metadataRefreshPending_ { false };
         std::vector<Asset> displayedAssets_;
         std::optional<VariantKey> editVariant_;
         std::optional<EditRecipe> selectedRecipe_;
@@ -173,6 +185,11 @@ namespace darkroom::frontend {
         QPushButton* gridViewButton_;
         QProgressBar* importProgress_;
         QPushButton* cancelImport_;
+        QPushButton* discoverSelectedMetadata_ { nullptr };
+        QPushButton* cancelMetadata_ { nullptr };
+        QPushButton* metadataBatchDetails_ { nullptr };
+        QLabel* metadataBatchStatus_ { nullptr };
+        QTimer* metadataProgressTimer_ { nullptr };
         QTimer* progressTimer_;
         QWidget* photoFilters_;
         QWidget* cullingControls_;

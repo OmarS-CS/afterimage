@@ -45,12 +45,20 @@ namespace darkroom {
             const CollectionId& id, const std::vector<PhotoId>& photos) override;
         [[nodiscard]] std::int64_t collectionPhotoCount(const CollectionId& id) override;
         void setAssetMetadataUnavailable(const Asset& asset, bool unavailable) override;
+        [[nodiscard]] bool isAssetMetadataUnavailable(const AssetId& id) override;
 
         [[nodiscard]] std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) override;
         [[nodiscard]] std::optional<AssetMetadataSnapshot> findAssetMetadata(
             const AssetId& id) override;
         [[nodiscard]] std::optional<AssetId> metadataJpeg(
             const PhotoId& id, bool ready = false) override;
+        [[nodiscard]] std::optional<PhotoMetadataContributors> metadataContributors(
+            const PhotoId& id) override;
+        [[nodiscard]] bool commitPhotoMetadata(const PhotoId& id,
+            const PhotoMetadataContributors& expected,
+            const std::vector<EmbeddedMetadataUpdate>& embedded,
+            const std::optional<SidecarSnapshot>& sidecar,
+            const std::function<bool()>& stillCurrent) override;
         [[nodiscard]] PhotoLensMetadata resolvedLensMetadata(const PhotoId& id) override;
         [[nodiscard]] std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId& id) override;
@@ -75,6 +83,8 @@ namespace darkroom {
 
         std::optional<CatalogDuplicate> writePhotoWithAssets(
             const Photo& photo, const std::vector<Asset>& assets, bool rejectExistingContent);
+        void writeSidecarMetadata(const Asset& asset, const SidecarSnapshot& snapshot);
+        void writeAssetMetadata(const Asset& asset, const AssetMetadataSnapshot& snapshot);
 
         SqliteDatabase database_;
     };

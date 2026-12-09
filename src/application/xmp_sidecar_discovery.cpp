@@ -25,65 +25,94 @@ namespace darkroom {
         }
     }
 
-    void discoverXmpSidecar(LibrarySession& session, const Asset& asset, bool retry,
-        const std::function<bool()>& cancelled)
+    SidecarMetadataObservation observeXmpSidecar(LibrarySession& session, const Asset& asset,
+        bool retry, const std::function<bool()>& cancelled)
     {
+        SidecarMetadataObservation observation;
+        observation.stillCurrent = [] { return true; };
         const auto type = classifyPhotoFile(asset.path());
         if (type != PhotoFileType::Raw && type != PhotoFileType::Jpeg)
-            return;
+            return observation;
         const auto interrupted = [&] { return cancelled && cancelled(); };
         const auto previous = session.sidecarMetadata(asset);
         const auto previousPath = previous ? previous->path : fs::path { };
         const auto association = inspectXmpAssociation(asset.path(), previousPath, cancelled);
-        const auto save = [&](SidecarMetadata data, std::optional<FileHash> digest = { }) {
-            if (!interrupted())
-                session.saveSidecarMetadata(asset,
-                    { association.path, std::move(digest), sidecarDiscoveryVersion,
-                        std::move(data) });
+        observation.path = association.path;
+        observation.status = association.status;
+        const auto before = association.status == SidecarStatus::Ready
+            ? sidecarFileState(association.path)
+            : std::nullopt;
+        observation.stillCurrent
+            = [image = asset.path(), previousPath, association, before, cancelled] {
+                  return inspectXmpAssociation(image, previousPath, cancelled) == association
+                      && (association.status != SidecarStatus::Ready
+                          || sidecarFileState(association.path) == before);
+              };
+        const auto stage = [&](SidecarMetadata data, std::optional<FileHash> digest = { }) {
+            observation.status = data.status;
+            if (retry || !previous || previous->path != association.path
+                || previous->contentHash != digest
+                || previous->discoveryVersion != sidecarDiscoveryVersion
+                || previous->metadata.status != data.status || observation.parsed) {
+                observation.replacement = SidecarSnapshot { association.path, std::move(digest),
+                    sidecarDiscoveryVersion, std::move(data) };
+            }
         };
+        if (interrupted())
+            return observation;
         if (association.status != SidecarStatus::Ready) {
             if (previous || association.status == SidecarStatus::Ambiguous)
-                save({ association.status, { } });
-            return;
+                stage({ association.status, { } });
+            return observation;
         }
-        const auto before = sidecarFileState(association.path);
         if (!before) {
-            save({ SidecarStatus::Unavailable, { } });
-            return;
+            stage({ SidecarStatus::Unavailable, { } });
+            return observation;
         }
         if (before->size > maxMetadataHeaderBytes) {
-            save({ SidecarStatus::Malformed, { } });
-            return;
+            stage({ SidecarStatus::Malformed, { } });
+            return observation;
         }
         std::string bytes(static_cast<std::size_t>(before->size), '\0');
         std::ifstream input(association.path, std::ios::binary);
         if (!input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))
             || input.peek() != std::char_traits<char>::eof() || input.bad()) {
-            save({ SidecarStatus::Unavailable, { } });
-            return;
+            stage({ SidecarStatus::Unavailable, { } });
+            return observation;
         }
         const auto digest = hashBytes(bytes.data(), bytes.size());
-        const auto stable = [&] {
-            if (interrupted() || !(sidecarFileState(association.path) == before))
-                return false;
-            const auto current = inspectXmpAssociation(asset.path(), previousPath, cancelled);
-            return current.status == SidecarStatus::Ready && current.path == association.path;
-        };
-        if (!stable()) {
-            save({ SidecarStatus::Unavailable, { } });
-            return;
-        }
+        if (interrupted() || !observation.stillCurrent())
+            return observation;
         if (!retry && previous && previous->path == association.path
             && previous->contentHash == digest
             && previous->discoveryVersion == sidecarDiscoveryVersion
             && (previous->metadata.status == SidecarStatus::Ready
-                || previous->metadata.status == SidecarStatus::Malformed))
+                || previous->metadata.status == SidecarStatus::Malformed)) {
+            observation.status = previous->metadata.status;
+            observation.reused = true;
+            return observation;
+        }
+        observation.parsed = true;
+        stage(readXmpSidecar(bytes), digest);
+        return observation;
+    }
+
+    void discoverXmpSidecar(LibrarySession& session, const Asset& asset, bool retry,
+        const std::function<bool()>& cancelled)
+    {
+        const auto observation = observeXmpSidecar(session, asset, retry, cancelled);
+        const bool current = observation.stillCurrent();
+        if (cancelled && cancelled())
             return;
-        auto parsed = readXmpSidecar(bytes);
-        if (stable())
-            save(std::move(parsed), digest);
-        else
-            save({ SidecarStatus::Unavailable, { } });
+        if (!current) {
+            if (!observation.path.empty())
+                session.saveSidecarMetadata(asset,
+                    { observation.path, { }, sidecarDiscoveryVersion,
+                        { SidecarStatus::Unavailable, { } } });
+        }
+        else if (observation.replacement) {
+            session.saveSidecarMetadata(asset, *observation.replacement);
+        }
     }
 
     void applyXmpSidecar(DiscoveredMetadata& embedded, const SidecarSnapshot& snapshot)

@@ -321,3 +321,30 @@ Validation started from commit `63d8258`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 205 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 206 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching runtime | 203 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Batch metadata discovery validation
+
+The batch tests cover RAW primary, representative JPEG, and sidecar selection, with ambiguity and lower-priority companions. They assert parser counts, independent revision invalidation, preservation of partial results, and rollback after cancellation, stale revision, or injected catalog failure. They query camera facets, flat keywords, descriptive search and capture ordering after publication. The Qt lifecycle test changes scope, selection criteria and order during a batch, checks captured IDs and the final refresh, and verifies surviving selection, Variant and export authorization. The native fixture compares exact float pixels and original bytes before and after discovery. The source-safety fixtures compare JPEG, RAW and XMP contents. [Batch design](metadata-batch.md)
+
+Run the backend benchmark with `--gtest_filter=MetadataDiscoveryBatch.MeasuresSelectedWorkAndFinalQuery`. It selects 100 or 1,000 Photos, measures a cold JPEG pass and an unchanged pass, and then changes one JPEG and one sidecar and makes one image unavailable. The final-query timing covers one page, exact counts and a camera facet suggestion using collection scope and capture-date ordering. The native Qt lifecycle fixture adds a 100-Photo mixed DNG/JPEG/XMP batch and repeats it with current snapshots. Its final-query measurement covers a capture-sorted keyword page and exact counts.
+
+Observed Release results report batch wall time and final repository query time in each platform cell. Fixture creation and Qt repaint are outside the measurements. Fixtures use small synthetic files, so revalidating larger sources will take longer. The Windows measurements ran alongside other Release tests.
+
+| Fixture | Photos | Snapshots reused | JPEG / RAW / XMP parses | Windows 11 x86 | Windows 11 x64 | Ubuntu x64 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold JPEG | 100 | 0 | 100/0/0 | 3.82 s / 64.1 ms | 6.53 s / 86.3 ms | 0.94 s / 18.9 ms |
+| All current | 100 | 100 | 0/0/0 | 1.17 s / 69.2 ms | 2.02 s / 107.6 ms | 0.24 s / 19.2 ms |
+| Mostly current, changes and unavailable | 100 | 98 | 1/0/1 | 1.19 s / 64.8 ms | 1.70 s / 75.1 ms | 0.27 s / 19.4 ms |
+| Cold JPEG | 1,000 | 0 | 1000/0/0 | 35.70 s / 137.4 ms | 51.20 s / 115.5 ms | 10.36 s / 40.5 ms |
+| All current | 1,000 | 1,000 | 0/0/0 | 12.41 s / 167.0 ms | 11.05 s / 155.1 ms | 2.50 s / 42.8 ms |
+| Mostly current, changes and unavailable | 1,000 | 998 | 1/0/1 | 15.06 s / 138.4 ms | 11.63 s / 105.3 ms | 2.43 s / 43.3 ms |
+| Mixed DNG/JPEG/XMP, cold | 100 | 0 | 75/50/25 | 5.97 s / 126.2 ms | 4.59 s / 63.9 ms | 1.23 s / 22.6 ms |
+| Mixed DNG/JPEG/XMP, current | 100 | 150 | 0/0/0 | 2.19 s / 92.2 ms | 1.50 s / 66.0 ms | 0.34 s / 22.3 ms |
+
+Validation started from commit `788f88c`.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 210 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching Qt 5.15.19 runtime | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

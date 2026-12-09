@@ -64,12 +64,23 @@ namespace darkroom::frontend {
         start();
     }
 
+    void AssetMetadataView::pauseDiscovery(bool paused)
+    {
+        paused_ = paused;
+        if (paused_) {
+            pending_ = false;
+            retryButton_->hide();
+            if (active_)
+                active_->requestInterruption();
+        }
+    }
+
     void AssetMetadataView::start(bool retry)
     {
         values_->clear();
         values_->hide();
         retryButton_->hide();
-        if (active_) {
+        if (active_ && !paused_) {
             active_->requestInterruption();
             pending_ = true;
             retry_ = retry;
@@ -80,16 +91,20 @@ namespace darkroom::frontend {
             return;
         }
         show();
-        if (!discover_ && !retry) {
+        if (paused_ || (!discover_ && !retry)) {
             if (cached_) {
                 showResult(*cached_);
+                if (paused_)
+                    retryButton_->hide();
                 if (cached_->status == MetadataStatus::Ready)
                     status_->setText(
                         tr("Saved metadata for %1").arg(displayPath(asset_->path().filename())));
             }
             else {
-                status_->setText(tr("Use Refresh metadata to discover this photo’s metadata."));
-                retryButton_->show();
+                status_->setText(paused_
+                        ? tr("Batch metadata discovery is running.")
+                        : tr("Use Refresh metadata to discover this photo’s metadata."));
+                retryButton_->setVisible(!paused_);
             }
             return;
         }
@@ -125,7 +140,10 @@ namespace darkroom::frontend {
             worker->wait();
             worker->deleteLater();
             active_ = nullptr;
-            if (pending_) {
+            if (paused_) {
+                discoveryFinished_();
+            }
+            else if (pending_) {
                 pending_ = false;
                 start(retry_);
             }

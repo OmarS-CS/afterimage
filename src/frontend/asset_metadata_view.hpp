@@ -19,6 +19,8 @@ namespace darkroom::frontend {
         void showAsset(std::filesystem::path catalog, std::optional<Asset> asset,
             bool discover = true, std::optional<DiscoveredMetadata> cached = { },
             bool resolvePhoto = false, std::optional<Asset> companion = { });
+        void pauseDiscovery(bool paused);
+        [[nodiscard]] bool discoveryRunning() const noexcept { return active_ != nullptr; }
 
     private:
         void start(bool retry = false);
@@ -35,6 +37,7 @@ namespace darkroom::frontend {
         bool pending_ { false };
         bool retry_ { false };
         bool discover_ { true };
+        bool paused_ { false };
         std::optional<DiscoveredMetadata> cached_;
         std::function<void()> discoveryFinished_;
     };

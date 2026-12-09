@@ -20,6 +20,6 @@ Changing sort keeps a still-visible selected Photo and Variant, along with the e
 
 Schema 20 builds `photo_capture_order_v1` from the persisted v3 Photo metadata resolver. The derived projection stores one row per Photo, a local key, and a generated dated/undated bucket. Its oldest and newest indexes cover bucket, timestamp direction, and ascending Photo ID. Collection scope uses the existing membership index. The migration and subsequent refreshes read persisted metadata only. Changes to Asset observations and relevant metadata refresh the affected Photo in the same SQLite transaction. Future resolver or sort-key changes can rebuild the projection in a versioned migration. [Qualification](testing.md#library-capture-date-sorting-validation)
 
-## Next phase for review
+## Refreshing capture dates
 
-Propose explicit Library batch metadata discovery for a selected set of Photos. Review which Assets and sidecars to inspect, whether existing snapshots may be reused, cancellation and per-Photo error reporting, and how a completed batch refreshes the active search, facets, and chronology.
+The selected-Photo discovery command refreshes capture-date keys through the existing resolver and updates the active chronology when the batch stops. [Batch metadata discovery](metadata-batch.md)

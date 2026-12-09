@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "asset_metadata_view.hpp"
 #include "application/asset_metadata_discovery.hpp"
+#include "application/metadata_discovery_batch.hpp"
 #include "catalog_photo_model.hpp"
 #include "import_preview_dialog.hpp"
 #include "import_recovery_dialog.hpp"
@@ -48,12 +49,20 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
 #include <exception>
 #include <set>
 #include <system_error>
 #include <utility>
 
 namespace darkroom::frontend {
+
+    struct MetadataBatchUiState final {
+        std::size_t total {};
+        std::atomic<std::size_t> processed { 0 };
+        std::atomic<bool> stop { false };
+        MetadataBatchResult result;
+    };
 
     namespace {
         struct RelinkOutcome final {
@@ -98,7 +107,9 @@ namespace darkroom::frontend {
           assetList_ { new QTreeWidget { browser_ } },
           assetMetadata_ { new AssetMetadataView { browser_,
               [this] {
-                  if (photoFilter_.metadata.active())
+                  if (metadataBatchWorker_)
+                      startPendingMetadataBatch();
+                  else if (photoFilter_.metadata.active())
                       applyPhotoFilters();
               } } },
           relinkAssetButton_ { new QPushButton { tr("Relink Missing Asset..."), browser_ } },
@@ -192,6 +203,10 @@ namespace darkroom::frontend {
         browserActions->addWidget(showAllPhotos_);
         recoveryNotice_->setObjectName(QStringLiteral("importRecoveryNotice"));
         browserActions->addWidget(recoveryNotice_);
+        discoverSelectedMetadata_ = new QPushButton(tr("Discover Selected Metadata"), browser_);
+        discoverSelectedMetadata_->setObjectName(QStringLiteral("discoverSelectedMetadata"));
+        browserActions->addWidget(discoverSelectedMetadata_);
+        connect(discoverSelectedMetadata_, &QPushButton::clicked, this, &MainWindow::startMetadataBatch);
         browserActions->addStretch();
         browserLayout->addLayout(browserActions);
         connect(previewButton, &QPushButton::clicked, previewImportAction_, &QAction::trigger);
@@ -207,6 +222,25 @@ namespace darkroom::frontend {
         progress->addWidget(importProgress_, 1);
         progress->addWidget(cancelImport_);
         browserLayout->addLayout(progress);
+        auto* metadataProgress = new QHBoxLayout;
+        metadataBatchStatus_ = new QLabel(browser_);
+        metadataBatchStatus_->setTextFormat(Qt::PlainText);
+        metadataBatchStatus_->setWordWrap(true);
+        metadataBatchStatus_->setObjectName(QStringLiteral("metadataBatchStatus"));
+        metadataBatchStatus_->hide();
+        cancelMetadata_ = new QPushButton(tr("Cancel Discovery"), browser_);
+        cancelMetadata_->setObjectName(QStringLiteral("cancelMetadataBatch"));
+        metadataBatchDetails_ = new QPushButton(tr("Details..."), browser_);
+        metadataBatchDetails_->setObjectName(QStringLiteral("metadataBatchDetails"));
+        metadataProgress->addWidget(metadataBatchStatus_, 1);
+        metadataProgress->addWidget(cancelMetadata_);
+        metadataProgress->addWidget(metadataBatchDetails_);
+        browserLayout->addLayout(metadataProgress);
+        metadataProgressTimer_ = new QTimer(this);
+        metadataProgressTimer_->setInterval(100);
+        connect(metadataProgressTimer_, &QTimer::timeout, this, &MainWindow::updateMetadataBatchControls);
+        connect(cancelMetadata_, &QPushButton::clicked, this, &MainWindow::cancelMetadataBatch);
+        connect(metadataBatchDetails_, &QPushButton::clicked, this, &MainWindow::showMetadataBatchDetails);
         connect(cancelImport_, &QPushButton::clicked, this, [this] {
             if (!importWorker_) {
                 return;
@@ -399,6 +433,10 @@ namespace darkroom::frontend {
     MainWindow::~MainWindow()
     {
         previewLoader_->clear();
+        if (metadataBatchWorker_) {
+            metadataBatch_->stop.store(true);
+            metadataBatchWorker_->wait();
+        }
         if (importWorker_) {
             importWorker_->requestInterruption();
             importWorker_->wait();
@@ -426,8 +464,10 @@ namespace darkroom::frontend {
             event->ignore();
             return;
         }
-        if (exportWorker_ || editSaveWorker_) {
+        if (exportWorker_ || editSaveWorker_ || metadataBatchWorker_) {
             closeWhenIdle_ = true;
+            if (metadataBatchWorker_)
+                cancelMetadataBatch();
             if (exportWorker_) {
                 exportWorker_->requestInterruption();
             }
@@ -439,7 +479,7 @@ namespace darkroom::frontend {
 
     void MainWindow::closeIfReady()
     {
-        if (closeWhenIdle_ && !editSaveWorker_ && !exportWorker_) {
+        if (closeWhenIdle_ && !editSaveWorker_ && !exportWorker_ && !metadataBatchWorker_) {
             closeWhenIdle_ = false;
             close();
         }
@@ -462,10 +502,13 @@ namespace darkroom::frontend {
 
     void MainWindow::closeCatalog()
     {
-        if (catalogBusy()) {
+        if (catalogBusy() || metadataBatchWorker_) {
             return;
         }
         library_.reset();
+        metadataBatch_.reset();
+        metadataRefreshPending_ = false;
+        metadataBatchStatus_->hide();
         thumbnailDelegate_->setCatalog({ });
         pendingImport_.reset();
         photoFilter_ = { };
@@ -482,6 +525,8 @@ namespace darkroom::frontend {
 
     QString MainWindow::changeCatalog(const QString& path, CatalogOperation operation)
     {
+        if (metadataBatchWorker_)
+            return tr("Wait for metadata discovery to finish before changing catalogs.");
         if (reviewingRecovery_) {
             return tr("Close Import Recovery before changing catalogs.");
         }
@@ -530,6 +575,9 @@ namespace darkroom::frontend {
         }
 
         library_ = std::move(replacement);
+        metadataBatch_.reset();
+        metadataRefreshPending_ = false;
+        metadataBatchStatus_->hide();
         thumbnailDelegate_->setCatalog(catalogPath());
         pendingImport_.reset();
         photoFilter_ = { };
@@ -591,7 +639,7 @@ namespace darkroom::frontend {
 
     void MainWindow::previewImport(const QStringList& paths)
     {
-        if (!library_ || catalogBusy() || paths.isEmpty()) {
+        if (!library_ || catalogBusy() || metadataBatchWorker_ || paths.isEmpty()) {
             return;
         }
 
@@ -1084,6 +1132,7 @@ namespace darkroom::frontend {
         collectionActions_[2]->setEnabled(manual);
         collectionActions_[3]->setEnabled(selected && !collections_.empty());
         collectionActions_[4]->setEnabled(manual && selected);
+        updateMetadataBatchControls();
     }
 
     void MainWindow::manageCollection(CollectionAction action)
@@ -1291,17 +1340,165 @@ namespace darkroom::frontend {
         photoList_->setCurrentIndex(photoModel_->index(0, 0));
     }
 
+    void MainWindow::startMetadataBatch()
+    {
+        if (!library_ || catalogBusy() || showingImported_ || metadataBatchWorker_)
+            return;
+        auto selected = metadataBatchSelection(selectedPhotoIds());
+        if (selected.empty())
+            return;
+        auto state = std::make_shared<MetadataBatchUiState>();
+        state->total = selected.size();
+        metadataBatch_ = state;
+        metadataBatchWorker_ = QThread::create(
+            [state, catalog = library_->catalogPath(), selected = std::move(selected)]() mutable {
+                try {
+                    if (state->stop.load()) {
+                        state->result.selected = state->total;
+                        state->result.cancelled = true;
+                        return;
+                    }
+                    auto session = LibrarySession::open(catalog, false);
+                    state->result = discoverSelectedMetadata(*session, std::move(selected),
+                        [state] { return state->stop.load(); },
+                        [state](std::size_t count) { state->processed.store(count); });
+                }
+                catch (const std::exception& error) {
+                    state->result.selected = state->total;
+                    state->result.fatalError = error.what();
+                }
+            });
+        metadataBatchWorker_->setParent(this);
+        connect(metadataBatchWorker_, &QThread::finished, this, &MainWindow::finishMetadataBatch);
+        metadataBatchWaiting_ = true;
+        assetMetadata_->pauseDiscovery(true);
+        metadataProgressTimer_->start();
+        updateImportControls();
+        startPendingMetadataBatch();
+    }
+
+    void MainWindow::startPendingMetadataBatch()
+    {
+        if (metadataBatchWaiting_ && !assetMetadata_->discoveryRunning()) {
+            metadataBatchWaiting_ = false;
+            metadataBatchWorker_->start();
+        }
+    }
+
+    void MainWindow::cancelMetadataBatch()
+    {
+        if (metadataBatchWorker_) {
+            metadataBatch_->stop.store(true);
+            updateMetadataBatchControls();
+        }
+    }
+
+    void MainWindow::updateMetadataBatchControls()
+    {
+        const bool running = metadataBatchWorker_ != nullptr;
+        discoverSelectedMetadata_->setEnabled(library_ && !catalogBusy() && !showingImported_
+            && !running && photoList_->selectionModel()->hasSelection());
+        cancelMetadata_->setVisible(running);
+        metadataBatchDetails_->setVisible(!running && metadataBatch_
+            && (!metadataBatch_->result.diagnostics.empty() || !metadataBatch_->result.fatalError.empty()));
+        if (running) {
+            const bool stopping = metadataBatch_->stop.load();
+            const auto done = metadataBatch_->processed.load();
+            cancelMetadata_->setEnabled(!stopping);
+            metadataBatchStatus_->setText((stopping
+                    ? tr("Stopping metadata discovery. %1 of %2 processed, %3 remaining.")
+                    : tr("Discovering metadata. %1 of %2 processed, %3 remaining."))
+                .arg(static_cast<qulonglong>(done))
+                .arg(static_cast<qulonglong>(metadataBatch_->total))
+                .arg(static_cast<qulonglong>(metadataBatch_->total - done)));
+            metadataBatchStatus_->show();
+        }
+    }
+
+    void MainWindow::finishMetadataBatch()
+    {
+        metadataBatchWorker_->wait();
+        metadataBatchWorker_->deleteLater();
+        metadataBatchWorker_ = nullptr;
+        metadataProgressTimer_->stop();
+        assetMetadata_->pauseDiscovery(false);
+        const auto& result = metadataBatch_->result;
+        const auto heading = !result.fatalError.empty() ? tr("Metadata discovery stopped.")
+            : result.cancelled ? tr("Metadata discovery cancelled.")
+                               : tr("Metadata discovery complete.");
+        metadataBatchStatus_->setText(heading + QLatin1Char(' ')
+            + tr("%1 of %2 processed. %3 current, %4 refreshed, %5 with warnings, %6 failed, %7 remaining.")
+                  .arg(static_cast<qulonglong>(result.processed()))
+                  .arg(static_cast<qulonglong>(result.selected))
+                  .arg(static_cast<qulonglong>(result.current))
+                  .arg(static_cast<qulonglong>(result.refreshed))
+                  .arg(static_cast<qulonglong>(result.partial))
+                  .arg(static_cast<qulonglong>(result.failed))
+                  .arg(static_cast<qulonglong>(result.remaining())));
+        metadataRefreshPending_ = true;
+        updateImportControls();
+        closeIfReady();
+    }
+
+    void MainWindow::refreshAfterMetadataBatch()
+    {
+        metadataRefreshPending_ = false;
+        try {
+            const QScopedValueRollback<bool> noDiscovery(suppressMetadataDiscovery_, true);
+            const auto selected = editVariant_;
+            reloadPhotoScope(photoFilter_);
+            if (editVariant_ == selected)
+                refreshAssetMetadata();
+            if (metadataFilterToggle_->isChecked())
+                refreshMetadataFacetOptions();
+        }
+        catch (const std::exception& error) {
+            statusBar()->showMessage(tr("Could not refresh Library metadata. %1")
+                .arg(QString::fromUtf8(error.what())), 7000);
+        }
+    }
+
+    void MainWindow::showMetadataBatchDetails()
+    {
+        if (metadataBatchWorker_ || !metadataBatch_)
+            return;
+        const auto& result = metadataBatch_->result;
+        QStringList details;
+        if (!result.fatalError.empty()) {
+            if (result.fatalPhoto)
+                details << tr("Catalog failure at Photo %1.").arg(QString::fromStdString(result.fatalPhoto->toString()));
+            details << QString::fromUtf8(result.fatalError.c_str());
+        }
+        const std::array issues { tr("Photo was deleted"), tr("Unsupported metadata source"),
+            tr("Source unavailable"), tr("Malformed embedded metadata"), tr("Sidecar unavailable"),
+            tr("Malformed sidecar"), tr("Ambiguous sidecar association"), tr("Source or catalog revision changed") };
+        for (const auto& diagnostic : result.diagnostics) {
+            auto line = tr("%1 (Photo %2)").arg(issues[static_cast<std::size_t>(diagnostic.issue)],
+                QString::fromStdString(diagnostic.photo.toString()));
+            if (!diagnostic.path.empty())
+                line += QLatin1Char('\n') + displayPath(diagnostic.path);
+            details << line;
+        }
+        QMessageBox message(this);
+        message.setWindowTitle(tr("Metadata discovery details"));
+        message.setText(tr("%1 snapshots reused.").arg(static_cast<qulonglong>(result.snapshotsReused)));
+        message.setTextFormat(Qt::PlainText);
+        message.setDetailedText(details.join(QStringLiteral("\n")));
+        message.exec();
+    }
+
     void MainWindow::updateImportControls()
     {
         const bool importing = importWorker_ != nullptr;
         const bool busy = catalogBusy();
-        newCatalogAction_->setEnabled(!busy);
-        openCatalogAction_->setEnabled(!busy);
-        closeCatalogAction_->setEnabled(library_ && !busy);
-        previewImportAction_->setEnabled(library_ && !busy);
-        reviewImportAction_->setEnabled(pendingImport_.has_value() && !busy);
-        reviewRecoveryAction_->setEnabled(library_ && !busy);
-        recoveryNotice_->setEnabled(library_ && !busy);
+        const bool canChangeCatalog = !busy && !metadataBatchWorker_;
+        newCatalogAction_->setEnabled(canChangeCatalog);
+        openCatalogAction_->setEnabled(canChangeCatalog);
+        closeCatalogAction_->setEnabled(library_ && canChangeCatalog);
+        previewImportAction_->setEnabled(library_ && canChangeCatalog);
+        reviewImportAction_->setEnabled(pendingImport_.has_value() && canChangeCatalog);
+        reviewRecoveryAction_->setEnabled(library_ && canChangeCatalog);
+        recoveryNotice_->setEnabled(library_ && canChangeCatalog);
         gridViewButton_->setEnabled(library_ && !busy);
         photoFilters_->setEnabled(library_ && !busy);
         photoList_->setEnabled(!busy);
@@ -1314,6 +1511,8 @@ namespace darkroom::frontend {
         updateCullingControls();
         updateEditControls();
         updateCollectionActions();
+        if (metadataRefreshPending_ && !busy && library_)
+            refreshAfterMetadataBatch();
     }
 
     void MainWindow::refreshCatalogState()
@@ -1464,20 +1663,12 @@ namespace darkroom::frontend {
 
     void MainWindow::refreshAssetMetadata()
     {
-        const auto show = [&](const Asset& asset, bool resolvePhoto = false) {
-            const bool discover = !suppressMetadataDiscovery_ && !photoFilter_.metadata.active();
+        const auto show = [&](const Asset& asset, bool resolvePhoto = false,
+                              std::optional<Asset> companion = {}) {
+            const bool discover = !metadataBatchWorker_ && !suppressMetadataDiscovery_
+                && !photoFilter_.metadata.active();
             const auto type = classifyPhotoFile(asset.path());
             std::optional<DiscoveredMetadata> cached;
-            std::optional<Asset> companion;
-            if (resolvePhoto) {
-                if (const auto jpeg = library_->metadataJpeg(asset.photoId())) {
-                    const auto found
-                        = std::find_if(displayedAssets_.begin(), displayedAssets_.end(),
-                            [&jpeg](const Asset& item) { return item.id() == *jpeg; });
-                    if (found != displayedAssets_.end())
-                        companion = *found;
-                }
-            }
             if (!discover && (type == PhotoFileType::Jpeg || type == PhotoFileType::Raw)) {
                 const auto version = type == PhotoFileType::Raw ? rawMetadataDiscoveryVersion
                                                                 : metadataDiscoveryVersion;
@@ -1485,7 +1676,12 @@ namespace darkroom::frontend {
                     = type == PhotoFileType::Raw ? MetadataContainer::Raw : MetadataContainer::Jpeg;
                 DiscoveredMetadata embedded;
                 bool discovered = false;
-                if (auto snapshot = library_->assetMetadata(asset.id()); snapshot
+                if (asset.availability() == AssetAvailability::Missing
+                    || library_->isAssetMetadataUnavailable(asset.id())) {
+                    embedded.status = MetadataStatus::Unavailable;
+                    discovered = true;
+                }
+                else if (auto snapshot = library_->assetMetadata(asset.id()); snapshot
                     && snapshot->discoveryVersion == version && snapshot->container == container) {
                     embedded = std::move(snapshot->metadata);
                     discovered = true;
@@ -1503,12 +1699,13 @@ namespace darkroom::frontend {
             show(displayedAssets_[static_cast<std::size_t>(row)]);
             return;
         }
-        const auto primary = std::find_if(displayedAssets_.begin(), displayedAssets_.end(),
-            [](const Asset& asset) { return asset.role() == AssetRole::Primary; });
-        if (library_ && primary != displayedAssets_.end()
-            && classifyPhotoFile(primary->path()) == PhotoFileType::Raw) {
-            show(*primary, true);
-            return;
+        if (library_ && !displayedAssets_.empty()) {
+            const auto contributors = library_->metadataContributors(displayedAssets_.front().photoId());
+            if (contributors && contributors->sidecarOwner()) {
+                show(*contributors->sidecarOwner(), contributors->raw.has_value(),
+                    contributors->raw ? contributors->jpeg : std::nullopt);
+                return;
+            }
         }
         const auto jpeg = std::find_if(
             displayedAssets_.begin(), displayedAssets_.end(), [](const Asset& asset) {
@@ -2032,7 +2229,8 @@ namespace darkroom::frontend {
     {
         const auto* row = assetList_->currentItem();
         relinkAssetButton_->setEnabled(
-            library_ && !catalogBusy() && row && row->data(0, Qt::UserRole).toBool());
+            library_ && !catalogBusy() && !metadataBatchWorker_ && row
+            && row->data(0, Qt::UserRole).toBool());
     }
 
     void MainWindow::chooseAssetReplacement()

@@ -13,8 +13,10 @@
 #include "imaging/romm_rgb.hpp"
 #include "imaging/raw_asset_metadata.hpp"
 #include "core/file_hasher.hpp"
+#include "core/file_inspector.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
 #include "application/asset_metadata_discovery.hpp"
+#include "application/metadata_discovery_batch.hpp"
 #include "../persistence/catalog_schema_fixture.hpp"
 #include "../application/metadata_fixture.hpp"
 
@@ -413,6 +415,81 @@ namespace {
                 && Sha256FileHasher { }.hashFile(source.path()) == hash
                 && library->variant(variant.key.id).recipe == variant.recipe,
             "Capture-date paging changed selection, source bytes, or the current render.");
+        window.closeCatalog();
+    }
+
+    void checkBatchMetadata(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto catalog = root.filePath(QStringLiteral("batch-metadata.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        SqliteCatalogRepository repo(nativePath(catalog));
+        const Sha256FileHasher hasher;
+        std::vector<Asset> assets;
+        for (int n = 1; n <= 3; ++n) {
+            const auto path = root.filePath(QStringLiteral("batch-photo-%1.jpg").arg(n));
+            QImage image(12, 8, QImage::Format_RGB32);
+            image.fill(QColor(40 * n, 70, 90));
+            check(image.save(path, "JPEG"), "Could not create batch metadata JPEG.");
+            const auto app = test::metadataXmp("<tiff:Model>Batch camera</tiff:Model>"
+                "<exif:DateTimeOriginal>2026-12-04T09:00:00-08:00</exif:DateTimeOriginal>"
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Winter sunset</rdf:li></rdf:Alt></dc:title>");
+            auto bytes = readFixture(path);
+            bytes.insert(2, QByteArray(app.data(), static_cast<int>(app.size())));
+            writeFixture(path, bytes);
+            const auto id = *PhotoId::parse("00000000-0000-0000-0000-00000000000" + std::to_string(n));
+            assets.emplace_back(AssetId::generate(), id, nativePath(path), AssetRole::Primary,
+                FileInspector(hasher).inspect(nativePath(path)));
+            repo.addPhotoWithAssets(Photo(id), { assets.back() });
+        }
+        const auto collection = library->createCollection("Batch scope");
+        library->addCollectionPhotos(collection.id, { assets[0].photoId(), assets[2].photoId() });
+        checkSuccess(window.openCatalog(catalog), "Opening batch metadata fixture");
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* model = dynamic_cast<CatalogPhotoModel*>(list->model());
+        auto* discover = window.findChild<QPushButton*>(QStringLiteral("discoverSelectedMetadata"));
+        auto* cancel = window.findChild<QPushButton*>(QStringLiteral("cancelMetadataBatch"));
+        auto* status = window.findChild<QLabel*>(QStringLiteral("metadataBatchStatus"));
+        auto* scope = window.findChild<QComboBox*>(QStringLiteral("collectionScope"));
+        auto* sort = window.findChild<QComboBox*>(QStringLiteral("librarySort"));
+        auto* search = window.findChild<QLineEdit*>(QStringLiteral("descriptiveMetadataSearch"));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        auto* preview = dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        check(model && discover && cancel && status && scope && sort && search && preview && exportButton,
+            "Library batch metadata controls are missing.");
+        waitFor([&] { return exportButton->isEnabled() && library->assetMetadata(assets[0].id()); },
+            "Batch fixture did not render and discover its original selection.");
+        const auto working = preview->workingPreview();
+        const auto variant = library->variantsForPhoto(assets[0].photoId()).front();
+        const auto xmp = displayPath(assets[0].path()) + QStringLiteral(".xmp");
+        const auto packet = QByteArray::fromStdString(test::xmpPacket(
+            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Winter coast</rdf:li></rdf:Alt></dc:title>"));
+        writeFixture(xmp, packet);
+        list->selectionModel()->select(model->index(1, 0), QItemSelectionModel::Select);
+        discover->click();
+        check(cancel->isVisible() && scope->isEnabled() && search->isEnabled(),
+            "Batch discovery locked Library navigation or did not expose cancellation.");
+        scope->setCurrentIndex(1);
+        sort->setCurrentIndex(2);
+        search->setText(QStringLiteral("winter"));
+        check(QMetaObject::invokeMethod(search, "returnPressed"), "Could not submit batch scope search.");
+        waitFor([&] { return status->text().contains(QStringLiteral("2 of 2 processed"))
+                            && !cancel->isVisible(); },
+            "Batch metadata did not complete its captured selection.");
+        check(scope->currentIndex() == 1 && sort->currentIndex() == 2 && model->rowCount() == 1
+                && model->photoAt(list->currentIndex())->photo.id() == assets[0].photoId()
+                && library->assetMetadata(assets[1].id()) && !library->assetMetadata(assets[2].id())
+                && exportButton->isEnabled() && preview->workingPreview() == working
+                && library->variant(variant.key.id).recipe == variant.recipe,
+            "Batch refresh changed captured selection, current scope, or preview authorization.");
+        const auto values = window.findChild<QTreeWidget*>(QStringLiteral("assetMetadataValues"));
+        const auto title = values->findItems(QStringLiteral("Title"), Qt::MatchExactly);
+        check(title.size() == 1 && title.front()->text(1) == QStringLiteral("Winter coast"),
+            "Library Details and the batch result did not use the same committed metadata.");
+        check(hasher.hashFile(assets[0].path()) == assets[0].fingerprint().contentHash
+                && readFixture(xmp) == packet,
+            "Batch discovery modified a JPEG or sidecar.");
         window.closeCatalog();
     }
 
@@ -1775,6 +1852,73 @@ namespace {
         const auto beforeVariant = session->variantsForPhoto(photo).front();
         const auto before = processRawSource(source, RawSourceRequest::Native);
         check(before.image.has_value(), "Could not render the RAW metadata fixture.");
+        QElapsedTimer metadataBatchTimer;
+        metadataBatchTimer.start();
+        const auto batch = discoverSelectedMetadata(*session, { photo });
+        check(batch.rawParses == 1 && batch.sidecarParses == 1 && batch.refreshed == 1,
+            "Batch discovery did not identify the native RAW source and parse its sidecar.");
+        std::cout << "Native RAW + XMP batch: " << metadataBatchTimer.nsecsElapsed() / 1000000.0
+                  << " ms, 1 RAW parse, 1 XMP parse\n";
+        const auto mixedCatalog = nativePath(root.filePath(QStringLiteral("mixed-metadata.db")));
+        auto mixedSession = LibrarySession::create(mixedCatalog);
+        SqliteCatalogRepository mixedRepository(mixedCatalog);
+        const Sha256FileHasher hasher;
+        const auto jpegTemplate = root.filePath(QStringLiteral("mixed-jpeg-template.jpg"));
+        QImage jpegImage(12, 8, QImage::Format_RGB32);
+        jpegImage.fill(Qt::darkGreen);
+        check(jpegImage.save(jpegTemplate, "JPEG"), "Could not create mixed batch JPEG.");
+        auto jpegBytes = readFixture(jpegTemplate);
+        const auto app = test::metadataXmp("<tiff:Model>Mixed camera</tiff:Model>");
+        jpegBytes.insert(2, QByteArray(app.data(), static_cast<int>(app.size())));
+        check(QDir(root.path()).mkdir(QStringLiteral("mixed-metadata")),
+            "Could not create mixed batch fixture folder.");
+        std::vector<PhotoId> mixedSelection;
+        for (int i = 0; i < 100; ++i) {
+            const auto stem = root.filePath(QStringLiteral("mixed-metadata/photo-%1").arg(i));
+            const auto id = PhotoId::generate();
+            std::vector<Asset> assets;
+            const auto add = [&](const QString& filename, const QByteArray& bytes, AssetRole role) {
+                writeFixture(filename, bytes);
+                const auto sourcePath = nativePath(filename);
+                assets.emplace_back(
+                    AssetId::generate(), id, sourcePath, role, FileInspector(hasher).inspect(sourcePath));
+            };
+            if (i < 50) {
+                add(stem + QStringLiteral(".dng"), original, AssetRole::Primary);
+                if (i < 25) {
+                    add(stem + QStringLiteral(".jpg"), jpegBytes, AssetRole::Companion);
+                    writeFixture(stem + QStringLiteral(".xmp"), packet);
+                }
+            }
+            else {
+                add(stem + QStringLiteral(".jpg"), jpegBytes, AssetRole::Primary);
+            }
+            mixedRepository.addPhotoWithAssets(Photo(id), assets);
+            mixedSelection.push_back(id);
+        }
+        auto mixedFilter = CatalogPhotoFilter { };
+        mixedFilter.order = LibraryPhotoOrder::CaptureNewestFirst;
+        mixedFilter.metadata.flatKeyword = "RAW sidecar";
+        for (const bool current : { false, true }) {
+            metadataBatchTimer.restart();
+            const auto mixed = discoverSelectedMetadata(*mixedSession, mixedSelection);
+            const auto batchMs = metadataBatchTimer.nsecsElapsed() / 1000000.0;
+            metadataBatchTimer.restart();
+            const auto page = mixedSession->listPhotos(101, { }, mixedFilter);
+            const auto counts = mixedSession->metadataFilterCounts(mixedFilter);
+            const auto refreshMs = metadataBatchTimer.nsecsElapsed() / 1000000.0;
+            check(mixed.fatalError.empty() && mixed.processed() == 100 && mixed.failed == 0
+                    && mixed.rawParses == (current ? 0u : 50u)
+                    && mixed.jpegParses == (current ? 0u : 75u)
+                    && mixed.sidecarParses == (current ? 0u : 25u)
+                    && mixed.snapshotsReused == (current ? 150u : 0u)
+                    && page.size() == 25 && counts.matched == 25,
+                "Mixed RAW/JPEG/XMP batch results or parser reuse differed from the resolver plan.");
+            std::cout << "Batch metadata [" << (current ? "mixed current" : "mixed cold")
+                      << "], 100 photos: " << batchMs << " ms, " << mixed.snapshotsReused
+                      << " reused, " << mixed.jpegParses << '/' << mixed.rawParses << '/'
+                      << mixed.sidecarParses << " JPEG/RAW/XMP parses, final query " << refreshMs << " ms\n";
+        }
         checkSuccess(window.openCatalog(catalogPath), "Opening the RAW metadata fixture catalog");
         const auto* values = window.findChild<QTreeWidget*>(QStringLiteral("assetMetadataValues"));
         check(values != nullptr, "Library Details missing in RAW metadata test.");
@@ -3635,6 +3779,7 @@ int main(int argc, char** argv)
         checkBrowser(window, root, second);
         checkAssetMetadata(window, root);
         checkManualCollections(window, root);
+        checkBatchMetadata(window, root);
         checkImportPreview(window, root, first);
         checkImportExecution(window, root, second);
         checkManagedCopy(window, root);

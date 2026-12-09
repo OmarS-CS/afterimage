@@ -10,10 +10,27 @@
 #include <optional>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
 namespace darkroom {
+
+    struct PhotoMetadataContributors final {
+        std::optional<Asset> raw;
+        std::optional<Asset> jpeg;
+
+        [[nodiscard]] const std::optional<Asset>& sidecarOwner() const noexcept
+        {
+            return raw ? raw : jpeg;
+        }
+    };
+
+    struct EmbeddedMetadataUpdate final {
+        AssetId asset;
+        bool unavailable;
+        std::optional<AssetMetadataSnapshot> replacement;
+    };
 
     struct CatalogDuplicate final {
         PhotoId photoId;
@@ -184,6 +201,17 @@ namespace darkroom {
         {
             return { };
         }
+        [[nodiscard]] virtual std::optional<PhotoMetadataContributors> metadataContributors(
+            const PhotoId&)
+        {
+            throw std::logic_error("This catalog does not expose metadata contributors.");
+        }
+        [[nodiscard]] virtual bool commitPhotoMetadata(const PhotoId&,
+            const PhotoMetadataContributors&, const std::vector<EmbeddedMetadataUpdate>&,
+            const std::optional<SidecarSnapshot>&, const std::function<bool()>&)
+        {
+            throw std::logic_error("This catalog does not support batch metadata discovery.");
+        }
         [[nodiscard]] virtual PhotoLensMetadata resolvedLensMetadata(const PhotoId&) { return { }; }
         [[nodiscard]] virtual std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId&)
@@ -197,6 +225,7 @@ namespace darkroom {
         }
         virtual void saveSidecarMetadata(const Asset&, const SidecarSnapshot&) { }
         virtual void setAssetMetadataUnavailable(const Asset&, bool) { }
+        [[nodiscard]] virtual bool isAssetMetadataUnavailable(const AssetId&) { return false; }
 
         // Update location and observed metadata only if the reviewed asset is still current.
         [[nodiscard]] virtual bool relinkAsset(const Asset&, const Asset&)

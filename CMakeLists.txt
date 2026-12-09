@@ -200,6 +200,7 @@ target_link_libraries(darkroom-color PRIVATE darkroom-core lcms2)
 include(cmake/MetadataDependencies.cmake)
 add_library(darkroom-metadata STATIC
     src/application/asset_metadata_discovery.cpp
+    src/application/metadata_discovery_batch.cpp
     src/application/xmp_sidecar_discovery.cpp
     src/application/jpeg_metadata_reader.cpp)
 target_include_directories(darkroom-metadata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -370,6 +371,7 @@ if(DARKROOM_BUILD_TESTS)
         tests/application/batch_import_service_tests.cpp
         tests/application/library_session_tests.cpp
         tests/application/asset_metadata_tests.cpp
+        tests/application/metadata_discovery_batch_tests.cpp
 
         tests/persistence/sqlite_database_tests.cpp
         tests/persistence/catalog_schema_tests.cpp
@@ -416,6 +418,6 @@ if(DARKROOM_BUILD_TESTS)
             -P "${qt_test_runner}")
         # Let the runner stop its child and report the error before CTest stops the runner.
         set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
-        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 165)
+        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 240)
     endif()
 endif()

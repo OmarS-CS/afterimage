@@ -1222,6 +1222,73 @@ namespace darkroom {
         return AssetId::parse(query.columnText(0));
     }
 
+    std::optional<PhotoMetadataContributors> SqliteCatalogRepository::metadataContributors(
+        const PhotoId& id)
+    {
+        auto query = database_.prepare("SELECT raw_id, jpeg_id FROM photo_metadata_sources_v3"
+                                       " WHERE photo_id = ?1");
+        query.bindText(1, id.toString());
+        if (!query.step())
+            return { };
+        if (query.columnIsNull(0) && query.columnIsNull(1))
+            return PhotoMetadataContributors { };
+        const auto assets = findAssetsForPhoto(id);
+        const auto assetAt = [&](int column) -> std::optional<Asset> {
+            if (query.columnIsNull(column))
+                return { };
+            const auto assetId = AssetId::parse(query.columnText(column));
+            const auto asset = std::find_if(assets.begin(), assets.end(),
+                [&](const Asset& candidate) { return candidate.id() == assetId; });
+            if (asset == assets.end())
+                throw std::runtime_error("Missing Asset in metadata contributor selection.");
+            return *asset;
+        };
+        return PhotoMetadataContributors { assetAt(0), assetAt(1) };
+    }
+
+    bool SqliteCatalogRepository::commitPhotoMetadata(const PhotoId& id,
+        const PhotoMetadataContributors& expected,
+        const std::vector<EmbeddedMetadataUpdate>& embedded,
+        const std::optional<SidecarSnapshot>& sidecar, const std::function<bool()>& stillCurrent)
+    {
+        SqliteTransaction transaction(database_);
+        const auto current = metadataContributors(id);
+        const auto matches
+            = [](const std::optional<Asset>& left, const std::optional<Asset>& right) {
+                  return left && right ? left->id() == right->id() && left->path() == right->path()
+                          && left->fingerprint() == right->fingerprint()
+                          && left->availability() == right->availability()
+                          && left->role() == right->role()
+                                       : !left && !right;
+              };
+        if (!current || !matches(current->raw, expected.raw)
+            || !matches(current->jpeg, expected.jpeg))
+            return false;
+        for (const auto& change : embedded) {
+            const Asset* asset = current->raw && current->raw->id() == change.asset ? &*current->raw
+                : current->jpeg && current->jpeg->id() == change.asset ? &*current->jpeg
+                                                                       : nullptr;
+            if (!asset
+                || (change.replacement
+                    && (change.replacement->asset != asset->id()
+                        || change.replacement->metadata.status > MetadataStatus::Malformed)))
+                throw std::logic_error("Invalid embedded metadata batch update.");
+            if (change.replacement)
+                writeAssetMetadata(*asset, *change.replacement);
+            else
+                setAssetMetadataUnavailable(*asset, change.unavailable);
+        }
+        if (sidecar) {
+            if (!current->sidecarOwner())
+                throw std::logic_error("Invalid sidecar metadata batch update.");
+            writeSidecarMetadata(*current->sidecarOwner(), *sidecar);
+        }
+        if (!stillCurrent())
+            return false;
+        transaction.commit();
+        return true;
+    }
+
     PhotoLensMetadata SqliteCatalogRepository::resolvedLensMetadata(const PhotoId& id)
     {
         auto query = database_.prepare(
@@ -1297,6 +1364,14 @@ namespace darkroom {
         (void)query.step();
     }
 
+    bool SqliteCatalogRepository::isAssetMetadataUnavailable(const AssetId& id)
+    {
+        auto query
+            = database_.prepare("SELECT 1 FROM asset_metadata_unavailable WHERE asset_id = ?1");
+        query.bindText(1, id.toString());
+        return query.step();
+    }
+
     std::optional<SidecarSnapshot> SqliteCatalogRepository::findSidecarMetadata(const Asset& asset)
     {
         auto query = database_.prepare(R"sql(
@@ -1336,13 +1411,22 @@ namespace darkroom {
     {
         const auto assetId = asset.id().toString();
         const auto imagePath = pathToUtf8(asset.path());
-        const auto sidecarPath = pathToUtf8(snapshot.path);
         SqliteTransaction transaction(database_);
         auto current = database_.prepare("SELECT 1 FROM assets WHERE id = ?1 AND path = ?2");
         current.bindText(1, assetId);
         current.bindText(2, imagePath);
         if (!current.step())
             return;
+        writeSidecarMetadata(asset, snapshot);
+        transaction.commit();
+    }
+
+    void SqliteCatalogRepository::writeSidecarMetadata(
+        const Asset& asset, const SidecarSnapshot& snapshot)
+    {
+        const auto assetId = asset.id().toString();
+        const auto imagePath = pathToUtf8(asset.path());
+        const auto sidecarPath = pathToUtf8(snapshot.path);
         if (snapshot.metadata.status == SidecarStatus::Ready) {
             // A reassociation must retire the old override in the same commit.
             auto retire = database_.prepare(
@@ -1379,7 +1463,6 @@ namespace darkroom {
                 insert.reset();
             }
         }
-        transaction.commit();
     }
 
     void SqliteCatalogRepository::saveAssetMetadata(
@@ -1398,6 +1481,13 @@ namespace darkroom {
             if (!current.step())
                 return;
         }
+        writeAssetMetadata(asset, snapshot);
+        transaction.commit();
+    }
+
+    void SqliteCatalogRepository::writeAssetMetadata(
+        const Asset& asset, const AssetMetadataSnapshot& snapshot)
+    {
         setAssetMetadataUnavailable(asset, false);
         auto remove = database_.prepare("DELETE FROM asset_metadata WHERE asset_id = ?1;");
         remove.bindText(1, asset.id().toString());
@@ -1460,7 +1550,6 @@ namespace darkroom {
             }
             ++position;
         }
-        transaction.commit();
     }
 
     std::vector<Asset> SqliteCatalogRepository::findAssetsForPhoto(const PhotoId& photoId)

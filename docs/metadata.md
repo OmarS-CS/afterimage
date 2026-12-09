@@ -1,8 +1,10 @@
 # Read-only Asset metadata
 
-Library Details discovers metadata from a JPEG Asset when selected. For a photo with several Assets, selecting a JPEG row shows that file's metadata. With no explicit Asset selection, Details uses the first JPEG in catalog Asset order. Missing fields are omitted. The view shows discovery in progress, a completed result with or without values, an unavailable source, or malformed metadata. It retains fields that were read successfully when another metadata block fails. Refresh metadata retries discovery even if the source fingerprint matches.
+Selecting a JPEG Asset row in Library Details shows that file's metadata. With no explicit Asset selected, Details uses the Photo resolver, including a supported primary and its representative JPEG where applicable. Missing fields are omitted. The view shows discovery in progress, a completed result with or without values, an unavailable source, or malformed metadata. It retains fields that were read successfully when another metadata block fails. Refresh metadata retries discovery even if the source fingerprint matches.
 
 Discovery streams SHA-256 from the same read that retains up to 4 MiB of JPEG header. It checks file identity, size and modification time around the read and before publication. Only headers through the first scan or end marker are considered. Opening Details can write a rebuildable catalog snapshot. Source files are opened read-only, and import neither parses nor requires metadata. Orientation and dimensions come from the existing image path.
+
+**Discover Selected Metadata** refreshes an explicit Photo selection with the same metadata readers, contributor policy, and revision validation. [Batch metadata discovery](metadata-batch.md)
 
 ## Discovery version 1
 

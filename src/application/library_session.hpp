@@ -41,6 +41,7 @@ namespace darkroom {
             const CollectionId& id, const std::vector<PhotoId>& photos) const;
         [[nodiscard]] std::int64_t collectionPhotoCount(const CollectionId& id) const;
         void setAssetMetadataUnavailable(const Asset& asset, bool unavailable) const;
+        [[nodiscard]] bool isAssetMetadataUnavailable(const AssetId& id) const;
         [[nodiscard]] Photo updatePhotoCulling(
             const PhotoId& id, const PhotoCullingChange& change) const;
         [[nodiscard]] std::vector<Variant> variantsForPhoto(const PhotoId& id) const;
@@ -52,6 +53,13 @@ namespace darkroom {
         [[nodiscard]] std::optional<AssetMetadataSnapshot> assetMetadata(const AssetId& id) const;
         [[nodiscard]] std::optional<AssetId> metadataJpeg(
             const PhotoId& id, bool ready = false) const;
+        [[nodiscard]] std::optional<PhotoMetadataContributors> metadataContributors(
+            const PhotoId& id) const;
+        [[nodiscard]] bool commitPhotoMetadata(const PhotoId& id,
+            const PhotoMetadataContributors& expected,
+            const std::vector<EmbeddedMetadataUpdate>& embedded,
+            const std::optional<SidecarSnapshot>& sidecar,
+            const std::function<bool()>& stillCurrent) const;
         [[nodiscard]] PhotoLensMetadata resolvedLensMetadata(const PhotoId& id) const;
         [[nodiscard]] std::vector<PhotoMetadataField> resolvedCaptureMetadata(
             const PhotoId& id) const;

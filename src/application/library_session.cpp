@@ -53,6 +53,11 @@ namespace darkroom {
         repository_->setAssetMetadataUnavailable(asset, unavailable);
     }
 
+    bool LibrarySession::isAssetMetadataUnavailable(const AssetId& id) const
+    {
+        return repository_->isAssetMetadataUnavailable(id);
+    }
+
     std::vector<std::string> LibrarySession::metadataFacetOptions(
         MetadataField field, const std::optional<CollectionId>& collection) const
     {
@@ -160,6 +165,21 @@ namespace darkroom {
     std::optional<AssetId> LibrarySession::metadataJpeg(const PhotoId& id, bool ready) const
     {
         return repository_->metadataJpeg(id, ready);
+    }
+
+    std::optional<PhotoMetadataContributors> LibrarySession::metadataContributors(
+        const PhotoId& id) const
+    {
+        return repository_->metadataContributors(id);
+    }
+
+    bool LibrarySession::commitPhotoMetadata(const PhotoId& id,
+        const PhotoMetadataContributors& expected,
+        const std::vector<EmbeddedMetadataUpdate>& embedded,
+        const std::optional<SidecarSnapshot>& sidecar,
+        const std::function<bool()>& stillCurrent) const
+    {
+        return repository_->commitPhotoMetadata(id, expected, embedded, sidecar, stillCurrent);
     }
 
     std::vector<PhotoMetadataField> LibrarySession::resolvedCaptureMetadata(const PhotoId& id) const

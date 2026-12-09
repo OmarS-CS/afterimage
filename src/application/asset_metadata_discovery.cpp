@@ -11,50 +11,58 @@
 #endif
 
 namespace darkroom {
-    DiscoveredMetadata discoverAssetMetadata(const std::filesystem::path& catalog,
-        const Asset& asset, bool retry, const std::function<bool()>& cancelled)
+    namespace {
+        using ObservedSource = std::pair<std::filesystem::path, MoveSourceState>;
+
+        std::optional<ObservedSource> observeSource(const std::filesystem::path& path)
+        {
+            std::error_code error;
+            const auto resolved = std::filesystem::canonical(path, error);
+            if (!error) {
+                if (const auto state = readMoveSourceState(resolved))
+                    return ObservedSource { resolved, *state };
+            }
+            return { };
+        }
+    }
+
+    EmbeddedMetadataObservation observeAssetMetadata(LibrarySession& session, const Asset& asset,
+        bool retry, const std::function<bool()>& cancelled)
     {
+        EmbeddedMetadataObservation observation;
+        observation.stillCurrent = [] { return true; };
         const auto interrupted = [&] { return cancelled && cancelled(); };
         const auto kind = classifyPhotoFile(asset.path());
         const bool raw = kind == PhotoFileType::Raw;
 #ifndef DARKROOM_NATIVE_METADATA
-        if (raw)
-            return { MetadataStatus::Unsupported, { } };
+        if (raw) {
+            observation.status = MetadataStatus::Unsupported;
+            return observation;
+        }
 #endif
         if (!raw && kind != PhotoFileType::Jpeg) {
-            return { MetadataStatus::Unsupported, { } };
+            observation.status = MetadataStatus::Unsupported;
+            return observation;
         }
-        const auto unavailable = [&] {
-            if (!interrupted())
-                LibrarySession::open(catalog, false)->setAssetMetadataUnavailable(asset, true);
-            return DiscoveredMetadata { MetadataStatus::Unavailable, { } };
-        };
-        std::error_code error;
-        const auto resolved = std::filesystem::canonical(asset.path(), error);
-        const auto before
-            = error ? std::optional<MoveSourceState> { } : readMoveSourceState(resolved);
+        const auto before = observeSource(asset.path());
+        observation.stillCurrent
+            = [path = asset.path(), before] { return observeSource(path) == before; };
         if (!before || interrupted())
-            return unavailable();
+            return observation;
+        const auto& [resolved, stamp] = *before;
         std::vector<char> data;
         std::optional<FileHash> hash;
-        const auto stable = [&] {
-            if (interrupted())
-                return false;
-            const auto current = std::filesystem::canonical(asset.path(), error);
-            return !error && current == resolved && readMoveSourceState(resolved) == before;
-        };
-        auto session = LibrarySession::open(catalog, false);
         const auto container = raw ? MetadataContainer::Raw : MetadataContainer::Jpeg;
         const auto version = raw ? rawMetadataDiscoveryVersion : metadataDiscoveryVersion;
-        const auto existing = retry ? std::nullopt : session->assetMetadata(asset.id());
+        auto existing = retry ? std::nullopt : session.assetMetadata(asset.id());
         const bool reusable
             = existing && existing->discoveryVersion == version && existing->container == container;
         auto bytesToKeep = maxMetadataHeaderBytes;
 #ifdef DARKROOM_NATIVE_METADATA
         if (raw) {
-            if (before->size > imaging::maxRawMetadataBytes)
-                return unavailable();
-            bytesToKeep = static_cast<std::size_t>(before->size);
+            if (stamp.size > imaging::maxRawMetadataBytes)
+                return observation;
+            bytesToKeep = static_cast<std::size_t>(stamp.size);
         }
 #endif
         try {
@@ -62,26 +70,34 @@ namespace darkroom {
                 data.reserve(bytesToKeep);
             hash = Sha256FileHasher { }.hashFileWithPrefix(
                 resolved, raw && reusable ? 0 : bytesToKeep, data, cancelled);
-            if (!hash || !stable())
-                return unavailable();
+            if (!hash || interrupted() || !observation.stillCurrent())
+                return observation;
             if (reusable && existing->contentHash == *hash) {
-                session->setAssetMetadataUnavailable(asset, false);
-                return existing->metadata;
+                observation.status = existing->metadata.status;
+                observation.snapshot = std::move(existing);
+                observation.reused = true;
+                return observation;
             }
             if (raw && reusable) {
                 data.reserve(bytesToKeep);
-                hash = Sha256FileHasher { }.hashFileWithPrefix(
+                const auto withBytes = Sha256FileHasher { }.hashFileWithPrefix(
                     resolved, bytesToKeep, data, cancelled);
-                if (!hash || !stable())
-                    return unavailable();
+                if (withBytes != hash) {
+                    if (withBytes)
+                        observation.stillCurrent = [] { return false; };
+                    return observation;
+                }
             }
         }
         catch (const std::runtime_error&) {
-            return unavailable();
+            return observation;
         }
         catch (const std::bad_alloc&) {
-            return unavailable();
+            return observation;
         }
+        if (interrupted() || !observation.stillCurrent())
+            return observation;
+        observation.parsed = true;
         DiscoveredMetadata result;
         if (!raw)
             result = jpegMetadataReader()->read(data.data(), data.size());
@@ -89,14 +105,36 @@ namespace darkroom {
         else
             result = imaging::readRawAssetMetadata(data.data(), data.size());
 #endif
-        if (result.status == MetadataStatus::Unavailable)
-            return unavailable();
-        if (!stable())
-            return unavailable();
+        observation.status = result.status;
+        if (result.status == MetadataStatus::Unavailable || interrupted()
+            || !observation.stillCurrent())
+            return observation;
         if (result.status == MetadataStatus::Unsupported)
             result.status = MetadataStatus::Malformed;
-        session->saveAssetMetadata(asset, { asset.id(), *hash, version, result, container });
-        return result;
+        observation.snapshot
+            = AssetMetadataSnapshot { asset.id(), *hash, version, std::move(result), container };
+        return observation;
+    }
+
+    DiscoveredMetadata discoverAssetMetadata(const std::filesystem::path& catalog,
+        const Asset& asset, bool retry, const std::function<bool()>& cancelled)
+    {
+        auto session = LibrarySession::open(catalog, false);
+        auto observation = observeAssetMetadata(*session, asset, retry, cancelled);
+        const bool current = observation.stillCurrent();
+        if (cancelled && cancelled())
+            return { MetadataStatus::Unavailable, { } };
+        if (current && observation.snapshot) {
+            if (observation.reused)
+                session->setAssetMetadataUnavailable(asset, false);
+            else
+                session->saveAssetMetadata(asset, *observation.snapshot);
+            return std::move(observation.snapshot->metadata);
+        }
+        if (current && observation.status == MetadataStatus::Unsupported)
+            return { MetadataStatus::Unsupported, { } };
+        session->setAssetMetadataUnavailable(asset, true);
+        return { MetadataStatus::Unavailable, { } };
     }
 
     DiscoveredMetadata readResolvedCaptureMetadata(LibrarySession& session, const PhotoId& id)
