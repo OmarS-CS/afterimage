@@ -1,9 +1,11 @@
 #include "thumbnail_delegate.hpp"
 #include "application/move_source_cleanup.hpp"
 #include "catalog_photo_model.hpp"
+#include "edited_thumbnail.hpp"
 #include "managed_render.hpp"
 #include "monitor_profile_provider.hpp"
 #include "photo_preview.hpp"
+#include "qt_path.hpp"
 #include "thumbnail_cache.hpp"
 #include "core/file_hasher.hpp"
 
@@ -12,6 +14,7 @@
 #include <QGuiApplication>
 #include <QListView>
 #include <QPixmap>
+#include <QPersistentModelIndex>
 #include <QScrollBar>
 #include <QScreen>
 #include <QStyle>
@@ -35,32 +38,6 @@ namespace darkroom::frontend {
         constexpr std::size_t pendingLimit = 32;
         constexpr int refreshMs = 1500;
 
-        struct SourceStamp final {
-            std::filesystem::path resolvedPath;
-            std::optional<MoveSourceState> fingerprint;
-
-            bool operator==(const SourceStamp& other) const
-            {
-                return resolvedPath == other.resolvedPath && fingerprint == other.fingerprint;
-            }
-        };
-
-        SourceStamp stampSource(const std::filesystem::path& path)
-        {
-            auto fingerprint = readMoveSourceState(path);
-            if (fingerprint) {
-                return { path, fingerprint };
-            }
-            // A catalog path may refer to a JPEG through a symlink.
-            std::error_code error;
-            auto resolved = std::filesystem::canonical(path, error);
-            if (!error && resolved != path) {
-                fingerprint = readMoveSourceState(resolved);
-                return { std::move(resolved), fingerprint };
-            }
-            return { path, std::nullopt };
-        }
-
         struct ThumbnailRequest final {
             int row;
             std::vector<CatalogAssetPath> sources;
@@ -69,20 +46,20 @@ namespace darkroom::frontend {
 
         struct CachedThumbnail final {
             qint64 checkedAt;
-            std::vector<SourceStamp> stamps;
+            std::vector<ThumbnailSourceStamp> stamps;
             SourceThumbnail source;
             std::optional<FileHash> displayProfile;
             QIcon icon;
         };
 
         struct ThumbnailResult final {
-            std::vector<SourceStamp> stamps;
+            std::vector<ThumbnailSourceStamp> stamps;
             SourceThumbnail source;
             bool unchanged { false };
         };
 
         ThumbnailResult loadThumbnail(const ThumbnailRequest& request,
-            const std::optional<std::vector<SourceStamp>>& previous,
+            const std::optional<std::vector<ThumbnailSourceStamp>>& previous,
             const std::optional<FileHash>& previousKey, const ThumbnailCache& cache)
         {
             ThumbnailResult result;
@@ -92,7 +69,7 @@ namespace darkroom::frontend {
                 if (thread->isInterruptionRequested()) {
                     return { };
                 }
-                result.stamps.push_back(stampSource(path.path));
+                result.stamps.push_back(stampThumbnailSource(path.path));
             }
             if (previous && *previous == result.stamps) {
                 if (previousKey) {
@@ -118,13 +95,28 @@ namespace darkroom::frontend {
                     EncodedColorVersion::IccV1 } };
                 auto thumbnail = loadSourceThumbnail(cache, request.catalog, candidate.id,
                     source.resolvedPath, raw ? PhotoFileType::Raw : PhotoFileType::Jpeg, spec);
-                if (!thumbnail.image.isNull() && stampSource(candidate.path) == source) {
+                if (!thumbnail.image.isNull() && stampThumbnailSource(candidate.path) == source) {
                     result.source = std::move(thumbnail);
                     break;
                 }
             }
             return result;
         }
+
+        struct EditedRequest final {
+            PhotoId photo;
+            QString id;
+            QPersistentModelIndex index;
+        };
+
+        struct CachedEditedThumbnail final {
+            qint64 checkedAt;
+            EditedThumbnailObservation thumbnail;
+            std::optional<FileHash> displayProfile;
+            QIcon icon;
+        };
+
+        QString photoKey(const PhotoId& photo) { return QString::fromStdString(photo.toString()); }
     } // namespace
 
     struct ThumbnailDelegate::State final {
@@ -144,6 +136,16 @@ namespace darkroom::frontend {
         int activeRow { -1 };
         bool discardActive { false };
         bool grid { false };
+        bool editedEnabled { true };
+        std::filesystem::path catalogFile;
+        QCache<QString, CachedEditedThumbnail> editedCache { editedThumbnailMemoryEntries };
+        ThumbnailCache editedPersistent { defaultEditedThumbnailCache() };
+        std::deque<EditedRequest> editedPending;
+        QTimer editedDispatch;
+        QThread* activeEdited { nullptr };
+        QString activeEditedId;
+        QString savingEditedId;
+        bool discardEdited { false };
     };
 
     ThumbnailDelegate::ThumbnailDelegate(QListView& view, CatalogPhotoModel& model)
@@ -154,6 +156,7 @@ namespace darkroom::frontend {
         state_->placeholder = view_.style()->standardIcon(QStyle::SP_FileIcon);
         state_->refresh.setInterval(refreshMs);
         state_->dispatch.setSingleShot(true);
+        state_->editedDispatch.setSingleShot(true);
         connect(&state_->refresh, &QTimer::timeout, this, [this] {
             if (view_.isVisible()) {
                 refreshDisplayProfile();
@@ -161,14 +164,20 @@ namespace darkroom::frontend {
             view_.viewport()->update();
         });
         connect(&state_->dispatch, &QTimer::timeout, this, &ThumbnailDelegate::startPending);
-        connect(view_.verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        connect(&state_->editedDispatch, &QTimer::timeout, this,
+            &ThumbnailDelegate::startEditedPending);
+        const auto scrolled = [this] {
             if (state_->grid) {
                 state_->pending.clear();
+                state_->editedPending.clear();
                 view_.viewport()->update();
             }
-        });
+        };
+        connect(view_.verticalScrollBar(), &QScrollBar::valueChanged, this, scrolled);
+        connect(view_.horizontalScrollBar(), &QScrollBar::valueChanged, this, scrolled);
         const auto resetCache = [this] {
             clearRequests();
+            clearEditedRequests();
             state_->cache.clear();
         };
         connect(&model_, &QAbstractItemModel::modelAboutToBeReset, this, resetCache);
@@ -180,6 +189,8 @@ namespace darkroom::frontend {
                 }
                 for (int row = first.row(); row <= last.row(); ++row) {
                     state_->cache.remove(row);
+                    if (const auto* item = model_.photoAt(model_.index(row, 0)))
+                        invalidateEditedThumbnail(item->photo.id());
                 }
                 auto& pending = state_->pending;
                 pending.erase(std::remove_if(pending.begin(), pending.end(),
@@ -202,6 +213,11 @@ namespace darkroom::frontend {
         if (state_->active) {
             state_->active->wait();
         }
+        clearEditedRequests();
+        if (state_->activeEdited) {
+            state_->activeEdited->requestInterruption();
+            state_->activeEdited->wait();
+        }
     }
 
     void ThumbnailDelegate::setGridEnabled(bool enabled)
@@ -221,6 +237,7 @@ namespace darkroom::frontend {
         else {
             state_->refresh.stop();
             clearRequests();
+            clearEditedRequests();
         }
         view_.viewport()->update();
     }
@@ -230,6 +247,42 @@ namespace darkroom::frontend {
         clearRequests();
         state_->cache.clear();
         state_->catalog = ThumbnailCache::catalogNamespace(path);
+        clearEditedRequests();
+        if (state_->activeEdited)
+            state_->activeEdited->requestInterruption();
+        state_->editedCache.clear();
+        state_->catalogFile = nativePath(path);
+    }
+
+    void ThumbnailDelegate::setEditedPersistentCache(ThumbnailCache cache)
+    {
+        clearEditedRequests();
+        state_->editedCache.clear();
+        state_->editedPersistent = std::move(cache);
+        view_.viewport()->update();
+    }
+
+    void ThumbnailDelegate::setEditedEnabled(bool enabled)
+    {
+        state_->editedEnabled = enabled;
+        if (!enabled)
+            clearEditedRequests();
+        view_.viewport()->update();
+    }
+
+    void ThumbnailDelegate::invalidateEditedThumbnail(const PhotoId& photo)
+    {
+        const auto id = photoKey(photo);
+        state_->editedCache.remove(id);
+        if (state_->activeEditedId == id)
+            state_->discardEdited = true;
+        view_.viewport()->update();
+    }
+
+    void ThumbnailDelegate::setEditedRecipeSaving(const PhotoId& photo, bool saving)
+    {
+        state_->savingEditedId = saving ? photoKey(photo) : QString { };
+        invalidateEditedThumbnail(photo);
     }
 
     void ThumbnailDelegate::setPersistentCache(ThumbnailCache cache)
@@ -291,19 +344,26 @@ namespace darkroom::frontend {
 
     QIcon ThumbnailDelegate::cachedThumbnail(int row) const
     {
+        const auto iconFor = [&](auto& cached, const QImage& pixels) {
+            if (cached.icon.isNull() || cached.displayProfile != state_->displayProfile) {
+                const auto remapped = state_->displayTransform
+                    ? transformDisplay(pixels, *state_->displayTransform)
+                    : QImage { };
+                cached.icon = QIcon { QPixmap::fromImage(remapped.isNull() ? pixels : remapped) };
+                cached.displayProfile = state_->displayProfile;
+            }
+            return cached.icon;
+        };
+        if (state_->grid && state_->editedEnabled) {
+            if (const auto* photo = model_.photoAt(model_.index(row, 0))) {
+                if (auto* edited = state_->editedCache.object(photoKey(photo->photo.id()));
+                    edited && !edited->thumbnail.image.isNull())
+                    return iconFor(*edited, edited->thumbnail.image);
+            }
+        }
         auto* cached = state_->cache.object(row);
-        if (!cached || cached->source.image.isNull()) {
-            return { };
-        }
-        if (cached->icon.isNull() || cached->displayProfile != state_->displayProfile) {
-            auto image = state_->displayTransform
-                ? transformDisplay(cached->source.image, *state_->displayTransform)
-                : QImage { };
-            cached->icon
-                = QIcon { QPixmap::fromImage(image.isNull() ? cached->source.image : image) };
-            cached->displayProfile = state_->displayProfile;
-        }
-        return cached->icon;
+        return cached && !cached->source.image.isNull() ? iconFor(*cached, cached->source.image)
+                                                        : QIcon { };
     }
 
     void ThumbnailDelegate::paint(
@@ -316,6 +376,8 @@ namespace darkroom::frontend {
         }
         if (state_->grid) {
             queueThumbnail(index);
+            if (option.rect.intersects(view_.viewport()->rect()))
+                queueEditedThumbnail(index);
         }
         QStyleOptionViewItem cell { option };
         initStyleOption(&cell, index);
@@ -393,7 +455,7 @@ namespace darkroom::frontend {
         auto request = std::move(state_->pending.front());
         state_->pending.pop_front();
         const auto row = request.row;
-        std::optional<std::vector<SourceStamp>> previous;
+        std::optional<std::vector<ThumbnailSourceStamp>> previous;
         std::optional<FileHash> previousKey;
         if (const auto* cached = state_->cache.object(row)) {
             previous = cached->stamps;
@@ -434,6 +496,114 @@ namespace darkroom::frontend {
                 }
             }
             startPending();
+        });
+        worker->start();
+    }
+
+    bool ThumbnailDelegate::visibleGridIndex(const QModelIndex& index) const
+    {
+        return state_->grid && state_->editedEnabled && view_.isVisible() && index.isValid()
+            && view_.visualRect(index).intersects(view_.viewport()->rect());
+    }
+
+    void ThumbnailDelegate::clearEditedRequests()
+    {
+        state_->editedPending.clear();
+        state_->editedDispatch.stop();
+        state_->discardEdited = true;
+    }
+
+    void ThumbnailDelegate::queueEditedThumbnail(const QModelIndex& index) const
+    {
+        if (!state_->editedEnabled || !view_.isVisible() || state_->catalogFile.empty()
+            || !state_->cache.contains(index.row()))
+            return;
+        const auto* row = model_.photoAt(index);
+        if (!row)
+            return;
+        const auto id = photoKey(row->photo.id());
+        if (id == state_->savingEditedId)
+            return;
+        if (const auto* cached = state_->editedCache.object(id);
+            cached && state_->clock.elapsed() - cached->checkedAt < refreshMs)
+            return;
+        auto& pending = state_->editedPending;
+        if ((id == state_->activeEditedId && !state_->discardEdited)
+            || std::any_of(
+                pending.begin(), pending.end(), [&](const auto& job) { return job.id == id; }))
+            return;
+        if (pending.size() == pendingLimit)
+            pending.pop_back();
+        pending.push_back({ row->photo.id(), id, QPersistentModelIndex(index) });
+        if (!state_->activeEdited && !state_->editedDispatch.isActive())
+            state_->editedDispatch.start(0);
+    }
+
+    void ThumbnailDelegate::startEditedPending()
+    {
+        if (state_->activeEdited)
+            return;
+        auto& pending = state_->editedPending;
+        std::optional<EditedRequest> visible;
+        while (!pending.empty()) {
+            // Querying the rectangle can run Qt layout and emit scrollbar changes,
+            // which clear the pending queue.
+            auto candidate = std::move(pending.front());
+            pending.pop_front();
+            if (visibleGridIndex(candidate.index) && candidate.id != state_->savingEditedId) {
+                visible.emplace(std::move(candidate));
+                break;
+            }
+        }
+        if (!visible)
+            return;
+        auto request = std::move(*visible);
+        std::optional<EditedThumbnailObservation> previous;
+        if (const auto* item = state_->editedCache.object(request.id))
+            previous = item->thumbnail;
+        const auto result = std::make_shared<EditedThumbnailObservation>();
+        auto* worker = QThread::create(
+            [this, photo = request.photo, id = request.id, previous = std::move(previous), result,
+                catalog = state_->catalogFile, nameSpace = state_->catalog,
+                cache = state_->editedPersistent] {
+                *result = loadEditedThumbnail(
+                    catalog, photo, nameSpace, cache, previous ? &*previous : nullptr, [this, id] {
+                        QMetaObject::invokeMethod(
+                            this,
+                            [this, id] {
+                                if (state_->activeEditedId == id && !state_->discardEdited) {
+                                    state_->editedCache.remove(id);
+                                    view_.viewport()->update();
+                                }
+                            },
+                            Qt::QueuedConnection);
+                    });
+            });
+        worker->setParent(this);
+        state_->activeEdited = worker;
+        state_->activeEditedId = request.id;
+        state_->discardEdited = false;
+        connect(worker, &QThread::finished, this, [this, worker, request, result] {
+            worker->wait();
+            worker->deleteLater();
+            state_->activeEdited = nullptr;
+            state_->activeEditedId.clear();
+            if (!state_->discardEdited && visibleGridIndex(request.index)) {
+                if (result->outcome == EditedThumbnailOutcome::Stale) {
+                    state_->editedCache.remove(request.id);
+                }
+                else {
+                    auto* item = state_->editedCache.object(request.id);
+                    if (item && result->outcome == EditedThumbnailOutcome::Memory)
+                        item->checkedAt = state_->clock.elapsed();
+                    else
+                        state_->editedCache.insert(request.id,
+                            new CachedEditedThumbnail {
+                                state_->clock.elapsed(), std::move(*result), { }, { } });
+                }
+                view_.viewport()->update(view_.visualRect(request.index));
+            }
+            startEditedPending();
         });
         worker->start();
     }

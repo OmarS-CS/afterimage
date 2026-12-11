@@ -1,8 +1,11 @@
 #include "managed_render.hpp"
+#include "photo_edit.hpp"
+#include "photo_preview.hpp"
 #include "imaging/romm_rgb.hpp"
 #include "imaging/scanline_edits.hpp"
 
 #include <QColorSpace>
+#include <QElapsedTimer>
 #include <QThread>
 
 #include <algorithm>
@@ -126,10 +129,10 @@ namespace darkroom::frontend {
         bool interrupted() { return QThread::currentThread()->isInterruptionRequested(); }
     }
 
-    ManagedRenderResult renderManagedPhoto(const QImage& encoded,
+    static ManagedRenderResult renderWorkingPhoto(const QImage& encoded,
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
-        const EditRecipe& recipe, int maxEdge, bool retainPreview,
-        imaging::OutputTransformVersion outputVersion)
+        const EditRecipe& recipe, int maxEdge, bool retainPreview, std::optional<bool> outputBpc,
+        qint64* areaAndOutputNs = nullptr)
     {
         const auto rgb = raw ? QImage { } : encoded.convertToFormat(QImage::Format_RGB888);
         const auto size = raw ? QSize { raw->width, raw->height } : rgb.size();
@@ -146,10 +149,9 @@ namespace darkroom::frontend {
         }
 
         std::optional<imaging::IccTransform> destination;
-        if (outputVersion == imaging::OutputTransformVersion::IccV1) {
-            const auto config = imaging::jpegOutputColor(outputVersion);
-            destination = imaging::IccTransform::create(imaging::workingRommProfile(),
-                imaging::canonicalSrgbProfile(), config.blackPointCompensation);
+        if (outputBpc) {
+            destination = imaging::IccTransform::create(
+                imaging::workingRommProfile(), imaging::canonicalSrgbProfile(), *outputBpc);
             if (!destination) {
                 throw std::runtime_error("Could not create the pinned output color transform.");
             }
@@ -203,6 +205,9 @@ namespace darkroom::frontend {
                 if (!compatibilityFullSize.isNull()) {
                     writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), row);
                 }
+                QElapsedTimer areaTimer;
+                if (areaAndOutputNs)
+                    areaTimer.start();
                 sampler.add(y, row, [&](int outputY, const Row& pixels) {
                     if (canonical) {
                         std::copy(pixels.begin(), pixels.end(),
@@ -222,6 +227,8 @@ namespace darkroom::frontend {
                         writeCompatibilitySrgb(dest, pixels);
                     }
                 });
+                if (areaAndOutputNs)
+                    *areaAndOutputNs += areaTimer.nsecsElapsed();
             }
             if (!badSource) {
                 if (!compatibilityFullSize.isNull()) {
@@ -241,6 +248,41 @@ namespace darkroom::frontend {
             // Discard the partial image and histogram before replaying with the fallback.
             source.emplace(imaging::sourceColorConversion({ true, { } }));
         }
+    }
+
+    ManagedRenderResult renderManagedPhoto(const QImage& encoded,
+        const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
+        const EditRecipe& recipe, int maxEdge, bool retainPreview,
+        imaging::OutputTransformVersion outputVersion)
+    {
+        const auto outputBpc = outputVersion == imaging::OutputTransformVersion::IccV1
+            ? std::optional<bool> { imaging::jpegOutputColor(outputVersion).blackPointCompensation }
+            : std::nullopt;
+        return renderWorkingPhoto(encoded, profile, raw, recipe, maxEdge, retainPreview, outputBpc);
+    }
+
+    QImage renderEditedThumbnail(
+        const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs)
+    {
+        if (!source.source || !source.hasRaster() || edge <= 0)
+            return { };
+        // Color v1 fixes media-relative ICC with black point compensation.
+        if (source.hasManagedRgb() && source.interpretation.managesEncodedRgb()) {
+            static const imaging::ProfileInput noProfile;
+            return renderWorkingPhoto(source.raster,
+                source.embeddedProfile ? *source.embeddedProfile : noProfile,
+                source.rawRaster.get(), source.recipe, edge, false, true, areaAndOutputNs)
+                .image;
+        }
+        // Preserve the established compatibility renderer including its output
+        // quantization. Then filter the resulting sRGB codes in linear light.
+        auto rendered = source.rawRaster
+            ? renderRawPhoto(*source.rawRaster, source.recipe)
+            : renderPhoto(source.raster, source.linearInput, source.recipe);
+        if (rendered.isNull() || std::max(rendered.width(), rendered.height()) <= edge)
+            return rendered;
+        return renderWorkingPhoto(rendered, { }, nullptr, { }, edge, false, true, areaAndOutputNs)
+            .image;
     }
 
     QImage transformDisplay(const WorkingPreview& preview, const imaging::IccTransform& transform)

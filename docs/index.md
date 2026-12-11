@@ -11,6 +11,7 @@
 | JPEG and RAW behavior | [Imaging](imaging.md) |
 | ICC source, display, and export transforms | [Color management](color-management.md) |
 | Library source-thumbnail storage and recovery | [Library thumbnail cache](library-thumbnail-cache.md) |
+| On-demand Library Grid edited thumbnails | [Edited thumbnail pilot](edited-thumbnail-pilot.md) |
 | Embedded JPEG EXIF, IPTC, and XMP | [Asset metadata](metadata.md) |
 | Representative Assets, comparison keys, and Library metadata filters | [Metadata filtering](metadata-filtering.md) |
 | Library descriptive metadata search and index recovery | [Descriptive search](descriptive-search.md) |

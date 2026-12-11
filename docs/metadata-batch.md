@@ -22,6 +22,6 @@ Completion, cancellation, and fatal stop each refresh the current Library query 
 
 See [Testing](testing.md#batch-metadata-discovery-validation) for fixture coverage, timings, and platform results.
 
-## Next phase for review
+## Library Grid thumbnails
 
-Propose a small edited-Variant thumbnail pilot. Review whether to generate these thumbnails only on demand, how they share the existing disk budget, which render identity and recipe revisions belong in their keys, and which source-thumbnail fallback the Library should show while they are unavailable. The existing source-thumbnail format and authoritative preview/export path would retain their own contracts.
+The on-demand Grid pilot uses the default Variant and a separate disposable cache. [Edited thumbnail pilot](edited-thumbnail-pilot.md)

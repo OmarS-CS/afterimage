@@ -138,6 +138,7 @@ namespace darkroom::frontend {
         std::optional<EditRecipe> selectedRecipe_;
         EditRecipe savedRecipe_;
         SourceInterpretation selectedInterpretation_;
+        bool selectedVariantIsDefault_ { false };
         std::unique_ptr<PhotoPreviewResult> preview_;
         CatalogPhotoFilter photoFilter_;
         std::vector<Collection> collections_;

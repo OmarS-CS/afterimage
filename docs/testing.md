@@ -348,3 +348,21 @@ Validation started from commit `788f88c`.
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 210 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and matching Qt 5.15.19 runtime | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Edited thumbnail pilot validation
+
+The Qt lifecycle fixture checks default versus virtual-copy display, recipe-version and identity rules, fixed fingerprint serialization, cache-key fields, independent area averaging for JPEG, native RAW output versus a different companion, source safety, disk reuse, corrupt PNG recovery, independent eviction, unavailable RAW fallback, stale recipe rejection, collection reuse, monitor-only remapping, and rapid viewport changes.
+
+Run `darkroom-qt-shell-test -platform offscreen --measure-edited-thumbnail <source>` in the corresponding Release Qt runtime to measure a fresh catalog and cache. The optional benchmark reads the supplied source, measures working-set high water in that process, and checks the original hash. [Design and measurements](edited-thumbnail-pilot.md#measurements)
+
+An earlier Windows 7 Qt fixture run reported a temporary-directory cleanup warning after its checks. The established staging cleanup completed, and a follow-up existence check confirmed removal of the staging directory.
+
+The Windows Debug runs found a viewport queue reentrancy hazard and an unstable comparison during cache eviction. After the fixes, x64 Debug passed three consecutive Qt lifecycle runs. x86 Debug passed its Qt suite serially after an earlier concurrent run timed out waiting for the existing ICC preview fixture.
+
+Validation started from commit `154db79`. The unchanged backend suites were retained from the full matrix runs and the Qt tests were repeated after the viewport and eviction fixes.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 208 backend tests and both Qt tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 209 backend tests and both Qt tests passed per build |
+| Windows 7 SP1 x64 with the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

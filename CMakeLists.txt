@@ -310,6 +310,7 @@ if(DARKROOM_BUILD_DESKTOP)
         src/frontend/photo_histogram_view.cpp
         src/frontend/photo_preview.cpp
         src/frontend/thumbnail_cache.cpp
+        src/frontend/edited_thumbnail.cpp
         src/frontend/thumbnail_delegate.cpp
     )
     target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets
@@ -404,6 +405,9 @@ if(DARKROOM_BUILD_TESTS)
 
         add_executable(darkroom-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
         target_link_libraries(darkroom-qt-shell-test PRIVATE darkroom-qt-shell)
+        if(WIN32)
+            target_link_libraries(darkroom-qt-shell-test PRIVATE Psapi)
+        endif()
 
         set(qt_test_runner "${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend/run_offscreen_test.cmake")
         add_test(NAME DarkroomQt.OffscreenSmoke COMMAND "${CMAKE_COMMAND}"
@@ -414,10 +418,10 @@ if(DARKROOM_BUILD_TESTS)
         add_test(NAME DarkroomQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
             "-Dtest_executable=$<TARGET_FILE:darkroom-qt-shell-test>"
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
-            -Dtest_timeout=150
+            -Dtest_timeout=220
             -P "${qt_test_runner}")
         # Let the runner stop its child and report the error before CTest stops the runner.
         set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
-        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 240)
+        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 255)
     endif()
 endif()

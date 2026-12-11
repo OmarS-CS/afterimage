@@ -1,5 +1,6 @@
 #include "frontend/main_window.hpp"
 #include "frontend/catalog_photo_model.hpp"
+#include "frontend/edited_thumbnail.hpp"
 #include "frontend/export_file.hpp"
 #include "frontend/photo_preview.hpp"
 #include "frontend/photo_edit.hpp"
@@ -63,6 +64,18 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
+#else
+#include <sys/resource.h>
+#endif
 
 namespace {
 
@@ -3707,13 +3720,414 @@ namespace {
         window.closeCatalog();
     }
 
+    double peakWorkingSetMiB()
+    {
+#ifdef _WIN32
+        PROCESS_MEMORY_COUNTERS memory { };
+        if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
+            return memory.PeakWorkingSetSize / 1048576.0;
+#else
+        rusage usage { };
+        if (getrusage(RUSAGE_SELF, &usage) == 0)
+            return usage.ru_maxrss / 1024.0;
+#endif
+        return 0;
+    }
+
+    void measureEditedThumbnail(const QString& filename)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const QTemporaryDir root;
+        check(root.isValid(), "Cannot create edited thumbnail measurement directory.");
+        const auto catalog = root.filePath(QStringLiteral("measure.db"));
+        const auto path = nativePath(catalog);
+        const auto original = nativePath(filename);
+        auto session = LibrarySession::create(path);
+        SqliteCatalogRepository repository(path);
+        const auto photo = PhotoId::generate();
+        const Sha256FileHasher hasher;
+        const Asset asset(AssetId::generate(), photo, original, AssetRole::Primary,
+            FileInspector(hasher).inspect(original));
+        std::vector<Asset> assets { asset };
+        if (classifyPhotoFile(original) == PhotoFileType::Raw) {
+            const auto path = root.filePath(QStringLiteral("fallback.jpg"));
+            QImage fallback(128, 96, QImage::Format_RGB888);
+            fallback.fill(Qt::darkCyan);
+            check(fallback.save(path, "JPEG"), "Cannot prepare the RAW benchmark fallback.");
+            const auto companion = nativePath(path);
+            assets.emplace_back(AssetId::generate(), photo, companion, AssetRole::Companion,
+                FileInspector(hasher).inspect(companion));
+        }
+        repository.addPhotoWithAssets(Photo(photo), assets);
+        auto recipe = EditRecipe { };
+        recipe.exposure = ExposureAdjustment(10);
+        session->setVariantRecipe(session->variantsForPhoto(photo).front().key.id, recipe);
+        const auto ns = ThumbnailCache::catalogNamespace(catalog);
+        const auto cacheRoot = root.filePath(QStringLiteral("cache"));
+        const ThumbnailCache cache(cacheRoot, editedThumbnailBudget);
+        QElapsedTimer timer;
+        if (assets.size() > 1) {
+            const auto& companion = assets.back();
+            timer.start();
+            const auto fallback
+                = loadSourceThumbnail(ThumbnailCache(root.filePath(QStringLiteral("source-cache"))),
+                    ns, companion.id(), companion.path(), PhotoFileType::Jpeg,
+                    { { SourceInterpretationVersion::RawNativeV1, RawSourceMode::Companion,
+                        EncodedColorVersion::IccV1 } });
+            check(!fallback.image.isNull(), "RAW benchmark fallback was unavailable.");
+            std::cout << "RAW benchmark source fallback " << timer.nsecsElapsed() / 1000000.0
+                      << " ms\n";
+        }
+        timer.start();
+        const auto rendered = loadEditedThumbnail(path, photo, ns, cache, nullptr, { }, true);
+        const auto wallMs = timer.nsecsElapsed() / 1000000.0;
+        const auto peak = peakWorkingSetMiB();
+        std::cout << "Edited thumbnail " << QFileInfo(filename).fileName().toStdString() << ", "
+                  << sizeof(void*) * 8 << "-bit, outcome " << static_cast<int>(rendered.outcome)
+                  << ", total " << wallMs << " ms, source " << rendered.decodeNs / 1000000.0
+                  << " ms, full edit " << (rendered.renderNs - rendered.areaAndOutputNs) / 1000000.0
+                  << " ms, area and color " << rendered.areaAndOutputNs / 1000000.0
+                  << " ms, PNG publication " << rendered.publishNs / 1000000.0 << " ms, peak RSS "
+                  << peak << " MiB";
+        if (rendered.key) {
+            const auto entry = QDir(cacheRoot).filePath(ns + QLatin1Char('/')
+                + QString::fromStdString(rendered.key->toHex()) + QStringLiteral(".png"));
+            const auto pngBytes = QFileInfo(entry).size();
+            const bool readable = !cache.load(ns, *rendered.key, 128).isNull();
+            timer.restart();
+            const auto disk = loadEditedThumbnail(path, photo, ns, cache);
+            const auto diskMs = timer.nsecsElapsed() / 1000000.0;
+            std::cout << ", disk " << diskMs << " ms, PNG " << pngBytes << " bytes, cache readable "
+                      << readable << ", second outcome " << static_cast<int>(disk.outcome);
+        }
+        std::cout << '\n';
+        check(hasher.hashFile(original) == asset.fingerprint().contentHash,
+            "Edited thumbnail measurement changed source bytes.");
+    }
+
+    void checkEditedThumbnails(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto catalog = root.filePath(QStringLiteral("edited-grid.db"));
+        const auto nameSpace = ThumbnailCache::catalogNamespace(catalog);
+        const auto cacheRoot = root.filePath(QStringLiteral("edited-cache"));
+        const ThumbnailCache cache(cacheRoot, editedThumbnailBudget);
+        auto session = LibrarySession::create(nativePath(catalog));
+        SqliteCatalogRepository repository(nativePath(catalog));
+        const Sha256FileHasher hasher;
+        const auto addAsset = [&](PhotoId id, const QString& path, AssetRole role) {
+            return Asset(AssetId::generate(), id, nativePath(path), role,
+                FileInspector(hasher).inspect(nativePath(path)));
+        };
+        auto* view = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* delegate = dynamic_cast<ThumbnailDelegate*>(view->itemDelegate());
+        auto* grid = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
+        auto* variants = window.findChild<QComboBox*>(QStringLiteral("photoVariant"));
+        check(delegate && grid && variants, "Missing edited thumbnail UI controls.");
+        const auto photo = *PhotoId::parse("00000000-0000-0000-0000-000000000001");
+        const auto path = root.filePath(QStringLiteral("edited-jpeg.jpg"));
+        const auto sidecar = root.filePath(QStringLiteral("edited-jpeg.jpg.xmp"));
+        writeFixture(sidecar, QByteArray("sidecar bytes"));
+        QImage pixels(256, 128, QImage::Format_RGB32);
+        for (int y = 0; y < pixels.height(); ++y)
+            for (int x = 0; x < pixels.width(); ++x)
+                pixels.setPixel(x, y, qRgb(32 + x / 2, 54 + y / 2, 94));
+        check(pixels.save(path, "JPEG", 96), "Could not prepare edited JPEG fixture.");
+        const auto jpeg = addAsset(photo, path, AssetRole::Primary);
+        repository.addPhotoWithAssets(Photo(photo), { jpeg });
+        const auto primary = session->variantsForPhoto(photo).front();
+        const auto exposure = [](int value) {
+            EditRecipe recipe;
+            recipe.exposure = ExposureAdjustment(value);
+            return recipe;
+        };
+        auto recipe = exposure(10);
+        recipe.whiteBalance = RenderedRgbGains(1320, 850, 1200);
+        recipe.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.4;1,1");
+        check(hasEffectiveEdit(recipe) && !hasEffectiveEdit(EditRecipe { }),
+            "Edit eligibility failed.");
+        auto diagonal = EditRecipe { };
+        diagonal.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.5;1,1");
+        check(!hasEffectiveEdit(diagonal)
+                && thumbnailRecipeFingerprint(diagonal)
+                    == thumbnailRecipeFingerprint(EditRecipe { }),
+            "Diagonal identity curve created a distinct semantic fingerprint.");
+        auto legacy = recipe;
+        legacy.version = RecipeVersion::Legacy;
+        legacy.exposure = ExposureAdjustment { };
+        check(!hasEffectiveEdit(legacy), "Inactive legacy fields were treated as effective edits.");
+        legacy.exposure = ExposureAdjustment(-10);
+        check(hasEffectiveEdit(legacy), "Legacy exposure was ignored.");
+        constexpr char serialized[] = "recipe:1:4:10:1320:850:1200:0,0;0.500,0.400;1,1";
+        check(thumbnailRecipeFingerprint(recipe) == hashBytes(serialized, sizeof(serialized) - 1),
+            "Recipe fingerprint differs from the canonical serialization fixture.");
+        const auto copy = session->createVirtualCopy(primary.key.id);
+        session->setVariantRecipe(copy.key.id, exposure(-30));
+        check(loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache).outcome
+                == EditedThumbnailOutcome::SourceOnly,
+            "An edited virtual copy caused an identity default to render.");
+        session->setVariantRecipe(primary.key.id, recipe);
+
+        QElapsedTimer timer;
+        timer.start();
+        const auto cold = loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache);
+        const auto coldMs = timer.nsecsElapsed() / 1000000.0;
+        check(cold.outcome == EditedThumbnailOutcome::Rendered && cold.key
+                && cold.image.size() == QSize(128, 64),
+            "Edited JPEG did not render to the expected geometry.");
+        const auto source = readPhotoForExport({ jpeg }, recipe, primary.source);
+        const auto saved = session->variant(primary.key.id);
+        const auto spec = EditedThumbnailSpec { 128, 1, 1, imaging::canonicalSrgbFingerprint() };
+        const auto key = editedThumbnailKey(saved, *source.source, spec);
+        check(key == cold.key, "Edited key differs from source and saved recipe.");
+        const auto different = [&](const Variant& variant, const SourceRevision& revision,
+                                   const EditedThumbnailSpec& settings) {
+            check(editedThumbnailKey(variant, revision, settings) != key,
+                "An edited-thumbnail identity component was ignored.");
+        };
+        auto changedVariant = saved;
+        changedVariant.key.id = copy.key.id;
+        different(changedVariant, *source.source, spec);
+        changedVariant = saved;
+        changedVariant.recipe.version = RecipeVersion::RenderedRgbWhiteBalance;
+        different(changedVariant, *source.source, spec);
+        changedVariant.recipe = exposure(-10);
+        different(changedVariant, *source.source, spec);
+        auto changedSource = *source.source;
+        changedSource.asset = AssetId::generate();
+        different(saved, changedSource, spec);
+        changedSource = *source.source;
+        changedSource.contentHash = hashBytes("changed", 7);
+        different(saved, changedSource, spec);
+        changedSource = *source.source;
+        changedSource.interpretation.mode = RawSourceMode::Embedded;
+        different(saved, changedSource, spec);
+        changedSource = *source.source;
+        changedSource.interpretation.version = SourceInterpretationVersion::LegacyLinearRgb;
+        different(saved, changedSource, spec);
+        different(saved, *source.source, { 64, 1, 1, spec.outputProfile });
+        different(saved, *source.source, { 128, 2, 1, spec.outputProfile });
+        different(saved, *source.source, { 128, 1, 2, spec.outputProfile });
+        different(saved, *source.source, { 128, 1, 1, hashBytes("profile", 7) });
+        const auto full = renderManagedPhoto(source.raster, *source.embeddedProfile, nullptr,
+            recipe, 0, true, imaging::OutputTransformVersion::IccV1);
+        WorkingPreview independent { QSize(128, 64), { } };
+        for (int y = 0; y < 128; y += 2) {
+            for (int x = 0; x < 256; x += 2) {
+                const auto a = full.canonical->pixels[y * 256 + x];
+                const auto b = full.canonical->pixels[y * 256 + x + 1];
+                const auto c = full.canonical->pixels[(y + 1) * 256 + x];
+                const auto d = full.canonical->pixels[(y + 1) * 256 + x + 1];
+                const auto average = [](float a, float b, float c, float d) {
+                    const auto top = static_cast<float>((static_cast<double>(a) + b) / 2);
+                    const auto bottom = static_cast<float>((static_cast<double>(c) + d) / 2);
+                    return static_cast<float>((static_cast<double>(top) + bottom) / 2);
+                };
+                independent.pixels.push_back({ average(a.red, b.red, c.red, d.red),
+                    average(a.green, b.green, c.green, d.green),
+                    average(a.blue, b.blue, c.blue, d.blue) });
+            }
+        }
+        const auto color = imaging::IccTransform::create(
+            imaging::workingRommProfile(), imaging::canonicalSrgbProfile(), true);
+        const auto reference = transformDisplay(independent, *color);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 128; ++x)
+                check(cold.image.pixel(x, y) == reference.pixel(x, y),
+                    "Independent area sample differs.");
+        const auto entry = QDir(cacheRoot).filePath(nameSpace + QLatin1Char('/')
+            + QString::fromStdString(cold.key->toHex()) + QStringLiteral(".png"));
+        const auto bytes = QFileInfo(entry).size();
+        timer.restart();
+        const auto disk = loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache);
+        const auto diskMs = timer.nsecsElapsed() / 1000000.0;
+        check(disk.outcome == EditedThumbnailOutcome::Disk && disk.key == cold.key
+                && disk.image.colorSpace().iccProfile() == sourceThumbnailColorSpace().iccProfile(),
+            "Reopen missed the edited disk entry or lost its profile.");
+        timer.restart();
+        const auto memory
+            = loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache, &disk);
+        const auto memoryMs = timer.nsecsElapsed() / 1000000.0;
+        check(memory.outcome == EditedThumbnailOutcome::Memory, "Current memory entry missed.");
+        writeFixture(entry, QByteArray("\x89PNG"));
+        check(loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache).outcome
+                == EditedThumbnailOutcome::Rendered,
+            "Corrupt edited PNG failed to regenerate.");
+        const auto smallEditedRoot = root.filePath(QStringLiteral("edited-budget"));
+        const auto smallSourceRoot = root.filePath(QStringLiteral("source-budget"));
+        const ThumbnailCache smallEdited(smallEditedRoot, bytes + bytes / 2);
+        const ThumbnailCache smallSource(smallSourceRoot, ThumbnailCache::defaultBudget);
+        const auto secondKey = hashBytes("next", 4);
+        smallSource.store(nameSpace, key, 128, cold.image);
+        smallEdited.store(nameSpace, key, 128, cold.image);
+        smallEdited.store(nameSpace, secondKey, 128, cold.image);
+        check(smallEdited.load(nameSpace, key, 128).isNull()
+                && !smallEdited.load(nameSpace, secondKey, 128).isNull()
+                && !smallSource.load(nameSpace, key, 128).isNull(),
+            "Edited eviction exceeded its budget or touched the Source cache.");
+
+        const auto rawPhoto = *PhotoId::parse("00000000-0000-0000-0000-000000000002");
+        const auto rawPath = root.filePath(QStringLiteral("edited-raw.dng"));
+        const auto companionPath = root.filePath(QStringLiteral("edited-raw.jpg"));
+        writeFixture(rawPath, makeRawPreviewFixture(true));
+        pixels.fill(Qt::blue);
+        check(pixels.save(companionPath, "JPEG"), "Could not prepare a companion.");
+        const auto raw = addAsset(rawPhoto, rawPath, AssetRole::Primary);
+        const auto companion = addAsset(rawPhoto, companionPath, AssetRole::Companion);
+        repository.addPhotoWithAssets(Photo(rawPhoto), { raw, companion });
+        const auto rawVariant = session->variantsForPhoto(rawPhoto).front();
+        const auto rawRecipe = exposure(-10);
+        session->setVariantRecipe(rawVariant.key.id, rawRecipe);
+        const auto native = loadEditedThumbnail(nativePath(catalog), rawPhoto, nameSpace, cache);
+        const auto rawSource
+            = imaging::processRawSource(nativePath(rawPath), imaging::RawSourceRequest::Native);
+        check(rawSource.image.has_value() && native.outcome == EditedThumbnailOutcome::Rendered,
+            "Native RAW fixture did not produce edited pixels.");
+        const auto nativeReference = renderManagedPhoto({ }, { }, &*rawSource.image, rawRecipe, 128,
+            false, imaging::OutputTransformVersion::IccV1)
+                                         .image;
+        check(native.image == nativeReference && native.image.pixelColor(0, 0) != QColor(Qt::blue),
+            "Edited RAW pixels did not come from the RAW-native renderer.");
+        const auto unavailable = *PhotoId::parse("00000000-0000-0000-0000-000000000003");
+        const auto failedPath = root.filePath(QStringLiteral("edited-unsupported.dng"));
+        const auto failedCompanion = root.filePath(QStringLiteral("edited-unsupported.jpg"));
+        writeFixture(failedPath, QByteArray("unsupported RAW"));
+        check(QFile::copy(companionPath, failedCompanion), "Could not seed failure fallback.");
+        repository.addPhotoWithAssets(Photo(unavailable),
+            { addAsset(unavailable, failedPath, AssetRole::Primary),
+                addAsset(unavailable, failedCompanion, AssetRole::Companion) });
+        session->setVariantRecipe(session->variantsForPhoto(unavailable).front().key.id, rawRecipe);
+        const auto failed = loadEditedThumbnail(nativePath(catalog), unavailable, nameSpace, cache);
+        check(failed.outcome == EditedThumbnailOutcome::Failed && failed.image.isNull()
+                && loadEditedThumbnail(nativePath(catalog), unavailable, nameSpace, cache, &failed)
+                        .decodeNs
+                    == failed.decodeNs,
+            "Failed native RAW thumbnail was replaced by an edited companion or retried.");
+        for (int i = 10; i < 46; ++i) {
+            const auto id
+                = *PhotoId::parse("00000000-0000-0000-0000-0000000000" + std::to_string(i));
+            const auto file = root.filePath(QStringLiteral("edited-viewport-%1.jpg").arg(i));
+            check(QFile::copy(path, file), "Could not seed an edited viewport.");
+            repository.addPhotoWithAssets(Photo(id), { addAsset(id, file, AssetRole::Primary) });
+            session->setVariantRecipe(session->variantsForPhoto(id).front().key.id, rawRecipe);
+        }
+        for (const auto& asset : { jpeg, raw, companion })
+            check(hasher.hashFile(asset.path()) == asset.fingerprint().contentHash,
+                "Edited thumbnail generation changed an original.");
+        check(readFixture(sidecar) == QByteArray("sidecar bytes"), "Edited thumbnail changed XMP.");
+        std::cout << "Edited thumbnail fixture: JPEG " << coldMs << " ms (source "
+                  << cold.decodeNs / 1000000.0 << ", finish " << cold.finishNs / 1000000.0
+                  << "), disk " << diskMs << " ms, memory revalidation " << memoryMs
+                  << " ms, RAW source " << native.decodeNs / 1000000.0 << " ms, RAW finish "
+                  << native.finishNs / 1000000.0 << " ms, PNG " << bytes << " bytes\n";
+
+        const auto collection = session->createCollection("Edited scope");
+        session->addCollectionPhotos(collection.id, { photo });
+        class EditedMonitor final : public MonitorProfileProvider {
+        public:
+            imaging::ProfileInput selected;
+            imaging::ProfileInput profile(const QScreen&) const override { return selected; }
+        };
+        auto monitor = std::make_unique<EditedMonitor>();
+        auto* simulated = monitor.get();
+        delegate->setMonitorProfileProvider(std::move(monitor));
+        delegate->setEditedPersistentCache(cache);
+        checkSuccess(window.openCatalog(catalog), "Opening the edited thumbnail catalog");
+        if (grid->isChecked())
+            grid->click();
+        QApplication::processEvents();
+        check(delegate->cachedThumbnail(0).isNull(), "List view loaded thumbnails for the pilot.");
+        delegate->setEditedEnabled(false);
+        timer.restart();
+        grid->click();
+        waitFor(
+            [&] { return !delegate->cachedThumbnail(0).isNull(); }, "Source fallback unavailable.");
+        const auto fallbackMs = timer.nsecsElapsed() / 1000000.0;
+        const auto fallback = delegate->cachedThumbnail(0).pixmap(128, 128).toImage();
+        delegate->setEditedEnabled(true);
+        const auto tile = [&] { return delegate->cachedThumbnail(0).pixmap(128, 128).toImage(); };
+        waitFor([&] { return !tile().isNull() && tile() != fallback; },
+            "Edited tile did not replace fallback.");
+        const auto defaultTile = tile();
+        const auto editedBytes = readFixture(entry);
+        simulated->selected = { true, imaging::workingRommProfile() };
+        delegate->refreshDisplayProfile();
+        check(tile() != defaultTile && readFixture(entry) == editedBytes,
+            "A monitor change did not remap only the edited tile.");
+        simulated->selected = { };
+        delegate->refreshDisplayProfile();
+        variants->setCurrentIndex(
+            variants->findData(QString::fromStdString(copy.key.id.toString())));
+        QApplication::processEvents();
+        check(tile() == defaultTile, "Selecting a virtual copy changed Grid appearance.");
+        auto* scope = window.findChild<QComboBox*>(QStringLiteral("collectionScope"));
+        scope->setCurrentIndex(scope->findText(QStringLiteral("Edited scope")));
+        check(view->model()->rowCount() == 1 && tile() == defaultTile,
+            "Collection view did not reuse the default tile.");
+        session->setVariantRecipe(primary.key.id, exposure(20));
+        const auto stale = loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache, &disk,
+            [&] { session->setVariantRecipe(primary.key.id, exposure(30)); });
+        check(stale.outcome == EditedThumbnailOutcome::Stale && stale.image.isNull(),
+            "A changed recipe escaped the stale-result check.");
+        delegate->setEditedRecipeSaving(photo, true);
+        check(tile() != defaultTile, "Changed default left an older edited tile visible.");
+        waitFor([&] { return tile() == fallback; },
+            "Source fallback after a scope change was unavailable.");
+        delegate->setEditedRecipeSaving(photo, false);
+        waitFor([&] { return !tile().isNull() && tile() != fallback && tile() != defaultTile; },
+            "Updated default tile never appeared.");
+        std::cout << "Edited thumbnail source fallback available in " << fallbackMs << " ms\n";
+        scope->setCurrentIndex(0);
+        auto ticks = 0;
+        QTimer heartbeat;
+        QObject::connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+        heartbeat.start(5);
+        timer.restart();
+        for (const int row : { 12, 22, 32, 38 }) {
+            view->scrollTo(view->model()->index(row, 0), QAbstractItemView::PositionAtCenter);
+            QApplication::processEvents();
+        }
+        const auto target = view->model()->index(38, 0);
+        waitFor([&] {
+            // In batched mode a scroll request can precede layout of the last rows.
+            if (!view->visualRect(target).intersects(view->viewport()->rect())) {
+                view->scrollTo(target, QAbstractItemView::PositionAtCenter);
+                return false;
+            }
+            return !delegate->cachedThumbnail(38).isNull() && ticks > 0;
+        },
+            "Rapidly scrolling the Grid starved the visible source fallback or the UI timer.");
+        const auto pngCount = QDir(QDir(cacheRoot).filePath(nameSpace))
+                                  .entryList({ QStringLiteral("*.png") }, QDir::Files)
+                                  .size();
+        check(pngCount < view->model()->rowCount(),
+            "Opening and scrolling generated every edited tile.");
+        std::cout << "Edited viewport final fallback after " << timer.nsecsElapsed() / 1000000.0
+                  << " ms, " << ticks << " UI ticks, " << pngCount << " cache entries\n";
+        if (grid->isChecked())
+            grid->click();
+        window.closeCatalog();
+        delegate->setMonitorProfileProvider(systemMonitorProfiles());
+    }
+
 } // namespace
 
 int main(int argc, char** argv)
 {
+#if defined(_WIN32) && defined(_DEBUG)
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication application { argc, argv };
     try {
+        if (argc == 3
+            && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--measure-edited-thumbnail")) {
+            measureEditedThumbnail(QString::fromLocal8Bit(argv[2]));
+            return 0;
+        }
         if (argc == 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--verify-raw-metadata"))
             return qualifyRawMetadata(QString::fromLocal8Bit(argv[2]));
         if (argc == 4) {
@@ -3733,6 +4147,9 @@ int main(int argc, char** argv)
         check(gridThumbnails, "The lifecycle fixture needs the grid delegate.");
         gridThumbnails->setPersistentCache(
             darkroom::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-cache"))));
+        gridThumbnails->setEditedPersistentCache(
+            darkroom::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-edited-cache")),
+                darkroom::frontend::editedThumbnailBudget));
         window.show();
         auto* close = window.findChild<QAction*>(QStringLiteral("closeCatalogAction"));
         check(close && !close->isEnabled(), "Close Catalog should be disabled at startup.");
@@ -3792,6 +4209,7 @@ int main(int argc, char** argv)
         checkMasterToneCurve(window, root);
         checkEditVariants(window, root);
         checkNativeRaw(window, root);
+        checkEditedThumbnails(window, root);
         checkRawMetadataTimestamps();
         checkRawMetadataBranding();
         checkRawCaptureSettings();

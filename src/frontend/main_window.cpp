@@ -726,6 +726,7 @@ namespace darkroom::frontend {
             }
             if (!result.imported.empty()) {
                 showingImported_ = true;
+                thumbnailDelegate_->setEditedEnabled(false);
                 photoModel_->showImported(result.imported);
                 selectFirstPhoto();
             }
@@ -1290,6 +1291,7 @@ namespace darkroom::frontend {
         const std::optional<PhotoId>& preferred, bool preserveDetails)
     {
         showingImported_ = false;
+        thumbnailDelegate_->setEditedEnabled(true);
         morePhotos_ = photos.size() > limit;
         if (morePhotos_) {
             photos.pop_back();
@@ -1726,6 +1728,7 @@ namespace darkroom::frontend {
         savedRecipe_ = variant.recipe;
         selectedRecipe_ = savedRecipe_;
         selectedInterpretation_ = variant.source;
+        selectedVariantIsDefault_ = variant.isDefault();
         photoHistogram_->showHistogram({});
         rawMetadata_->clear();
         rawMetadata_->hide();
@@ -1898,6 +1901,8 @@ namespace darkroom::frontend {
         }
         try {
             library_->setVariantRawSourceMode(editVariant_->id, mode);
+            if (selectedVariantIsDefault_)
+                thumbnailDelegate_->invalidateEditedThumbnail(editVariant_->photoId);
             beginVariantPreview(library_->variant(editVariant_->id));
         }
         catch (const std::exception& failure) {
@@ -2055,6 +2060,10 @@ namespace darkroom::frontend {
             return;
         }
         const auto recipe = *selectedRecipe_;
+        const auto photo = editVariant_->photoId;
+        const bool defaultVariant = selectedVariantIsDefault_;
+        if (defaultVariant)
+            thumbnailDelegate_->setEditedRecipeSaving(photo, true);
         const auto error = std::make_shared<QString>();
         auto* worker = QThread::create([session = library_.get(), id = editVariant_->id, recipe, error] {
             try {
@@ -2066,28 +2075,32 @@ namespace darkroom::frontend {
         });
         worker->setParent(this);
         editSaveWorker_ = worker;
-        connect(worker, &QThread::finished, this, [this, worker, recipe, error] {
-            worker->wait();
-            editSaveWorker_ = nullptr;
-            worker->deleteLater();
-            if (error->isEmpty()) {
-                savedRecipe_ = recipe;
-                saveRecipe();
-            }
-            else {
-                closeWhenIdle_ = false;
-                selectedRecipe_ = savedRecipe_;
-                showEditedPreview();
-                statusBar()->showMessage(tr("Could not save edit. %1").arg(*error), 8000);
-            }
-            const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
-            if (!editSaveWorker_
-                && (refreshAfterSave_ || !photo || editVariant_->photoId != photo->photo.id())) {
-                showPhotoDetails(photoList_->currentIndex());
-            }
-            updateImportControls();
-            closeIfReady();
-        });
+        connect(
+            worker, &QThread::finished, this, [this, worker, recipe, error, photo, defaultVariant] {
+                worker->wait();
+                editSaveWorker_ = nullptr;
+                worker->deleteLater();
+                if (error->isEmpty()) {
+                    savedRecipe_ = recipe;
+                    saveRecipe();
+                }
+                else {
+                    closeWhenIdle_ = false;
+                    selectedRecipe_ = savedRecipe_;
+                    showEditedPreview();
+                    statusBar()->showMessage(tr("Could not save edit. %1").arg(*error), 8000);
+                }
+                if (defaultVariant && !editSaveWorker_)
+                    thumbnailDelegate_->setEditedRecipeSaving(photo, false);
+                const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
+                if (!editSaveWorker_
+                    && (refreshAfterSave_ || !photo
+                        || editVariant_->photoId != photo->photo.id())) {
+                    showPhotoDetails(photoList_->currentIndex());
+                }
+                updateImportControls();
+                closeIfReady();
+            });
         updateImportControls();
         worker->start();
     }

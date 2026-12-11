@@ -19,6 +19,7 @@
 #include <QThread>
 
 #include <exception>
+#include <limits>
 #include <queue>
 #include <vector>
 
@@ -116,16 +117,23 @@ namespace darkroom::frontend {
 
         bool makeRoom(const QString& root, qint64 available)
         {
-            const auto older = [](const QFileInfo& left, const QFileInfo& right) {
-                if (left.lastModified() == right.lastModified()) {
-                    return left.filePath() < right.filePath();
+            struct Entry final {
+                QString path;
+                qint64 modified;
+                qint64 bytes;
+            };
+            // A cache read may update a file's recency during eviction. Compare
+            // only the values observed at enumeration, so the heap order stays stable.
+            const auto older = [](const Entry& left, const Entry& right) {
+                if (left.modified == right.modified) {
+                    return left.path < right.path;
                 }
-                return left.lastModified() < right.lastModified();
+                return left.modified < right.modified;
             };
             // Bound the eviction working set even with a full cache in an x86 process.
             constexpr std::size_t evictionBatch = 128;
             for (;;) {
-                std::priority_queue<QFileInfo, std::vector<QFileInfo>, decltype(older)> entries(
+                std::priority_queue<Entry, std::vector<Entry>, decltype(older)> entries(
                     older);
                 qint64 bytes = 0;
                 QDirIterator directories(
@@ -147,12 +155,17 @@ namespace darkroom::frontend {
                         }
                         else if (info.suffix() == QLatin1String("png")
                             && digestName(info.completeBaseName())) {
-                            bytes += info.size();
-                            if (entries.size() < evictionBatch || older(info, entries.top())) {
+                            const auto modified = info.lastModified();
+                            Entry entry { info.filePath(),
+                                modified.isValid() ? modified.toMSecsSinceEpoch()
+                                                   : std::numeric_limits<qint64>::min(),
+                                info.size() };
+                            bytes += entry.bytes;
+                            if (entries.size() < evictionBatch || older(entry, entries.top())) {
                                 if (entries.size() == evictionBatch) {
                                     entries.pop();
                                 }
-                                entries.push(std::move(info));
+                                entries.push(std::move(entry));
                             }
                         }
                     }
@@ -160,7 +173,7 @@ namespace darkroom::frontend {
                 if (bytes <= available) {
                     return true;
                 }
-                std::vector<QFileInfo> oldest;
+                std::vector<Entry> oldest;
                 oldest.reserve(entries.size());
                 while (!entries.empty()) {
                     oldest.push_back(entries.top());
@@ -168,8 +181,8 @@ namespace darkroom::frontend {
                 }
                 const auto before = bytes;
                 for (auto entry = oldest.rbegin(); entry != oldest.rend(); ++entry) {
-                    if (removeCacheFile(entry->filePath())) {
-                        bytes -= entry->size();
+                    if (removeCacheFile(entry->path)) {
+                        bytes -= entry->bytes;
                         if (bytes <= available) {
                             return true;
                         }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/strong_id.hpp"
+
 #include <QIcon>
 #include <QStyledItemDelegate>
 
@@ -21,6 +23,10 @@ namespace darkroom::frontend {
         void setGridEnabled(bool enabled);
         void setCatalog(const QString& path);
         void setPersistentCache(ThumbnailCache cache);
+        void setEditedPersistentCache(ThumbnailCache cache);
+        void setEditedEnabled(bool enabled);
+        void invalidateEditedThumbnail(const PhotoId& photo);
+        void setEditedRecipeSaving(const PhotoId& photo, bool saving);
         void setMonitorProfileProvider(std::unique_ptr<MonitorProfileProvider> provider);
         void refreshDisplayProfile();
         [[nodiscard]] QIcon cachedThumbnail(int row) const;
@@ -35,6 +41,10 @@ namespace darkroom::frontend {
         void startPending();
         void clearRequests();
         void queueThumbnail(const QModelIndex& index) const;
+        void queueEditedThumbnail(const QModelIndex& index) const;
+        void startEditedPending();
+        void clearEditedRequests();
+        [[nodiscard]] bool visibleGridIndex(const QModelIndex& index) const;
 
         QListView& view_;
         CatalogPhotoModel& model_;

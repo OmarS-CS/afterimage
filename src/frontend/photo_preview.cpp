@@ -187,7 +187,8 @@ namespace darkroom::frontend {
 
         void loadNativeSource(const std::vector<Asset>& assets, const Asset& primary,
             PhotoPreviewResult& result, int maxEdge,
-            const std::function<void(const PhotoPreviewResult&)>& publish)
+            const std::function<void(const PhotoPreviewResult&)>& publish,
+            const SourceCacheProbe& cached)
         {
             const auto mode = result.interpretation.mode;
             const auto found = std::find_if(assets.begin(), assets.end(), isRawCompanion);
@@ -195,6 +196,8 @@ namespace darkroom::frontend {
             const auto readCompanion = [&](PhotoPreviewResult& destination, bool authoritative) {
                 for (auto it = found; it != assets.end() && !interrupted(); ++it) {
                     if (!isRawCompanion(*it)) continue;
+                    if (authoritative && cached && cached(*it, PhotoFileType::Jpeg))
+                        return;
                     std::optional<FileHash> hash;
                     imaging::ProfileInput profile;
                     const bool manage = authoritative && result.interpretation.managesEncodedRgb();
@@ -268,6 +271,8 @@ namespace darkroom::frontend {
                 }
             };
             if (mode == RawSourceMode::Embedded) {
+                if (cached && cached(primary, PhotoFileType::Jpeg))
+                    return;
                 readEmbedded();
                 return;
             }
@@ -275,6 +280,8 @@ namespace darkroom::frontend {
                 readEmbedded();
             }
 
+            if (cached && cached(primary, PhotoFileType::Raw))
+                return;
             auto raw = imaging::processRawSource(primary.path(), imaging::RawSourceRequest::Native,
                 interrupted);
             result.rawStatus = raw.status;
@@ -354,7 +361,8 @@ namespace darkroom::frontend {
         }
 
         void loadPhoto(const std::vector<Asset>& assets, PhotoPreviewResult& result, int maxEdge,
-            const std::function<void(const PhotoPreviewResult&)>& publish)
+            const std::function<void(const PhotoPreviewResult&)>& publish,
+            const SourceCacheProbe& cached = { })
         {
             result.files.reserve(assets.size());
             for (const auto& asset : assets) {
@@ -371,7 +379,7 @@ namespace darkroom::frontend {
             const auto type = classifyPhotoFile(primary->path());
             if (type == PhotoFileType::Raw
                 && result.interpretation.version == SourceInterpretationVersion::RawNativeV1) {
-                loadNativeSource(assets, *primary, result, maxEdge, publish);
+                loadNativeSource(assets, *primary, result, maxEdge, publish, cached);
                 return;
             }
             for (std::size_t i = 0; i < assets.size() && !interrupted(); ++i) {
@@ -386,6 +394,8 @@ namespace darkroom::frontend {
                     }
                     continue;
                 }
+                if (cached && cached(candidate, PhotoFileType::Jpeg))
+                    return;
                 std::optional<FileHash> hash;
                 const bool manage = result.interpretation.managesEncodedRgb();
                 imaging::ProfileInput profile;
@@ -420,6 +430,8 @@ namespace darkroom::frontend {
                 // Show the companion before reading the RAW for metadata.
                 publish(result);
             }
+            if (cached && cached(*primary, PhotoFileType::Raw))
+                return;
             auto raw = imaging::inspectRaw(primary->path(),
                 hasJpeg ? imaging::RawRequest::Metadata : imaging::RawRequest::Preview, interrupted,
                 result.interpretation.version == SourceInterpretationVersion::LegacyEightBit
@@ -451,6 +463,16 @@ namespace darkroom::frontend {
         source.interpretation = interpretation;
         loadPhoto(assets, source, maxSourceEdge, { });
         return source;
+    }
+
+    PhotoPreviewResult readThumbnailSource(
+        const std::vector<Asset>& assets, const Variant& variant, const SourceCacheProbe& cached)
+    {
+        PhotoPreviewResult result;
+        result.recipe = variant.recipe;
+        result.interpretation = variant.source;
+        loadPhoto(assets, result, maxSourceEdge, { }, cached);
+        return result;
     }
 
     PhotoPreviewLoader::PhotoPreviewLoader(Completion completion, QObject* parent)

@@ -84,6 +84,12 @@ namespace darkroom::frontend {
     [[nodiscard]] PhotoPreviewResult readPhotoForExport(
         const std::vector<Asset>& assets, EditRecipe recipe, SourceInterpretation interpretation = {});
 
+    // Offer candidates in canonical decode order. A cache hit resolves that
+    // candidate without loading pixels. Failed candidates proceed as usual.
+    using SourceCacheProbe = std::function<bool(const Asset&, PhotoFileType)>;
+    [[nodiscard]] PhotoPreviewResult readThumbnailSource(
+        const std::vector<Asset>& assets, const Variant& variant, const SourceCacheProbe& cached);
+
     class PhotoPreviewLoader final : public QObject {
     public:
         using Completion = std::function<void(PhotoPreviewResult)>;

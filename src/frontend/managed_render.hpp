@@ -30,4 +30,7 @@ namespace darkroom::frontend {
     [[nodiscard]] QImage transformDisplay(QImage encoded, const imaging::IccTransform& transform);
     [[nodiscard]] QImage convertSourceThumbnail(
         QImage encoded, const imaging::ProfileInput& profile);
+    struct PhotoPreviewResult;
+    [[nodiscard]] QImage renderEditedThumbnail(
+        const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs = nullptr);
 }
