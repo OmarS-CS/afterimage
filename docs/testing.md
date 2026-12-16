@@ -366,3 +366,59 @@ Validation started from commit `154db79`. The unchanged backend suites were reta
 | Windows 11, MSVC v142, x64 and x86, Debug and Release | 208 backend tests and both Qt tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 209 backend tests and both Qt tests passed per build |
 | Windows 7 SP1 x64 with the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Reduced RAW thumbnail qualification
+
+The Qt lifecycle suite checks the isolated half-size candidate using a rotated Bayer fixture. It covers repeated output, orientation, camera balance, source digest, cancellation and checked memory admission. The existing edited-thumbnail tests continue to exercise source fallback, rapid scrolling, stale completion, independent caches and authoritative preview/export behavior.
+
+Run `darkroom-qt-shell-test -platform offscreen --qualify-half-size <source-or-synthetic> <existing-output-directory> <full|half>` in separate processes, then use `--compare-half-size <full.png> <half.png>` on each matching recipe. The runner reports development stage timings, process peak, dimensions, and PNG size. `--measure-fallback-latency` measures the first usable visible paint on the rapid-scroll fixture for cold generation and warm disk hits. [Algorithm, gates, and measurements](reduced-raw-thumbnail-qualification.md)
+
+Validation started from commit `5d9d9be`. The compatibility tests exercise the existing production renderer and the synthetic qualification case. The camera-corpus measurements are separate from the compatibility suite.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86, Debug and Release | 210 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
+| Windows 7 SP1 x64 with the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Bounded-memory Bayer and source fallback study
+
+The Qt lifecycle checks an oriented Bayer row consumer against the full native AHD raster with strong white balance, exposure, and curve edits and fractional area downsampling. It compares a second pass to the reference, verifies the same source SHA-256, and cancels during row handoff. The corpus checks compare each of the four 128-pixel recipes from fresh processes and exercise X-Trans rejection. The fallback fixture can record each visible painted source tile and its queue, observation, SHA-256, decode, cache, and GUI intervals. [Reproduction and results](bounded-raw-thumbnail-feasibility.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 and x86 Release | 210 tests passed per build |
+| Windows 11, MSVC v142, x64 Debug | 210 tests passed |
+| Windows 11, MSVC v142, x86 Debug | 208 backend tests passed, and both Qt tests passed on the serial retry |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
+| Windows 7 SP1 x64 with the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+The concurrent Windows x86 Debug run timed out while waiting for the ICC preview to become authoritative. Both Qt tests passed when rerun serially with the same build.
+
+GCC Release initially exposed a type mismatch in the estimate that was corrected with an explicit `std::uint64_t` scratch size. An SSH interruption stopped the first Release suite on the corrected build. All 211 tests passed on that build after restarting the Ubuntu guest.
+
+## Source thumbnail responsiveness
+
+The lifecycle suite checks the portable and Qt verification paths and the Windows CNG provider against independent SHA-256 vectors. It covers empty input, partial and complete read chunks, exact retained bytes, missing files, and cancellation. Source replacement uses a JPEG of different bytes with the same size and restored modification time. The ordinary suites also exercise ingestion, catalog and viewport changes, cache corruption, unavailable sources, and source revision checks. The performance fixture reports visible paints, departed intervals, queued and running work, and digest and read intervals. [Benchmark commands and results](source-thumbnail-responsiveness.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 and x86, MSVC v142, Debug and Release | 210 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
+| Windows 7 SP1 x64, using the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+Both Windows Release runs used four CTest slots and both Windows Debug runs used two. All configurations passed without a serial retry in this phase. The x86 idle benchmark retry described in the responsiveness report applies to a measurement fixture, separate from the compatibility suite.
+
+## Source thumbnail early delivery
+
+The Qt lifecycle fixture blocks the source publisher after the worker prepares pixels. It checks usable pixels before a PNG exists, one publisher across repeated paints, successful load from the published cache, and retained pixels after a failed store. A catalog switch while publication is held clears the result and rejects the late completion. The existing cases also cover source replacement, stale viewport and catalog requests, cache corruption and recovery, and preview/export separation. [Reproduction and measurements](source-thumbnail-early-delivery.md)
+
+The initial concurrent Windows Release runs passed the backend tests and Qt smoke but failed the ICC grid cache assertion. The legacy assertion now waits for persistent publication, and the early-delivery fixture restores the shared cache settings before later tests use them. Both Qt cases passed on the final serial reruns on Windows x64 and x86 Release.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11, MSVC v142, x64 Release | 210 tests passed in the final full run before staging Windows 7 |
+| Windows 11, MSVC v142, x86 Release | 208 backend tests passed. Both Qt cases passed on the final serial rerun. |
+| Windows 11, MSVC v142, x64 and x86 Debug | 210 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
+| Windows 7 SP1 x64, using the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |

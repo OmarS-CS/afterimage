@@ -66,12 +66,22 @@ TEST(Sha256FileHasherTests, HashesLargeFileIncrementally)
     std::string contents;
 
     contents.resize(3 * 1024 * 1024, 'A');
+    contents += 'z';
 
     TemporaryFile file { "darkroom-large-hash-test.bin", contents };
 
     Sha256FileHasher hasher;
 
-    EXPECT_NO_THROW(static_cast<void>(hasher.hashFile(file.path())));
+    constexpr auto expected = "3bf8ae0dbd4fbca675cbd6b048c634e6fc044e331dced4b9bcfb7ee4f2066faa";
+    for (const auto block : {64u * 1024, 256u * 1024, 1024u * 1024}) {
+        std::vector<char> prefix;
+        FileHashTiming timing;
+        const auto hash = hasher.hashFileWithPrefix(file.path(), block + 1, prefix, {},
+            &timing, block);
+        ASSERT_TRUE(hash);
+        EXPECT_EQ(hash->toHex(), expected);
+        EXPECT_EQ(std::string(prefix.begin(), prefix.end()), contents.substr(0, block + 1));
+    }
 }
 
 TEST(Sha256FileHasherTests, MissingFileThrows)

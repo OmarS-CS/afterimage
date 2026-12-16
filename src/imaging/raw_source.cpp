@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -84,6 +85,8 @@ namespace darkroom::imaging {
                 case RawDemosaic::DcbEnhanced: dcb(2, 1); break;
                 }
             }
+
+            void prepareHalfSize() { pre_interpolate(); }
         };
 
         RawSensorMetadata readMetadata(RawDecoder& decoder)
@@ -238,18 +241,61 @@ namespace darkroom::imaging {
             return true;
         }
 
-        RawStatus buildNative(RawDecoder& decoder, RawSourceResult& result, RawDemosaic bayer,
-            std::uint64_t encodedSize, const std::function<bool()>& cancelled)
+        double balancedSample(const RawSensorMetadata& m, const std::array<double, 4>& gains,
+            unsigned y, unsigned x, unsigned c, unsigned sample)
         {
+            const auto repeat = m.repeatedBlack.empty()
+                ? 0
+                : m.repeatedBlack[(y % m.blackRows) * m.blackColumns + x % m.blackColumns];
+            const auto black = m.black + m.channelBlack[c] + repeat;
+            return std::max(0.0, (sample - black) / (m.white[c] - black) * gains[c]);
+        }
+
+        std::optional<std::uint64_t> ahdQualificationEstimate(unsigned rawWidth,
+            unsigned rawHeight, unsigned width, unsigned height, std::uint64_t encodedSize)
+        {
+            if (!validDimensions(rawWidth, rawHeight) || !validDimensions(width, height)
+                || width > rawWidth || height > rawHeight || encodedSize > maxRawFileBytes) {
+                return {};
+            }
+            const auto sensor = static_cast<std::uint64_t>(rawWidth) * (rawHeight + 8);
+            const auto active = static_cast<std::uint64_t>(width) * height;
+            const auto mosaic = 2 * sensor + 64 * (rawHeight + 8);
+            // Full packed image, one pinned AHD scratch tile and process/worker reserve.
+            constexpr std::uint64_t tile = 26ull * LIBRAW_AHD_TILE * LIBRAW_AHD_TILE;
+            return 96 * mib + mosaic
+                + std::max(encodedSize + 4 * sensor, 8 * active + tile);
+        }
+
+        RawStatus buildNative(RawDecoder& decoder, RawSourceResult& result, RawDemosaic bayer,
+            std::vector<unsigned char>& encoded, const std::function<bool()>& cancelled,
+            const QualificationRowConsumer& consumeRows, const RawQualificationCheckpoint& checkpoint)
+        {
+            const auto mark = [&](const char* stage) {
+                if (checkpoint)
+                    checkpoint(stage);
+            };
+            const auto fits = [&](unsigned rawWidth, unsigned rawHeight, unsigned width, unsigned height) {
+                if (!consumeRows)
+                    return rawMemoryFits(rawWidth, rawHeight, width, height, encoded.size(),
+                        sizeof(void*) == 4);
+                const auto estimate = ahdQualificationEstimate(rawWidth, rawHeight, width, height,
+                    encoded.size());
+                result.qualificationEstimate = estimate.value_or(0);
+                return estimate && *estimate <= halfSizeQualificationLimit;
+            };
             if (result.metadata->cfa == RawCfa::Unknown || !decoder.hasUncorrectedMosaic()) {
                 return RawStatus::Unsupported;
             }
             const auto& initial = *result.metadata;
-            if (!rawMemoryFits(initial.rawWidth, initial.rawHeight, initial.camera.width,
-                    initial.camera.height, encodedSize, sizeof(void*) == 4)) {
+            if (consumeRows && initial.cfa != RawCfa::Bayer)
+                return RawStatus::Unsupported;
+            if (!fits(initial.rawWidth, initial.rawHeight, initial.camera.width,
+                    initial.camera.height)) {
                 return RawStatus::TooLarge;
             }
             const auto unpacked = status(decoder.unpack());
+            mark("unpack");
             if (unpacked != RawStatus::Ready) {
                 return unpacked;
             }
@@ -260,8 +306,7 @@ namespace darkroom::imaging {
                 return RawStatus::Unsupported;
             }
             const auto& sizes = decoder.imgdata.rawdata.sizes;
-            if (!rawMemoryFits(sizes.raw_width, sizes.raw_height, sizes.width, sizes.height,
-                    encodedSize, sizeof(void*) == 4)) {
+            if (!fits(sizes.raw_width, sizes.raw_height, sizes.width, sizes.height)) {
                 return RawStatus::TooLarge;
             }
             if (sizes.width < 16 || sizes.height < 16 || sizes.flip < 0 || sizes.flip > 7
@@ -272,7 +317,18 @@ namespace darkroom::imaging {
                 || sizes.raw_pitch > 2u * sizes.raw_width + 64) {
                 return RawStatus::Unsupported;
             }
+            if (consumeRows) {
+                if (decoder.imgdata.idata.colors != 3 || decoder.imgdata.rawdata.color3_image
+                    || decoder.imgdata.rawdata.color4_image || decoder.imgdata.rawdata.float_image
+                    || decoder.imgdata.rawdata.float3_image || decoder.imgdata.rawdata.float4_image)
+                    return RawStatus::Unsupported;
+                result.contentHash = hashBytes(encoded.data(), encoded.size());
+                decoder.recycle_datastream();
+                std::vector<unsigned char>().swap(encoded);
+                mark("release-encoded");
+            }
             const auto copied = status(decoder.raw2image());
+            mark("pack");
             if (copied != RawStatus::Ready) {
                 return copied;
             }
@@ -298,10 +354,7 @@ namespace darkroom::imaging {
             const auto width = m.camera.width;
             const auto height = m.camera.height;
             const auto normalized = [&](unsigned y, unsigned x, unsigned c, unsigned sample) {
-                const auto repeat = m.repeatedBlack.empty() ? 0
-                    : m.repeatedBlack[(y % m.blackRows) * m.blackColumns + x % m.blackColumns];
-                const auto black = m.black + m.channelBlack[c] + repeat;
-                return std::max(0.0, (sample - black) / (m.white[c] - black) * gains[c]);
+                return balancedSample(m, gains, y, x, c, sample);
             };
             // The pinned demosaicers consume unsigned 16-bit samples. Reserve their
             // range for the largest measured value without clipping at nominal white.
@@ -325,16 +378,18 @@ namespace darkroom::imaging {
                 }
             }
 
+            mark("normalize");
             decoder.demosaic(m.cfa, bayer);
+            mark("demosaic");
             mosaic = decoder.imgdata.image;
             const auto flip = m.orientation;
             const auto outWidth = flip & 4 ? height : width;
             const auto outHeight = flip & 4 ? width : height;
-            RawLinearImage output { static_cast<int>(outWidth), static_cast<int>(outHeight),
-                balance, {} };
-            output.pixels.resize(static_cast<std::size_t>(outWidth) * outHeight);
-            for (unsigned y = 0; y < outHeight; ++y) {
-                if (isCancelled(cancelled)) return RawStatus::Cancelled;
+            const auto readRow = [&](int row, LinearRgb* output, std::size_t count) {
+                if (isCancelled(cancelled) || row < 0 || static_cast<unsigned>(row) >= outHeight
+                    || count != outWidth)
+                    return false;
+                const auto y = static_cast<unsigned>(row);
                 for (unsigned x = 0; x < outWidth; ++x) {
                     const unsigned srcY = flip & 4 ? x : y;
                     const unsigned srcX = flip & 4 ? y : x;
@@ -345,11 +400,174 @@ namespace darkroom::imaging {
                         return static_cast<float>((row[0] * pixel[0] + row[1] * pixel[1]
                             + row[2] * pixel[2]) / scale);
                     };
-                    output.pixels[static_cast<std::size_t>(y) * outWidth + x] = linearSrgbToRomm(
+                    output[x] = linearSrgbToRomm(
                         { channel(m.cameraToSrgb[0]), channel(m.cameraToSrgb[1]),
                             channel(m.cameraToSrgb[2]) });
                 }
+                return true;
+            };
+            if (consumeRows) {
+                const bool complete = consumeRows(static_cast<int>(outWidth),
+                    static_cast<int>(outHeight), readRow);
+                mark("consume");
+                return complete ? RawStatus::Ready : RawStatus::Cancelled;
             }
+            RawLinearImage output { static_cast<int>(outWidth), static_cast<int>(outHeight),
+                balance, {} };
+            output.pixels.resize(static_cast<std::size_t>(outWidth) * outHeight);
+            mark("allocate-romm");
+            for (unsigned y = 0; y < outHeight; ++y) {
+                if (!readRow(static_cast<int>(y), output.pixels.data() + std::size_t(y) * outWidth,
+                        outWidth))
+                    return RawStatus::Cancelled;
+            }
+            mark("orient-romm");
+            result.image.emplace(std::move(output));
+            return RawStatus::Ready;
+        }
+
+        RawStatus buildHalfSizeCandidate(RawDecoder& decoder, RawSourceResult& result,
+            std::uint64_t encodedSize, const std::function<bool()>& cancelled)
+        {
+            using Clock = std::chrono::steady_clock;
+            const auto elapsed = [](auto start) {
+                return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            };
+            const auto estimate = [&](const auto& metadata) {
+                return halfSizeQualificationEstimate(metadata.rawWidth, metadata.rawHeight,
+                    metadata.camera.width, metadata.camera.height, encodedSize);
+            };
+            const auto admitted = [&](const auto& metadata) {
+                const auto bytes = estimate(metadata);
+                result.qualificationEstimate = bytes.value_or(0);
+                return bytes && *bytes <= halfSizeQualificationLimit;
+            };
+            if (result.metadata->cfa == RawCfa::Unknown || !decoder.hasUncorrectedMosaic())
+                return RawStatus::Unsupported;
+            if (!admitted(*result.metadata))
+                return RawStatus::TooLarge;
+            auto start = Clock::now();
+            const auto unpacked = status(decoder.unpack());
+            result.qualificationMilliseconds[0] = elapsed(start);
+            if (unpacked != RawStatus::Ready)
+                return unpacked;
+            if (decoder.error_count() != 0)
+                return RawStatus::Unreadable;
+            const auto& raw = decoder.imgdata.rawdata;
+            const auto& sizes = raw.sizes;
+            if (!raw.raw_image || raw.color3_image || raw.color4_image || raw.float_image
+                || raw.float3_image || raw.float4_image || sizes.width < 16 || sizes.height < 16
+                || sizes.flip < 0 || sizes.flip > 7 || sizes.pixel_aspect != 1.0
+                || sizes.width + sizes.left_margin > sizes.raw_width
+                || sizes.height + sizes.top_margin > sizes.raw_height || sizes.raw_pitch % 2
+                || sizes.raw_pitch < 2u * sizes.raw_width
+                || sizes.raw_pitch > 2u * sizes.raw_width + 64)
+                return RawStatus::Unsupported;
+
+            result.metadata = readMetadata(decoder);
+            const auto& m = *result.metadata;
+            if (!admitted(m) || sizes.raw_width != m.rawWidth || sizes.raw_height != m.rawHeight
+                || sizes.width != m.camera.width || sizes.height != m.camera.height)
+                return RawStatus::TooLarge;
+            if (m.cfa == RawCfa::Unknown || m.cameraBalanceAlreadyApplied || !m.hasCameraMatrix
+                || !validLevels(m) || !validMatrix(m))
+                return RawStatus::Unsupported;
+            auto gains = m.asShot;
+            auto balance = RawCameraBalance::AsShot;
+            if (!normalizeBalance(gains)) {
+                gains = m.daylight;
+                balance = RawCameraBalance::Daylight;
+                if (!normalizeBalance(gains))
+                    return RawStatus::Unreadable;
+            }
+
+            start = Clock::now();
+            const unsigned width = sizes.width;
+            const unsigned height = sizes.height;
+            const unsigned halfWidth = (width + 1) / 2;
+            const unsigned halfHeight = (height + 1) / 2;
+            const auto site = [&](unsigned y, unsigned x) -> unsigned short& {
+                return raw.raw_image[static_cast<std::size_t>(y + sizes.top_margin)
+                        * (sizes.raw_pitch / 2)
+                    + x + sizes.left_margin];
+            };
+            const auto channel = [&](unsigned y, unsigned x) -> unsigned {
+                return m.pattern[(y % m.cfaPeriod) * m.cfaPeriod + x % m.cfaPeriod];
+            };
+            double ceiling = 1.0;
+            for (unsigned y = 0; y < height; ++y) {
+                if (isCancelled(cancelled))
+                    return RawStatus::Cancelled;
+                for (unsigned x = 0; x < width; ++x)
+                    ceiling = std::max(
+                        ceiling, balancedSample(m, gains, y, x, channel(y, x), site(y, x)));
+            }
+            const double scale = largestDemosaicCode / (1.25 * ceiling);
+            for (unsigned y = 0; y < height; ++y) {
+                if (isCancelled(cancelled))
+                    return RawStatus::Cancelled;
+                for (unsigned x = 0; x < width; ++x)
+                    site(y, x) = static_cast<unsigned short>(std::lround(
+                        balancedSample(m, gains, y, x, channel(y, x), site(y, x)) * scale));
+            }
+            const auto packed = status(decoder.raw2image());
+            if (packed != RawStatus::Ready)
+                return packed;
+            if (decoder.imgdata.sizes.iwidth != halfWidth
+                || decoder.imgdata.sizes.iheight != halfHeight)
+                return RawStatus::Unsupported;
+            decoder.prepareHalfSize();
+            result.qualificationMilliseconds[1] = elapsed(start);
+
+            start = Clock::now();
+            const auto flip = sizes.flip;
+            const auto outWidth = flip & 4 ? halfHeight : halfWidth;
+            const auto outHeight = flip & 4 ? halfWidth : halfHeight;
+            RawLinearImage output { static_cast<int>(outWidth), static_cast<int>(outHeight),
+                balance, { } };
+            output.pixels.resize(static_cast<std::size_t>(outWidth) * outHeight);
+            for (unsigned y = 0; y < outHeight; ++y) {
+                if (isCancelled(cancelled))
+                    return RawStatus::Cancelled;
+                for (unsigned x = 0; x < outWidth; ++x) {
+                    const auto row = flip & 4 ? x : y;
+                    const auto col = flip & 4 ? y : x;
+                    const auto sy = flip & 2 ? halfHeight - 1 - row : row;
+                    const auto sx = flip & 1 ? halfWidth - 1 - col : col;
+                    const auto& pixel
+                        = decoder.imgdata.image[static_cast<std::size_t>(sy) * halfWidth + sx];
+                    double rgb[] = { static_cast<double>(pixel[0]), static_cast<double>(pixel[1]),
+                        static_cast<double>(pixel[2]) };
+                    if (m.cfa == RawCfa::Bayer) {
+                        // Read both green sites even when the CFA uses the same slot.
+                        // An odd edge repeats the nearest site of the same CFA phase.
+                        rgb[1] = 0;
+                        for (unsigned dy = 0; dy < 2; ++dy) {
+                            for (unsigned dx = 0; dx < 2; ++dx) {
+                                auto ry = 2 * sy + dy;
+                                auto rx = 2 * sx + dx;
+                                if (ry >= height)
+                                    ry -= 2;
+                                if (rx >= width)
+                                    rx -= 2;
+                                const auto c = channel(ry, rx);
+                                if (c == 1 || c == 3)
+                                    rgb[1] += site(ry, rx) / 2.0;
+                                else if (2 * sy + dy >= height || 2 * sx + dx >= width)
+                                    rgb[c] = site(ry, rx);
+                            }
+                        }
+                    }
+                    const auto convert = [&](const auto& r) {
+                        return static_cast<float>(
+                            (r[0] * rgb[0] + r[1] * rgb[1] + r[2] * rgb[2]) / scale);
+                    };
+                    output.pixels[static_cast<std::size_t>(y) * outWidth + x]
+                        = linearSrgbToRomm({ convert(m.cameraToSrgb[0]), convert(m.cameraToSrgb[1]),
+                            convert(m.cameraToSrgb[2]) });
+                }
+            }
+            result.qualificationMilliseconds[2] = elapsed(start);
             result.image.emplace(std::move(output));
             return RawStatus::Ready;
         }
@@ -398,8 +616,26 @@ namespace darkroom::imaging {
         return peak <= (x86 ? 768 : 4096) * mib;
     }
 
-    RawSourceResult processRawSource(const std::filesystem::path& path, RawSourceRequest request,
-        const std::function<bool()>& cancelled, RawDemosaic bayer)
+    std::optional<std::uint64_t> halfSizeQualificationEstimate(unsigned rawWidth,
+        unsigned rawHeight, unsigned width, unsigned height, std::uint64_t fileBytes) noexcept
+    {
+        if (fileBytes > maxRawFileBytes || !validDimensions(rawWidth, rawHeight)
+            || !validDimensions(width, height) || width > rawWidth || height > rawHeight)
+            return { };
+        const auto raw = static_cast<std::uint64_t>(rawWidth) * (rawHeight + 8);
+        const auto halfWidth = (width + 1) / 2;
+        const auto halfHeight = (height + 1) / 2;
+        const auto packed = 8 * static_cast<std::uint64_t>(halfWidth + 6) * (halfHeight + 6);
+        const auto romm = 12 * static_cast<std::uint64_t>(halfWidth) * halfHeight;
+        // Full mosaic with pitch allowance, codec scratch (including CRX planes),
+        // or packed mosaic plus reduced ROMM, with a shared process reserve.
+        const auto mosaic = 2 * raw + 64 * (rawHeight + 8);
+        return fileBytes + mosaic + std::max(4 * raw, packed + romm) + 96 * mib;
+    }
+
+    static RawSourceResult processRaw(const std::filesystem::path& path, RawSourceRequest request,
+        const std::function<bool()>& cancelled, RawDemosaic bayer,
+        const QualificationRowConsumer& consumeRows, const RawQualificationCheckpoint& checkpoint)
     {
         RawSourceResult result;
         try {
@@ -432,6 +668,8 @@ namespace darkroom::imaging {
                 offset += count;
             }
             input.close();
+            if (checkpoint)
+                checkpoint("read");
             if (LibRaw::versionNumber() != LIBRAW_VERSION) {
                 result.status = RawStatus::Unsupported;
                 return result;
@@ -440,11 +678,23 @@ namespace darkroom::imaging {
             decoder->set_progress_handler(progress, const_cast<std::function<bool()>*>(&cancelled));
             decoder->set_dataerror_handler(nullptr, nullptr);
             decoder->imgdata.rawparams.max_raw_memory_mb = sizeof(void*) == 4 ? 256 : 768;
+            if (request == RawSourceRequest::HalfSizeQualification) {
+                decoder->imgdata.params.half_size = 1;
+                decoder->imgdata.rawparams.max_raw_memory_mb = 192;
+            }
+            if (consumeRows)
+                decoder->imgdata.rawparams.max_raw_memory_mb = 192;
             result.status = status(decoder->open_buffer(encoded.data(), encoded.size()));
+            if (checkpoint)
+                checkpoint("identify");
             if (result.status != RawStatus::Ready) return result;
             result.metadata = readMetadata(*decoder);
             if (request == RawSourceRequest::Native) {
-                result.status = buildNative(*decoder, result, bayer, encoded.size(), cancelled);
+                result.status
+                    = buildNative(*decoder, result, bayer, encoded, cancelled, consumeRows, checkpoint);
+            }
+            else if (request == RawSourceRequest::HalfSizeQualification) {
+                result.status = buildHalfSizeCandidate(*decoder, result, encoded.size(), cancelled);
             }
             else if (request == RawSourceRequest::Embedded || request == RawSourceRequest::Thumbnail) {
                 extractEmbedded(*decoder, result);
@@ -455,9 +705,12 @@ namespace darkroom::imaging {
                 result.image.reset();
                 result.embeddedJpeg.clear();
             }
-            if (result.status == RawStatus::Ready
+            if (result.status != RawStatus::Ready)
+                result.contentHash.reset();
+            if (!result.contentHash && result.status == RawStatus::Ready
                 && (request == RawSourceRequest::Embedded || request == RawSourceRequest::Native
-                    || request == RawSourceRequest::Thumbnail)) {
+                    || request == RawSourceRequest::Thumbnail
+                    || request == RawSourceRequest::HalfSizeQualification)) {
                 result.contentHash = hashBytes(encoded.data(), encoded.size());
             }
         }
@@ -470,7 +723,23 @@ namespace darkroom::imaging {
                 || exception == LIBRAW_EXCEPTION_TOOBIG || exception == LIBRAW_EXCEPTION_MEMPOOL)
                 ? RawStatus::TooLarge : RawStatus::Unreadable;
         }
+        if (checkpoint)
+            checkpoint("release-decoder");
         return result;
+    }
+
+    RawSourceResult processRawSource(const std::filesystem::path& path, RawSourceRequest request,
+        const std::function<bool()>& cancelled, RawDemosaic bayer)
+    {
+        return processRaw(path, request, cancelled, bayer, {}, {});
+    }
+
+    RawSourceResult qualifyAhdThumbnailSource(const std::filesystem::path& path,
+        const QualificationRowConsumer& rows, const RawQualificationCheckpoint& checkpoint,
+        const std::function<bool()>& cancelled)
+    {
+        return processRaw(path, RawSourceRequest::Native, cancelled, RawDemosaic::Ahd,
+            rows, checkpoint);
     }
 
 } // namespace darkroom::imaging

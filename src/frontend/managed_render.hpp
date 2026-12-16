@@ -24,6 +24,8 @@ namespace darkroom::frontend {
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview,
         imaging::OutputTransformVersion outputVersion);
+    [[nodiscard]] QImage qualifyAhdThumbnailRows(QSize size,
+        const imaging::QualificationRowReader& rows, const EditRecipe& recipe, int edge);
 
     [[nodiscard]] QImage transformDisplay(
         const WorkingPreview& preview, const imaging::IccTransform& transform);

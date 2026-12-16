@@ -23,6 +23,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QThread>
+#include <QSemaphore>
 #include <QBuffer>
 #include <QCheckBox>
 #include <QColorSpace>
@@ -122,7 +124,7 @@ namespace {
                        "PRAGMA user_version = 10;");
     }
 
-    template <typename Ready> void waitFor(Ready ready, const char* message)
+    template <typename Ready> void waitFor(Ready ready, const char* message, int deadlineMs = 5000)
     {
         QEventLoop loop;
         QTimer poll;
@@ -132,7 +134,7 @@ namespace {
             }
         });
         if (!ready()) {
-            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            QTimer::singleShot(deadlineMs, &loop, &QEventLoop::quit);
             poll.start(5);
             loop.exec();
         }
@@ -1316,9 +1318,20 @@ namespace {
 
         QImage red { 2048, 1024, QImage::Format_RGB32 };
         red.fill(Qt::red);
+        const auto saveFixedSize = [&](const QString& path) {
+            QByteArray encoded;
+            QBuffer buffer(&encoded);
+            constexpr int fixtureBytes = 128 * 1024;
+            check(buffer.open(QIODevice::WriteOnly) && red.save(&buffer, "JPEG")
+                    && encoded.size() < fixtureBytes,
+                "Cannot encode the equal-size thumbnail fixture.");
+            encoded.append(QByteArray(fixtureBytes - encoded.size(), '\0'));
+            writeFixture(path, encoded);
+        };
         QImage blue { 40, 60, QImage::Format_RGB32 };
         blue.fill(Qt::blue);
-        check(red.save(primary, "JPEG") && blue.save(companion, "JPEG"),
+        saveFixedSize(primary);
+        check(blue.save(companion, "JPEG"),
             "Cannot write JPEG fixtures with the Qt JPEG plugin.");
         writeFixture(raw);
         writeFixture(broken, "invalid JPEG contents");
@@ -1433,8 +1446,9 @@ namespace {
         const auto lastWrite = std::filesystem::last_write_time(originalPath);
         const auto replacement = root.filePath(QStringLiteral("new-thumbnail.jpg"));
         red.fill(Qt::green);
-        check(red.save(replacement, "JPEG") && QFile::remove(primary)
-                && QFile::rename(replacement, primary),
+        saveFixedSize(replacement);
+        check(QFileInfo(replacement).size() == QFileInfo(primary).size()
+                && QFile::remove(primary) && QFile::rename(replacement, primary),
             "Cannot replace the thumbnail fixture.");
         std::filesystem::last_write_time(originalPath, lastWrite);
         waitFor(
@@ -1486,10 +1500,9 @@ namespace {
         quint16 orientation = 1, const std::function<quint16(int, int)>& sample = { },
         quint32 white = 4095, const QByteArray& embedded = { },
         const std::vector<RawExifFixtureTag>& exif = { }, const QByteArray& cameraMake = "Darkroom",
-        const QByteArray& cameraModel = "Synthetic")
+        const QByteArray& cameraModel = "Synthetic", quint16 width = 162, quint16 height = 96)
     {
-        constexpr quint16 width = 162;
-        constexpr quint16 height = 96;
+        const quint32 sensorBytes = static_cast<quint32>(width) * height * 2;
         const auto make = cameraMake + '\0';
         const auto model = cameraModel + '\0';
         const auto uniqueModel = cameraMake + ' ' + cameraModel + '\0';
@@ -1511,9 +1524,8 @@ namespace {
             Field { 272, 2, static_cast<quint32>(model.size()), static_cast<quint32>(make.size()),
                 true },
             Field { 273, 4, 1, calibrated ? neutralOffset + 3 * 8 : blackOffset, true },
-            Field { 274, 3, 1, orientation },
-            Field { 277, 3, 1, 1 }, Field { 278, 4, 1, height },
-            Field { 279, 4, 1, width * height * 2 }, Field { 284, 3, 1, 1 },
+            Field { 274, 3, 1, orientation }, Field { 277, 3, 1, 1 }, Field { 278, 4, 1, height },
+            Field { 279, 4, 1, sensorBytes }, Field { 284, 3, 1, 1 },
             Field { 33421, 3, 2, 0x00020002 }, Field { 33422, 1, 4, cfa },
             Field { 50706, 1, 4, 0x00000401 }, Field { 50707, 1, 4, 0x00000101 },
             Field { 50708, 2, static_cast<quint32>(uniqueModel.size()),
@@ -1531,7 +1543,7 @@ namespace {
         if (!exif.empty()) {
             check(embedded.isEmpty(), "The EXIF fixture does not need a thumbnail IFD.");
             fields.push_back({ 34665, 4, 1,
-                (calibrated ? neutralOffset + 3 * 8 : blackOffset) + width * height * 2, true });
+                (calibrated ? neutralOffset + 3 * 8 : blackOffset) + sensorBytes, true });
             std::sort(fields.begin(), fields.end(),
                 [](const auto& a, const auto& b) { return a.tag < b.tag; });
         }
@@ -1545,8 +1557,8 @@ namespace {
             stream << field.tag << field.type << field.count
                    << (field.offset ? dataOffset + field.value : field.value);
         }
-        const quint32 thumbnailIfd = dataOffset + (calibrated ? neutralOffset + 3 * 8 : blackOffset)
-            + width * height * 2;
+        const quint32 thumbnailIfd
+            = dataOffset + (calibrated ? neutralOffset + 3 * 8 : blackOffset) + sensorBytes;
         stream << (embedded.isEmpty() ? quint32 { 0 } : thumbnailIfd);
         stream.writeRawData(make.constData(), make.size());
         stream.writeRawData(model.constData(), model.size());
@@ -3039,6 +3051,63 @@ namespace {
                 && !rawMemoryFits(0xffffffffu, 0xffffffffu, 1, 1, 10, false),
             "RAW peak planning did not enforce x86 and invalid-dimension limits.");
 
+        const auto reduced
+            = processRawSource(nativePath(rotated), RawSourceRequest::HalfSizeQualification);
+        const auto reducedAgain
+            = processRawSource(nativePath(rotated), RawSourceRequest::HalfSizeQualification);
+        check(reduced.image && reducedAgain.image && reduced.image->width == 48
+                && reduced.image->height == 81 && reduced.contentHash == turned.contentHash
+                && close(reduced.image->pixels.at(20 * 48 + 26), 0.20)
+                && std::equal(reduced.image->pixels.begin(), reduced.image->pixels.end(),
+                    reducedAgain.image->pixels.begin(),
+                    [](LinearRgb a, LinearRgb b) {
+                        return a.red == b.red && a.green == b.green && a.blue == b.blue;
+                    }),
+            "Half-size qualification did not preserve rotated geometry, balance or repeatability.");
+        check(processRawSource(nativePath(raw), RawSourceRequest::HalfSizeQualification,
+                  [] {
+                      return true;
+                  }).status
+                == RawStatus::Cancelled,
+            "The half-size qualification did not honor cancellation.");
+        EditRecipe streamedRecipe;
+        streamedRecipe.exposure = ExposureAdjustment(15);
+        streamedRecipe.whiteBalance = RenderedRgbGains(1320, 850, 1200);
+        streamedRecipe.masterCurve = MasterToneCurve::fromText("0,0;0.21,0.095;0.58,0.73;1,1");
+        const auto reference = renderManagedPhoto({}, {}, &*turned.image, streamedRecipe, 71,
+            false, OutputTransformVersion::IccV1).image;
+        const auto consume = [&](int width, int height, const QualificationRowReader& rows) {
+            check(width == turned.image->width && height == turned.image->height,
+                "AHD row qualification changed oriented dimensions.");
+            check(qualifyAhdThumbnailRows({width, height}, rows, streamedRecipe, 71) == reference,
+                "AHD row qualification changed an edited or fractionally weighted pixel.");
+            check(qualifyAhdThumbnailRows({width, height}, rows, streamedRecipe, 71) == reference,
+                "AHD row qualification changed pixels on repeat.");
+            return true;
+        };
+        const auto streamed = qualifyAhdThumbnailSource(nativePath(rotated), consume, {});
+        check(streamed.status == RawStatus::Ready && !streamed.image
+                && streamed.contentHash == turned.contentHash
+                && Sha256FileHasher{}.hashFile(nativePath(rotated)) == turned.contentHash,
+            "AHD row qualification did not retain source identity without a full working raster.");
+        bool startRows = false;
+        const auto cancelledRows = qualifyAhdThumbnailSource(nativePath(rotated),
+            [&](int width, int, const QualificationRowReader& rows) {
+                std::vector<LinearRgb> row(width);
+                startRows = true;
+                return rows(0, row.data(), row.size());
+            }, {}, [&] { return startRows; });
+        check(cancelledRows.status == RawStatus::Cancelled && !cancelledRows.contentHash,
+            "Cancelled AHD row stream returned usable source state.");
+        const auto m50Budget
+            = halfSizeQualificationEstimate(6080, 4056, 6024, 4020, 21 * 1024 * 1024);
+        const auto excessive
+            = halfSizeQualificationEstimate(8000, 6000, 8000, 6000, maxRawFileBytes);
+        check(m50Budget && *m50Budget <= halfSizeQualificationLimit && excessive
+                && *excessive > halfSizeQualificationLimit
+                && !halfSizeQualificationEstimate(0xffffffffu, 0xffffffffu, 1, 1, 1),
+            "The half-size qualification did not bound its allocation estimate.");
+
         const auto id = [&] {
             const auto library = LibrarySession::create(nativePath(catalog));
             const auto plan = library->previewImport({ nativePath(raw), nativePath(companion) });
@@ -3388,6 +3457,8 @@ namespace {
         };
         const auto thumbnailRoot = root.filePath(QStringLiteral("grid-cache"));
         const QDir entries(QDir(thumbnailRoot).filePath(ThumbnailCache::catalogNamespace(catalog)));
+        waitFor([&] { return !thumbnails->sourceThumbnailWorkActive(); },
+            "The Library grid did not finish publishing the source thumbnail.");
         const auto files = entries.entryList({ QStringLiteral("*.png") }, QDir::Files);
         check(files.size() == 1, "The Library grid did not persist exactly one source thumbnail.");
         check(gridRed() >= 136 && gridRed() <= 138,
@@ -3734,6 +3805,181 @@ namespace {
         return 0;
     }
 
+    int runHalfSizeQualification(const QString& input, const QString& directory, const QString& mode)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        using namespace darkroom::imaging;
+        const QDir output(directory);
+        check(output.exists(), "Create the RAW qualification output directory first.");
+        auto path = nativePath(input);
+        if (input == QStringLiteral("synthetic")) {
+            constexpr quint32 pattern = 0x02010100;
+            const auto filename = output.filePath(QStringLiteral("synthetic.dng"));
+            writeFixture(filename,
+                makeRawPreviewFixture(
+                    true, pattern, 6,
+                    [&](int x, int y) {
+                        auto value = qualityTarget(x % 162, y % 96);
+                        if (y >= 288) {
+                            const auto c = (pattern >> (8 * (2 * (y % 2) + x % 2))) & 255;
+                            value *= c == ((x / 64) % 3) ? 1.0 : 0.06;
+                        }
+                        return calibratedSample(pattern, x, y, value);
+                    },
+                    4095, { }, { }, "Darkroom", "Synthetic", 512, 384));
+            path = nativePath(filename);
+        }
+        const auto original = Sha256FileHasher { }.hashFile(path);
+        QElapsedTimer timer;
+        timer.start();
+        const auto stem = displayPath(path.stem()) + QStringLiteral("-") + mode;
+        std::array<EditRecipe, 4> recipes;
+        recipes[0].exposure = ExposureAdjustment(10);
+        recipes[1].exposure = ExposureAdjustment(-15);
+        recipes[2].exposure = ExposureAdjustment(15);
+        recipes[2].whiteBalance = RenderedRgbGains(1320, 850, 1200);
+        recipes[2].masterCurve = MasterToneCurve::fromText("0,0;0.21,0.095;0.58,0.73;1,1");
+        recipes[3].version = RecipeVersion::LinearRgb;
+        recipes[3].exposure = ExposureAdjustment(7);
+        const auto save = [&](std::size_t i, QImage image, double renderMs) {
+            const auto name = output.filePath(stem + QStringLiteral("-%1.png").arg(i));
+            image.setColorSpace({ });
+            image.setColorSpace(sourceThumbnailColorSpace());
+            check(
+                !image.isNull() && image.save(name, "PNG"), "Could not write a qualification PNG.");
+            std::cout << "edit" << i << "Ms=" << renderMs << " edit" << i
+                      << "Png=" << QFileInfo(name).size() << '\n';
+        };
+        const auto checkpoint = [&](const char* stage) {
+            std::cout << "stage=" << stage << " elapsedMs=" << timer.nsecsElapsed() / 1000000.0
+                      << " peakMiB=" << peakWorkingSetMiB();
+#ifdef _WIN32
+            PROCESS_MEMORY_COUNTERS_EX memory { };
+            if (GetProcessMemoryInfo(GetCurrentProcess(),
+                    reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory))) {
+                std::cout << " workingMiB=" << memory.WorkingSetSize / 1048576.0
+                          << " privateMiB=" << memory.PrivateUsage / 1048576.0
+                          << " peakCommitMiB=" << memory.PeakPagefileUsage / 1048576.0;
+            }
+#endif
+            std::cout << '\n';
+        };
+        const bool rows = mode == QStringLiteral("rows");
+        const auto decoded = mode == QStringLiteral("half")
+            ? processRawSource(path, RawSourceRequest::HalfSizeQualification)
+            : qualifyAhdThumbnailSource(path,
+                rows ? QualificationRowConsumer { [&](int width, int height,
+                                                        const QualificationRowReader& read) {
+                    for (std::size_t i = 0; i < recipes.size(); ++i) {
+                        const auto start = timer.nsecsElapsed();
+                        auto image = qualifyAhdThumbnailRows({width, height}, read, recipes[i], 128);
+                        save(i, std::move(image), (timer.nsecsElapsed() - start) / 1000000.0);
+                        checkpoint("row-thumbnail");
+                    }
+                    return true;
+                } } : QualificationRowConsumer {}, checkpoint);
+        std::cout << stem.toStdString() << " status=" << static_cast<int>(decoded.status)
+                  << " elapsedMs=" << timer.nsecsElapsed() / 1000000.0
+                  << " unpackMs=" << decoded.qualificationMilliseconds[0]
+                  << " packMs=" << decoded.qualificationMilliseconds[1]
+                  << " orientMs=" << decoded.qualificationMilliseconds[2]
+                  << " estimateMiB=" << decoded.qualificationEstimate / 1048576.0
+                  << " encodedMiB=" << std::filesystem::file_size(path) / 1048576.0 << '\n';
+        if (decoded.status == RawStatus::Ready)
+            check(decoded.contentHash == original, "Qualification used a different source revision.");
+        if (decoded.image) {
+            for (std::size_t i = 0; i < recipes.size(); ++i) {
+                const auto start = timer.nsecsElapsed();
+                auto image = renderManagedPhoto({}, {}, &*decoded.image, recipes[i], 128, false,
+                    OutputTransformVersion::IccV1).image;
+                save(i, std::move(image), (timer.nsecsElapsed() - start) / 1000000.0);
+                checkpoint("reference-thumbnail");
+            }
+        }
+        std::cout << " processPeakMiB=" << peakWorkingSetMiB() << '\n';
+        check(Sha256FileHasher { }.hashFile(path) == original, "Qualification changed a source.");
+        return 0;
+    }
+
+    void compareHalfSizeQualification(const QString& reference, const QString& candidate)
+    {
+        const auto full = QImage(reference).convertToFormat(QImage::Format_RGB888);
+        const auto half = QImage(candidate).convertToFormat(QImage::Format_RGB888);
+        check(!full.isNull() && !half.isNull(), "Could not load qualification images.");
+        std::cout << QFileInfo(candidate).fileName().toStdString();
+        if (full.size() != half.size()) {
+            std::cout << " geometryMismatch=" << full.width() << 'x' << full.height() << '/'
+                      << half.width() << 'x' << half.height() << '\n';
+            return;
+        }
+        std::array<int, 256> counts { };
+        std::array<double, 3> signedDifferences { };
+        double absolute = 0;
+        for (int y = 0; y < full.height(); ++y) {
+            for (int x = 0; x < full.width() * 3; ++x) {
+                const auto diff
+                    = static_cast<int>(half.constScanLine(y)[x]) - full.constScanLine(y)[x];
+                signedDifferences[x % 3] += diff;
+                absolute += std::abs(diff);
+                ++counts[std::abs(diff)];
+            }
+        }
+        const auto pixels = full.width() * full.height();
+        int accumulated = 0;
+        int p99 = 0;
+        for (; p99 < 255; ++p99) {
+            accumulated += counts[p99];
+            if (accumulated * 100 >= 99 * pixels * 3)
+                break;
+        }
+        std::array<double, 11> weights;
+        double total = 0;
+        for (int n = 0; n < 11; ++n) {
+            weights[n] = std::exp(-(n - 5) * (n - 5) / 4.5);
+            total += weights[n];
+        }
+        for (auto& value : weights)
+            value /= total;
+        double ssim = 0;
+        int windows = 0;
+        constexpr double c1 = 6.5025; // (0.01 * 255)^2
+        constexpr double c2 = 58.5225; // (0.03 * 255)^2
+        for (int y = 5; y < full.height() - 5; ++y) {
+            for (int x = 5; x < full.width() - 5; ++x) {
+                for (int channel = 0; channel < 3; ++channel) {
+                    double a = 0, b = 0, aa = 0, bb = 0, ab = 0;
+                    for (int j = 0; j < 11; ++j) {
+                        const auto* referenceRow = full.constScanLine(y + j - 5);
+                        const auto* candidateRow = half.constScanLine(y + j - 5);
+                        for (int i = 0; i < 11; ++i) {
+                            const auto offset = (x + i - 5) * 3 + channel;
+                            const double u = referenceRow[offset];
+                            const double v = candidateRow[offset];
+                            const double w = weights[i] * weights[j];
+                            a += w * u;
+                            b += w * v;
+                            aa += w * u * u;
+                            bb += w * v * v;
+                            ab += w * u * v;
+                        }
+                    }
+                    ssim += (2 * a * b + c1) * (2 * (ab - a * b) + c2)
+                        / ((a * a + b * b + c1) * (aa - a * a + bb - b * b + c2));
+                    ++windows;
+                }
+            }
+        }
+        check(windows > 0, "The qualification image is too small for SSIM.");
+        const auto bias = std::max({ std::abs(signedDifferences[0]), std::abs(signedDifferences[1]),
+                              std::abs(signedDifferences[2]) })
+            / pixels;
+        const double mae = absolute / (3 * pixels);
+        ssim /= windows;
+        std::cout << " MAE=" << mae << " p99=" << p99 << " SSIM=" << ssim << " bias=" << bias
+                  << " pass=" << (mae <= 1 && p99 <= 4 && ssim >= .995 && bias <= .5) << '\n';
+    }
+
     void measureEditedThumbnail(const QString& filename)
     {
         using namespace darkroom;
@@ -3806,7 +4052,118 @@ namespace {
             "Edited thumbnail measurement changed source bytes.");
     }
 
-    void checkEditedThumbnails(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    constexpr darkroom::frontend::SourceHashBackend thumbnailHashBackends[] {
+        darkroom::frontend::SourceHashBackend::Portable,
+        darkroom::frontend::SourceHashBackend::Qt,
+#ifdef _WIN32
+        darkroom::frontend::SourceHashBackend::Windows,
+#endif
+    };
+
+    void checkThumbnailVerification(const QTemporaryDir& root)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto path = nativePath(root.filePath(QStringLiteral("verification-vector.bin")));
+        const auto checkVector = [&](const QByteArray& bytes, const char* expected) {
+            writeFixture(displayPath(path), bytes);
+            std::vector<char> prefix;
+            for (const auto backend : thumbnailHashBackends) {
+                for (const auto size : { 64u * 1024, 1024u * 1024 }) {
+                    const auto hash = verifyThumbnailSource(path, 65, prefix, {}, backend, nullptr, size);
+                    check(hash && hash->toHex() == expected,
+                        "Qualification verifier returned a different SHA-256.");
+                    const auto count = static_cast<std::size_t>(std::min(bytes.size(), 65));
+                    check(prefix.size() == count
+                            && std::equal(prefix.begin(), prefix.end(), bytes.constData()),
+                        "Qualification verifier retained different bytes.");
+                }
+            }
+        };
+        checkVector({}, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        checkVector("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        checkVector(QByteArray(1000000, 'a'),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+        for (const auto backend : thumbnailHashBackends) {
+            std::vector<char> prefix;
+            check(!verifyThumbnailSource(path, 0, prefix, [] { return true; }, backend),
+                "Cancelled verification produced a digest.");
+            bool failed = false;
+            try {
+                (void)verifyThumbnailSource(path.parent_path() / "missing-verification-vector.bin",
+                    0, prefix, {}, backend);
+            }
+            catch (const std::runtime_error&) {
+                failed = true;
+            }
+            check(failed, "A missing source produced a digest.");
+        }
+    }
+
+    void measureThumbnailVerification(const QString& input)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        QFile file(input);
+        check(file.open(QIODevice::ReadOnly) && file.size() <= 128 * 1024 * 1024,
+            "The verification benchmark needs a readable source up to 128 MiB.");
+        QElapsedTimer timer;
+        timer.start();
+        const auto bytes = file.readAll();
+        check(file.error() == QFileDevice::NoError && bytes.size() == file.size(),
+            "Could not load the verification benchmark source.");
+        std::cout << "bytes=" << bytes.size() << " initialReadMs=" << timer.nsecsElapsed()/1e6
+                  << '\n';
+        const auto expected = hashBytes(bytes.constData(), bytes.size());
+        for (int sample = 0; sample < 5; ++sample) {
+            for (const auto backend : thumbnailHashBackends) {
+                const auto* name = backend == SourceHashBackend::Portable ? "core"
+                    : backend == SourceHashBackend::Qt ? "qt" : "cng";
+                timer.start();
+                check(hashThumbnailBytes(bytes, backend) == expected, "Unexpected in-memory digest.");
+                std::cout << "hash backend=" << name
+                          << " ms=" << timer.nsecsElapsed()/1e6 << '\n';
+                for (const auto block : { 64u * 1024, 256u * 1024, 1024u * 1024 }) {
+                    FileHashTiming timing;
+                    std::vector<char> prefix;
+                    timer.start();
+                    const auto hash = verifyThumbnailSource(nativePath(input), 0, prefix,
+                        {}, backend, &timing, block);
+                    const auto elapsed = timer.nsecsElapsed();
+                    check(hash == expected, "Unexpected benchmark file digest.");
+                    std::cout << "file backend=" << name << " block=" << block
+                              << " ms=" << elapsed/1e6 << " readMs=" << timing.readNs/1e6
+                              << " shaMs=" << timing.shaNs/1e6 << '\n';
+                }
+            }
+        }
+        if (classifyPhotoFile(nativePath(input)) == PhotoFileType::Raw
+            && bytes.size() <= imaging::maxRawThumbnailFileBytes) {
+            QTemporaryDir directory;
+            check(directory.isValid(), "Could not stage the embedded source cache.");
+            const ThumbnailCache cache(directory.path());
+            const auto nameSpace = ThumbnailCache::catalogNamespace(directory.filePath("embedded.db"));
+            const auto asset = AssetId::generate();
+            const SourceThumbnailSpec spec {{SourceInterpretationVersion::RawNativeV1,
+                RawSourceMode::Embedded, EncodedColorVersion::IccV1}};
+            for (const char* mode : {"cold", "warm"}) {
+                SourceThumbnailTiming timing;
+                timer.start();
+                const auto result = loadSourceThumbnail(cache, nameSpace, asset, nativePath(input),
+                    PhotoFileType::Raw, spec, &timing);
+                std::cout << "embedded mode=" << mode << " usable=" << !result.image.isNull()
+                          << " hit=" << result.diskHit << " totalMs=" << timer.nsecsElapsed()/1e6
+                          << " verifyMs=" << timing.hashReadNs/1e6 << " decodeMs="
+                          << timing.decodeNs/1e6 << " storeMs=" << timing.storeNs/1e6 << '\n';
+            }
+            check(Sha256FileHasher{}.hashFile(nativePath(input)) == expected,
+                "The embedded fallback benchmark changed a source.");
+        }
+    }
+
+    void checkEditedThumbnails(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+        bool measureFallbacks = false, bool realisticFallbacks = false,
+        const QString& study = {}, bool idle = false)
     {
         using namespace darkroom;
         using namespace darkroom::frontend;
@@ -4005,11 +4362,30 @@ namespace {
                         .decodeNs
                     == failed.decodeNs,
             "Failed native RAW thumbnail was replaced by an edited companion or retried.");
+        auto viewportJpeg = path;
+        if (realisticFallbacks) {
+            viewportJpeg = root.filePath(QStringLiteral("viewport-12mp.jpg"));
+            QImage larger(4000, 3000, QImage::Format_RGB32);
+            for (int y = 0; y < larger.height(); ++y) {
+                auto* row = reinterpret_cast<QRgb*>(larger.scanLine(y));
+                for (int x = 0; x < larger.width(); ++x) {
+                    const auto grain = ((x * 71 + y * 137) ^ ((x * y) >> 5)) & 63;
+                    row[x] = qRgb((x / 20 + grain) & 255, (y / 13 + grain) & 255,
+                        ((x + y) / 26 + grain) & 255);
+                }
+            }
+            check(larger.save(viewportJpeg, "JPEG", 94), "Could not seed a 12 MP scroll fixture.");
+            std::cout << "Scroll JPEG bytes=" << QFileInfo(viewportJpeg).size() << '\n';
+            if (study == "micro") {
+                measureThumbnailVerification(viewportJpeg);
+                return;
+            }
+        }
         for (int i = 10; i < 46; ++i) {
             const auto id
                 = *PhotoId::parse("00000000-0000-0000-0000-0000000000" + std::to_string(i));
             const auto file = root.filePath(QStringLiteral("edited-viewport-%1.jpg").arg(i));
-            check(QFile::copy(path, file), "Could not seed an edited viewport.");
+            check(QFile::copy(viewportJpeg, file), "Could not seed an edited viewport.");
             repository.addPhotoWithAssets(Photo(id), { addAsset(id, file, AssetRole::Primary) });
             session->setVariantRecipe(session->variantsForPhoto(id).front().key.id, rawRecipe);
         }
@@ -4106,9 +4482,269 @@ namespace {
             "Opening and scrolling generated every edited tile.");
         std::cout << "Edited viewport final fallback after " << timer.nsecsElapsed() / 1000000.0
                   << " ms, " << ticks << " UI ticks, " << pngCount << " cache entries\n";
+        if (!measureFallbacks) {
+            delegate->setEditedEnabled(false);
+            scope->setCurrentIndex(scope->findText(QStringLiteral("Edited scope")));
+            const auto exercisePublication = [&](const QString& path, bool writable, bool switchCatalog = false) {
+                const ThumbnailCache sourceCache(path);
+                view->setUpdatesEnabled(false);
+                delegate->setPersistentCache(sourceCache);
+                waitFor([&] { return !delegate->sourceThumbnailWorkActive(); },
+                    "The earlier source request did not drain.");
+                const auto gate = std::make_shared<QSemaphore>();
+                const auto publications = std::make_shared<int>(0);
+                delegate->setBeforeSourcePublication([gate, publications] {
+                    ++*publications;
+                    gate->tryAcquire(1, 5000);
+                });
+                view->setUpdatesEnabled(true);
+                view->scrollTo(view->model()->index(0, 0));
+                waitFor([&] { return delegate->hasSourceThumbnail(0); },
+                    "Verified source pixels did not arrive while publication was blocked.");
+                const auto sourceKey = sourceThumbnailKey(jpeg.id(),
+                    jpeg.fingerprint().contentHash, PhotoFileType::Jpeg,
+                    {{SourceInterpretationVersion::RawNativeV1, RawSourceMode::Canonical,
+                        EncodedColorVersion::IccV1}});
+                check(delegate->sourceThumbnailWorkActive()
+                        && sourceCache.load(nameSpace, sourceKey, 128).isNull(),
+                    "The UI did not receive the source before persistent publication.");
+                view->viewport()->repaint();
+                view->viewport()->repaint();
+                if (switchCatalog)
+                    delegate->setCatalog(QString());
+                gate->release();
+                view->setUpdatesEnabled(false);
+                waitFor([&] { return !delegate->sourceThumbnailWorkActive(); },
+                    "Source publication did not finish.");
+                delegate->setBeforeSourcePublication({});
+                check(*publications == 1, "Repeated paints duplicated an active source publication.");
+                check(writable == !sourceCache.load(nameSpace, sourceKey, 128).isNull()
+                        && delegate->hasSourceThumbnail(0) != switchCatalog,
+                    "Publication or stale handoff did not respect the active catalog and cache.");
+                view->setUpdatesEnabled(true);
+            };
+            exercisePublication(root.filePath(QStringLiteral("early-source-cache")), true);
+            const auto blocked = root.filePath(QStringLiteral("blocked-source-cache"));
+            writeFixture(blocked, "occupied cache root");
+            exercisePublication(blocked, false);
+            exercisePublication(blocked, false, true);
+        }
+        if (measureFallbacks) {
+            class FallbackMeasurement final : public QStyledItemDelegate {
+            public:
+                FallbackMeasurement(QListView& view, ThumbnailDelegate& delegate)
+                    : view_(view), delegate_(delegate)
+                {
+                    clock_.start();
+                    delegate_.setSourceThumbnailTrace(
+                        [this](int row, const SourceThumbnailTiming& stages, qint64 queue, qint64 gui) {
+                            if (row >= 0 && row < static_cast<int>(delivered_.size())) {
+                                delivered_[row] = { stages, queue, gui, clock_.nsecsElapsed(),
+                                    delegate_.editedThumbnailWorkActive() };
+                            }
+                        });
+                }
+                ~FallbackMeasurement() override
+                {
+                    delegate_.setSourceThumbnailTrace({});
+                    delegate_.setSourcePublicationTrace({});
+                }
+
+                QSize sizeHint(
+                    const QStyleOptionViewItem& option, const QModelIndex& index) const override
+                {
+                    return delegate_.sizeHint(option, index);
+                }
+
+                void paint(QPainter* painter, const QStyleOptionViewItem& option,
+                    const QModelIndex& index) const override
+                {
+                    if (option.rect.intersects(view_.viewport()->rect())) {
+                        const auto row = index.row();
+                        const auto now = clock_.nsecsElapsed();
+                        const bool available = delegate_.hasSourceThumbnail(row);
+                        if (row >= 0 && static_cast<std::size_t>(row) < requests_.size()) {
+                            auto& request = requests_[row];
+                            if (!available && !request)
+                                request = now;
+                            if (available && request && delivered_[row]) {
+                                const auto& delivered = *delivered_[row];
+                                const auto& s = delivered.stages;
+                                samples.push_back((now - *request) / 1000000.0);
+                                const auto ms = [](qint64 ns) { return ns / 1000000.0; };
+                                std::cout << "visible row=" << row << " totalMs=" << samples.back()
+                                          << " queueMs=" << ms(delivered.queue)
+                                          << " verifyMs=" << ms(s.verificationNs)
+                                          << " hashReadMs=" << ms(s.hashReadNs)
+                                          << " fileReadMs=" << ms(s.fileHash.readNs)
+                                          << " shaMs=" << ms(s.fileHash.shaNs)
+                                          << " serviceMs=" << ms(s.serviceNs)
+                                          << " diskMs=" << ms(s.diskLookupNs)
+                                          << " pngMs=" << ms(s.pngLoadNs)
+                                          << " jpegReadMs=" << ms(s.jpegReadNs)
+                                          << " decodeMs=" << ms(s.decodeNs)
+                                          << " colorMs=" << ms(s.colorNs)
+                                          << " storeMs=" << ms(s.storeNs)
+                                          << " lockMs=" << ms(s.publicationLockNs)
+                                          << " evictionMs=" << ms(s.evictionNs)
+                                          << " lockMisses=" << s.lockMisses
+                                          << " deliverMs=" << ms(delivered.gui)
+                                          << " repaintMs=" << ms(now - delivered.at)
+                                          << " editedActive=" << delivered.editedActive << '\n';
+                                editedOverlap += delivered.editedActive;
+                                request.reset();
+                            }
+                        }
+                    }
+                    delegate_.paint(painter, option, index);
+                }
+
+                void nextViewport()
+                {
+                    for (const auto& request : requests_) {
+                        if (request) {
+                            ++obsoleted;
+                            std::cout << "unpainted lowerBoundMs="
+                                      << (clock_.nsecsElapsed() - *request) / 1000000.0 << '\n';
+                        }
+                    }
+                    requests_.fill(std::nullopt);
+                    delivered_.fill(std::nullopt);
+                }
+                mutable std::vector<double> samples;
+                mutable int editedOverlap { };
+                int obsoleted { };
+
+            private:
+                struct Delivery {
+                    SourceThumbnailTiming stages;
+                    qint64 queue, gui, at;
+                    bool editedActive;
+                };
+                QListView& view_;
+                ThumbnailDelegate& delegate_;
+                QElapsedTimer clock_;
+                mutable std::array<std::optional<qint64>, 39> requests_;
+                std::array<std::optional<Delivery>, 39> delivered_;
+            };
+
+            const ThumbnailCache fallbackCache(
+                root.filePath(QStringLiteral("latency-source-cache")));
+            for (const bool warm : { false, true }) {
+                if (warm) {
+                    for (const auto& row : session->listPhotos(100)) {
+                        const auto contributors = session->assetsForPhoto(row.photo.id());
+                        const auto jpeg = std::find_if(
+                            contributors.begin(), contributors.end(), [](const auto& asset) {
+                                return classifyPhotoFile(asset.path()) == PhotoFileType::Jpeg;
+                            });
+                        check(jpeg != contributors.end(),
+                            "The fallback fixture needs a JPEG source.");
+                        const auto mode = jpeg->role() == AssetRole::Primary
+                            ? RawSourceMode::Canonical
+                            : RawSourceMode::Companion;
+                        const auto source = loadSourceThumbnail(fallbackCache, nameSpace,
+                            jpeg->id(), jpeg->path(), PhotoFileType::Jpeg,
+                            { { SourceInterpretationVersion::RawNativeV1, mode,
+                                EncodedColorVersion::IccV1 } });
+                        check(
+                            source.key && !fallbackCache.load(nameSpace, *source.key, 128).isNull(),
+                            "The warm timing run needs a published fallback.");
+                    }
+                }
+                // Measure from the visible paint that queues the source through
+                // the first subsequent paint with usable fallback pixels.
+                view->setUpdatesEnabled(false);
+                delegate->setPersistentCache(fallbackCache);
+                delegate->setEditedPersistentCache(
+                    ThumbnailCache(root.filePath(QStringLiteral("latency-edited-%1").arg(warm)),
+                        editedThumbnailBudget));
+                delegate->setEditedEnabled(!idle);
+                waitFor([&] { return !delegate->sourceThumbnailWorkActive()
+                                     && (!idle || !delegate->editedThumbnailWorkActive()); },
+                    "The preceding thumbnail work did not drain.", 15000);
+                const auto backend = (study == "cng" || study == "cng-cancel")
+                    ? SourceHashBackend::Windows
+                    : (study == "qt" || study == "combined") ? SourceHashBackend::Qt
+                                                             : SourceHashBackend::Portable;
+                delegate->configureSourceQueueStudy(
+                    study == "cancel" || study == "combined" || study == "cng-cancel"
+                        || study == "publication-baseline" || study == "early",
+                    study == "publication-baseline" || study == "early"
+                        ? SourceHashBackend::Windows : backend,
+                    study != "publication-baseline");
+                FallbackMeasurement measured(*view, *delegate);
+                delegate->setSourcePublicationTrace([](int row, qint64 elapsed, qint64 service, bool stored) {
+                    std::cout << "publication row=" << row << " totalMs=" << elapsed / 1e6
+                              << " storeMs=" << service / 1e6 << " stored=" << stored << '\n';
+                });
+                QElapsedTimer workload;
+                workload.start();
+                view->setItemDelegate(&measured);
+                view->setUpdatesEnabled(true);
+                for (const int row : { 0, 12, 22, 32, 38 }) {
+                    measured.nextViewport();
+                    const auto index = view->model()->index(row, 0);
+                    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+                    waitFor(
+                        [&] {
+                            if (!view->visualRect(index).intersects(view->viewport()->rect())) {
+                                view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+                                return false;
+                            }
+                            return realisticFallbacks || delegate->hasSourceThumbnail(row);
+                        },
+                        "The timed fallback failed to become visible.");
+                    // Let the completion repaint be observed before leaving the viewport.
+                    view->viewport()->repaint();
+                    if (realisticFallbacks) {
+                        QElapsedTimer dwell;
+                        dwell.start();
+                        while (dwell.elapsed() < (row == 38 ? 1000 : 180)) {
+                            QApplication::processEvents();
+                            QThread::msleep(2);
+                        }
+                    }
+                }
+                view->setUpdatesEnabled(false);
+                view->setItemDelegate(delegate);
+                measured.nextViewport();
+                const auto windowMs = workload.elapsed();
+                delegate->setPersistentCache(fallbackCache);
+                waitFor([&] { return !delegate->sourceThumbnailWorkActive(); },
+                    "The final source request did not drain.", 15000);
+                const auto stats = delegate->sourceQueueStudy();
+                std::cout << "queue windowMs=" << windowMs << " accepted=" << stats.accepted
+                          << " dedup=" << stats.deduplicated << " dropped=" << stats.dropped
+                          << " started=" << stats.started << " finished=" << stats.finished
+                          << " delivered=" << stats.delivered << " obsolete=" << stats.obsolete
+                          << " interrupted=" << stats.interrupted << " peakPending="
+                          << stats.peakPending << " serviceMs=" << stats.serviceNs / 1000000.0
+                          << " obsoleteServiceMs=" << stats.obsoleteServiceNs / 1000000.0
+                          << " peakMiB=" << peakWorkingSetMiB() << '\n';
+                auto& samples = measured.samples;
+                check(samples.size() >= (realisticFallbacks ? 1 : 5),
+                    "The viewport measurement observed too few paints.");
+                std::sort(samples.begin(), samples.end());
+                const auto percentile = [&](double p) {
+                    return samples[static_cast<std::size_t>(std::ceil(samples.size() * p)) - 1];
+                };
+                std::cout << "Source fallback " << (warm ? "disk-revisit" : "cold")
+                          << " samples=" << samples.size() << " medianMs=" << percentile(.5)
+                          << " p95Ms=" << percentile(.95) << " worstMs=" << samples.back()
+                          << " editedOverlap=" << measured.editedOverlap
+                          << " leftBeforePaint=" << measured.obsoleted << '\n';
+            }
+            view->setUpdatesEnabled(true);
+            delegate->configureSourceQueueStudy(false, SourceHashBackend::Portable);
+        }
         if (grid->isChecked())
             grid->click();
         window.closeCatalog();
+        if (!measureFallbacks) {
+            delegate->setPersistentCache(ThumbnailCache(root.filePath(QStringLiteral("grid-cache"))));
+            delegate->setEditedEnabled(true);
+        }
         delegate->setMonitorProfileProvider(systemMonitorProfiles());
     }
 
@@ -4123,6 +4759,42 @@ int main(int argc, char** argv)
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication application { argc, argv };
     try {
+        if (argc == 5 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--qualify-half-size")) {
+            const auto mode = QString::fromLocal8Bit(argv[4]);
+            check(mode == QStringLiteral("half") || mode == QStringLiteral("full")
+                    || mode == QStringLiteral("rows"),
+                "Unknown RAW qualification mode.");
+            return runHalfSizeQualification(QString::fromLocal8Bit(argv[2]),
+                QString::fromLocal8Bit(argv[3]), mode);
+        }
+        if (argc == 4 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--compare-half-size")) {
+            compareHalfSizeQualification(
+                QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
+            return 0;
+        }
+        if (argc >= 2 && argc <= 5
+            && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--measure-fallback-latency")) {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(), "Could not create the fallback fixture directory.");
+            darkroom::frontend::MainWindow window;
+            window.show();
+            const bool realistic = argc >= 3 && QString::fromLocal8Bit(argv[2]) == "realistic";
+            check(argc == 2 || realistic, "Unknown fallback workload.");
+            const auto study = argc >= 4 ? QString::fromLocal8Bit(argv[3]) : QString();
+            check(study.isEmpty() || study == "baseline" || study == "qt" || study == "cancel"
+                    || study == "combined" || study == "cng" || study == "cng-cancel"
+                    || study == "micro" || study == "publication-baseline" || study == "early",
+                "Unknown source queue study.");
+            const bool idle = argc == 5 && QString::fromLocal8Bit(argv[4]) == "idle";
+            check(argc != 5 || idle, "Unknown contention mode.");
+            checkEditedThumbnails(window, fixtures, true, realistic, study, idle);
+            return 0;
+        }
+        if (argc == 3
+            && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--measure-thumbnail-sha256")) {
+            measureThumbnailVerification(QString::fromLocal8Bit(argv[2]));
+            return 0;
+        }
         if (argc == 3
             && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--measure-edited-thumbnail")) {
             measureEditedThumbnail(QString::fromLocal8Bit(argv[2]));
@@ -4209,6 +4881,7 @@ int main(int argc, char** argv)
         checkMasterToneCurve(window, root);
         checkEditVariants(window, root);
         checkNativeRaw(window, root);
+        checkThumbnailVerification(root);
         checkEditedThumbnails(window, root);
         checkRawMetadataTimestamps();
         checkRawMetadataBranding();

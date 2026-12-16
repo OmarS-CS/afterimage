@@ -8,10 +8,12 @@
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QImageReader>
 #include <QLockFile>
 #include <QStandardPaths>
@@ -23,9 +25,93 @@
 #include <queue>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#endif
+
 namespace darkroom::frontend {
     namespace {
+        class ThumbnailHashProviderError final : public std::runtime_error {
+        public:
+            using std::runtime_error::runtime_error;
+        };
+
+        class ThumbnailDigest final {
+        public:
+            explicit ThumbnailDigest(SourceHashBackend backend)
+            {
+#ifdef _WIN32
+                if (backend == SourceHashBackend::Windows
+                    && BCryptOpenAlgorithmProvider(&provider_, BCRYPT_SHA256_ALGORITHM,
+                        MS_PRIMITIVE_PROVIDER, 0) >= 0) {
+                    if (BCryptCreateHash(provider_, &native_, nullptr, 0, nullptr, 0, 0) >= 0)
+                        return;
+                }
+                if (backend == SourceHashBackend::Windows) {
+                    if (provider_)
+                        BCryptCloseAlgorithmProvider(provider_, 0);
+                    throw ThumbnailHashProviderError("Could not create a CNG SHA-256 hash.");
+                }
+#else
+                if (backend == SourceHashBackend::Windows)
+                    throw ThumbnailHashProviderError("CNG SHA-256 requires Windows.");
+#endif
+                qt_.emplace(QCryptographicHash::Sha256);
+            }
+
+            ~ThumbnailDigest()
+            {
+#ifdef _WIN32
+                if (native_)
+                    BCryptDestroyHash(native_);
+                if (provider_)
+                    BCryptCloseAlgorithmProvider(provider_, 0);
+#endif
+            }
+
+            void add(const char* data, int size)
+            {
+#ifdef _WIN32
+                if (native_) {
+                    if (BCryptHashData(native_, reinterpret_cast<PUCHAR>(const_cast<char*>(data)),
+                            static_cast<ULONG>(size), 0) < 0)
+                        throw ThumbnailHashProviderError("CNG rejected SHA-256 input.");
+                    return;
+                }
+#endif
+                qt_->addData(data, size);
+            }
+
+            FileHash finish()
+            {
+                FileHash::Digest value {};
+#ifdef _WIN32
+                if (native_) {
+                    if (BCryptFinishHash(native_, value.data(), static_cast<ULONG>(value.size()), 0) < 0)
+                        throw ThumbnailHashProviderError("CNG could not finish SHA-256.");
+                    return { HashAlgorithm::Sha256, value };
+                }
+#endif
+                const auto bytes = qt_->result();
+                if (bytes.size() != static_cast<int>(value.size()))
+                    throw std::runtime_error("Unexpected SHA-256 digest length.");
+                std::copy(bytes.cbegin(), bytes.cend(), value.begin());
+                return { HashAlgorithm::Sha256, value };
+            }
+
+        private:
+            std::optional<QCryptographicHash> qt_;
+#ifdef _WIN32
+            BCRYPT_ALG_HANDLE provider_ {};
+            BCRYPT_HASH_HANDLE native_ {};
+#endif
+        };
         constexpr qint64 maxPngBytes = 128 * 1024;
+        constexpr qint64 maxRetainedSourceBytes = 8 * 1024 * 1024;
         constexpr auto stamp = "DarkroomSourceThumbnail";
 
         QString hex(const FileHash& hash) { return QString::fromStdString(hash.toHex()); }
@@ -59,12 +145,16 @@ namespace darkroom::frontend {
             return QDir(directory).filePath(hex(key) + QStringLiteral(".png"));
         }
 
-        QImage readEntry(const QString& path, const FileHash& key, int edge)
+        QImage readEntry(const QString& path, const FileHash& key, int edge,
+            SourceThumbnailTiming* timing = nullptr)
         {
             const QFileInfo info(path);
             if (!info.isFile() || info.isSymLink() || info.size() > maxPngBytes) {
                 return { };
             }
+            QElapsedTimer elapsed;
+            if (timing)
+                elapsed.start();
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) {
                 return { };
@@ -86,7 +176,10 @@ namespace darkroom::frontend {
                 || image.colorSpace().iccProfile() != sourceThumbnailColorSpace().iccProfile()) {
                 return { };
             }
-            return image.convertToFormat(QImage::Format_RGB888);
+            auto pixels = image.convertToFormat(QImage::Format_RGB888);
+            if (timing)
+                timing->pngLoadNs += elapsed.nsecsElapsed();
+            return pixels;
         }
 
         bool removeCacheFile(const QString& path)
@@ -244,10 +337,11 @@ namespace darkroom::frontend {
         return hex(hashBytes(bytes.constData(), bytes.size()));
     }
 
-    QImage ThumbnailCache::load(const QString& nameSpace, const FileHash& key, int edge) const
+    QImage ThumbnailCache::load(const QString& nameSpace, const FileHash& key, int edge,
+        SourceThumbnailTiming* timing) const
     {
         const auto path = filePath(root_, nameSpace, key);
-        auto image = path.isEmpty() ? QImage { } : readEntry(path, key, edge);
+        auto image = path.isEmpty() ? QImage { } : readEntry(path, key, edge, timing);
         if (!image.isNull()) {
             touch(nameSpace, key);
         }
@@ -268,13 +362,14 @@ namespace darkroom::frontend {
         }
     }
 
-    void ThumbnailCache::store(
-        const QString& nameSpace, const FileHash& key, int edge, QImage image) const
+    bool ThumbnailCache::store(
+        const QString& nameSpace, const FileHash& key, int edge, QImage image,
+        SourceThumbnailTiming* timing) const
     {
         const auto path = filePath(root_, nameSpace, key);
         if (budget_ <= 0 || path.isEmpty() || !bounded(image.size(), edge)
             || !sourceThumbnailColorSpace().isValid() || !QDir().mkpath(root_)) {
-            return;
+            return false;
         }
         image.setText(QLatin1String(stamp), record(key, image.size()));
         image.setColorSpace(sourceThumbnailColorSpace());
@@ -282,22 +377,35 @@ namespace darkroom::frontend {
         QBuffer buffer(&encoded);
         if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")
             || encoded.size() > maxPngBytes || encoded.size() > budget_) {
-            return;
+            return false;
         }
         // All producers share this short, best-effort publication and eviction lock.
         QLockFile publication(QDir(root_).filePath(QStringLiteral("publish.lock")));
         publication.setStaleLockTime(0);
-        if (!publication.tryLock(0)) {
-            return;
+        QElapsedTimer timer;
+        if (timing)
+            timer.start();
+        const bool locked = publication.tryLock(0);
+        if (timing) {
+            timing->publicationLockNs += timer.nsecsElapsed();
+            timing->lockMisses += !locked;
+        }
+        if (!locked) {
+            return false;
         }
         if (!readEntry(path, key, edge).isNull()) {
             touch(nameSpace, key);
-            return;
+            return true;
         }
-        if (((QFileInfo::exists(path) || QFileInfo(path).isSymLink()) && !removeCacheFile(path))
-            || !makeRoom(root_, budget_ - encoded.size())
-            || !QDir().mkpath(QFileInfo(path).absolutePath())) {
-            return;
+        if ((QFileInfo::exists(path) || QFileInfo(path).isSymLink()) && !removeCacheFile(path))
+            return false;
+        if (timing)
+            timer.start();
+        const bool room = makeRoom(root_, budget_ - encoded.size());
+        if (timing)
+            timing->evictionNs += timer.nsecsElapsed();
+        if (!room || !QDir().mkpath(QFileInfo(path).absolutePath())) {
+            return false;
         }
         QString stagedPath;
         bool written = false;
@@ -316,7 +424,7 @@ namespace darkroom::frontend {
         if (written && !readEntry(stagedPath, key, edge).isNull()) {
             try {
                 publishFileNoReplace(publicationPath(stagedPath), publicationPath(path));
-                return;
+                return true;
             }
             catch (const std::exception& error) {
                 qWarning() << "Could not publish Library thumbnail" << error.what();
@@ -326,12 +434,73 @@ namespace darkroom::frontend {
         if (!stagedPath.isEmpty()) {
             (void)removeCacheFile(stagedPath);
         }
+        return false;
     }
 
-    SourceThumbnail loadSourceThumbnail(const ThumbnailCache& cache, const QString& nameSpace,
-        const AssetId& asset, const std::filesystem::path& path, PhotoFileType decoder,
-        const SourceThumbnailSpec& spec)
+    FileHash hashThumbnailBytes(const QByteArray& bytes, SourceHashBackend backend)
     {
+        if (backend == SourceHashBackend::Portable)
+            return hashBytes(bytes.constData(), bytes.size());
+        ThumbnailDigest hash(backend);
+        hash.add(bytes.constData(), bytes.size());
+        return hash.finish();
+    }
+
+    std::optional<FileHash> verifyThumbnailSource(const std::filesystem::path& path,
+        std::size_t prefixLimit, std::vector<char>& prefix, const std::function<bool()>& cancelled,
+        SourceHashBackend backend, FileHashTiming* timing, std::size_t bufferSize)
+    {
+        if (backend == SourceHashBackend::Portable)
+            return Sha256FileHasher{}.hashFileWithPrefix(path, prefixLimit, prefix, cancelled,
+                timing, bufferSize);
+        if (bufferSize == 0 || bufferSize > 1024 * 1024)
+            throw std::invalid_argument("SHA-256 read buffer is outside its bounds.");
+        prefix.clear();
+        QElapsedTimer timer;
+        if (timing)
+            timer.start();
+        QFile file(displayPath(path));
+        if (!file.open(QIODevice::ReadOnly))
+            throw std::runtime_error("Failed to open file for hashing.");
+        if (timing)
+            timing->readNs += timer.nsecsElapsed();
+        ThumbnailDigest hash(backend);
+        std::vector<char> buffer(bufferSize);
+        for (;;) {
+            if (cancelled && cancelled())
+                return {};
+            if (timing)
+                timer.start();
+            const auto count = file.read(buffer.data(), static_cast<qint64>(buffer.size()));
+            if (timing)
+                timing->readNs += timer.nsecsElapsed();
+            if (count < 0)
+                throw std::runtime_error("Failed while reading file for hashing.");
+            if (count == 0)
+                break;
+            if (timing)
+                timer.start();
+            hash.add(buffer.data(), static_cast<int>(count));
+            if (timing)
+                timing->shaNs += timer.nsecsElapsed();
+            const auto retained = std::min(static_cast<std::size_t>(count), prefixLimit - prefix.size());
+            prefix.insert(prefix.end(), buffer.data(), buffer.data() + retained);
+        }
+        if (timing)
+            timer.start();
+        const auto digest = hash.finish();
+        if (timing)
+            timing->shaNs += timer.nsecsElapsed();
+        return digest;
+    }
+
+    SourceThumbnail prepareSourceThumbnail(const ThumbnailCache& cache, const QString& nameSpace,
+        const AssetId& asset, const std::filesystem::path& path, PhotoFileType decoder,
+        const SourceThumbnailSpec& spec, SourceThumbnailTiming* timing, SourceHashBackend backend)
+    {
+        QElapsedTimer timer;
+        if (timing)
+            timer.start();
         const auto limit = decoder == PhotoFileType::Raw
             ? static_cast<qint64>(imaging::maxRawThumbnailFileBytes)
             : maxEncodedJpegBytes;
@@ -340,17 +509,46 @@ namespace darkroom::frontend {
             || spec.edge > sourceThumbnailEdge) {
             return { };
         }
+        std::vector<char> jpegBytes;
+        std::optional<FileHash> sourceHash;
         if (!nameSpace.isEmpty()) {
-            std::optional<FileHash> hash;
+            if (timing) {
+                timing->verificationNs += timer.nsecsElapsed();
+                timer.start();
+            }
             try {
-                hash = Sha256FileHasher { }.hashFile(path);
+                const auto observedBytes = source.size();
+                const auto prefixLimit = decoder == PhotoFileType::Jpeg
+                        && observedBytes <= maxRetainedSourceBytes
+                    ? static_cast<std::size_t>(observedBytes + 1) : 0;
+                jpegBytes.reserve(prefixLimit);
+                const auto cancelled = [] { return QThread::currentThread()->isInterruptionRequested(); };
+                auto* hashTiming = timing ? &timing->fileHash : nullptr;
+                try {
+                    sourceHash = verifyThumbnailSource(path, prefixLimit, jpegBytes, cancelled,
+                        backend, hashTiming);
+                }
+                catch (const ThumbnailHashProviderError&) {
+                    sourceHash = verifyThumbnailSource(path, prefixLimit, jpegBytes, cancelled,
+                        SourceHashBackend::Portable, hashTiming);
+                }
+                // One extra byte distinguishes a complete observed stream from a growing file.
+                if (!sourceHash || jpegBytes.size() != static_cast<std::size_t>(observedBytes))
+                    jpegBytes.clear();
             }
             catch (const std::exception&) {
                 // Continue through the regular decoder if the preliminary read failed.
+                jpegBytes.clear();
             }
-            if (hash) {
-                const auto key = sourceThumbnailKey(asset, *hash, decoder, spec);
-                auto cached = cache.load(nameSpace, key, spec.edge);
+            if (timing) {
+                timing->hashReadNs += timer.nsecsElapsed();
+                timer.start();
+            }
+            if (sourceHash) {
+                const auto key = sourceThumbnailKey(asset, *sourceHash, decoder, spec);
+                auto cached = cache.load(nameSpace, key, spec.edge, timing);
+                if (timing)
+                    timing->diskLookupNs += timer.nsecsElapsed();
                 if (!cached.isNull()) {
                     return { std::move(cached), key, true };
                 }
@@ -362,13 +560,32 @@ namespace darkroom::frontend {
         PreviewStatus status { };
         std::optional<FileHash> decodedHash;
         imaging::ProfileInput profile;
-        auto image = decoder == PhotoFileType::Raw
-            ? readEmbeddedRawThumbnail(path, spec.edge, &decodedHash, &profile)
-            : readBoundedJpeg(path, spec.edge, status, &decodedHash, &profile);
+        if (timing)
+            timer.start();
+        QImage image;
+        if (!jpegBytes.empty()) {
+            const auto bytes
+                = QByteArray::fromRawData(jpegBytes.data(), static_cast<int>(jpegBytes.size()));
+            image = decodeBoundedJpeg(bytes, spec.edge, profile);
+            decodedHash = sourceHash;
+        }
+        else if (decoder == PhotoFileType::Raw) {
+            image = readEmbeddedRawThumbnail(path, spec.edge, &decodedHash, &profile);
+        }
+        else {
+            image = readBoundedJpeg(path, spec.edge, status, &decodedHash, &profile, timing);
+        }
+        if (timing) {
+            if (decoder == PhotoFileType::Raw || !jpegBytes.empty())
+                timing->decodeNs += timer.nsecsElapsed();
+            timer.start();
+        }
         if (image.isNull()) {
             return { };
         }
         image = convertSourceThumbnail(std::move(image), profile);
+        if (timing)
+            timing->colorNs += timer.nsecsElapsed();
         if (image.isNull()) {
             return { };
         }
@@ -377,9 +594,30 @@ namespace darkroom::frontend {
             return { std::move(image), { }, false };
         }
         const auto key = sourceThumbnailKey(asset, *decodedHash, decoder, spec);
-        if (!QThread::currentThread()->isInterruptionRequested()) {
-            cache.store(nameSpace, key, spec.edge, image);
-        }
         return { std::move(image), key, false };
+    }
+
+    bool publishSourceThumbnail(const ThumbnailCache& cache, const QString& nameSpace,
+        const SourceThumbnail& source, int edge, SourceThumbnailTiming* timing)
+    {
+        if (!source.key || source.diskHit || QThread::currentThread()->isInterruptionRequested())
+            return false;
+        QElapsedTimer timer;
+        if (timing)
+            timer.start();
+        const bool published = cache.store(nameSpace, *source.key, edge, source.image, timing);
+        if (timing)
+            timing->storeNs += timer.nsecsElapsed();
+        return published;
+    }
+
+    SourceThumbnail loadSourceThumbnail(const ThumbnailCache& cache, const QString& nameSpace,
+        const AssetId& asset, const std::filesystem::path& path, PhotoFileType decoder,
+        const SourceThumbnailSpec& spec, SourceThumbnailTiming* timing, SourceHashBackend backend)
+    {
+        auto source = prepareSourceThumbnail(cache, nameSpace, asset, path, decoder, spec,
+            timing, backend);
+        publishSourceThumbnail(cache, nameSpace, source, spec.edge, timing);
+        return source;
     }
 }

@@ -11,7 +11,11 @@
 | JPEG and RAW behavior | [Imaging](imaging.md) |
 | ICC source, display, and export transforms | [Color management](color-management.md) |
 | Library source-thumbnail storage and recovery | [Library thumbnail cache](library-thumbnail-cache.md) |
+| Source-thumbnail queue and verification measurements | [Source thumbnail responsiveness](source-thumbnail-responsiveness.md) |
+| Source-thumbnail first paint and persistent publication measurements | [Source thumbnail early delivery](source-thumbnail-early-delivery.md) |
 | On-demand Library Grid edited thumbnails | [Edited thumbnail pilot](edited-thumbnail-pilot.md) |
+| Reduced RAW thumbnail candidate, quality gates and memory evidence | [RAW thumbnail qualification](reduced-raw-thumbnail-qualification.md) |
+| Full-resolution Bayer row consumption and source fallback timings | [Bounded-memory RAW feasibility](bounded-raw-thumbnail-feasibility.md) |
 | Embedded JPEG EXIF, IPTC, and XMP | [Asset metadata](metadata.md) |
 | Representative Assets, comparison keys, and Library metadata filters | [Metadata filtering](metadata-filtering.md) |
 | Library descriptive metadata search and index recovery | [Descriptive search](descriptive-search.md) |

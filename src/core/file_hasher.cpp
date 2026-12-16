@@ -3,6 +3,7 @@
 #include <sha256.h>
 
 #include <algorithm>
+#include <chrono>
 #include <vector>
 #include <fstream>
 #include <stdexcept>
@@ -35,10 +36,20 @@ namespace darkroom {
 
     std::optional<FileHash> Sha256FileHasher::hashFileWithPrefix(const std::filesystem::path& path,
         std::size_t prefixLimit, std::vector<char>& prefix,
-        const std::function<bool()>& cancelled) const
+        const std::function<bool()>& cancelled, FileHashTiming* timing, std::size_t bufferSize) const
     {
+        using Clock = std::chrono::steady_clock;
+        const auto elapsed = [](auto start) {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
+                .count();
+        };
+        if (bufferSize == 0 || bufferSize > 1024 * 1024)
+            throw std::invalid_argument("SHA-256 read buffer is outside its bounds.");
         prefix.clear();
+        auto start = timing ? Clock::now() : Clock::time_point {};
         std::ifstream file { path, std::ios::binary };
+        if (timing)
+            timing->readNs += elapsed(start);
 
         if (!file.is_open()) {
             throw std::runtime_error("Failed to open file for hashing.");
@@ -47,21 +58,27 @@ namespace darkroom {
         SHA256 hasher;
 
         // Stream camera originals with a fixed memory cost regardless of file size.
-        constexpr std::size_t BUFFER_SIZE = 1024 * 1024;
-
-        std::vector<char> buffer(BUFFER_SIZE);
+        std::vector<char> buffer(bufferSize);
 
         while (file) {
             if (cancelled && cancelled())
                 return { };
 
+            if (timing)
+                start = Clock::now();
             file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            if (timing)
+                timing->readNs += elapsed(start);
 
             const std::streamsize bytesRead = file.gcount();
 
             if (bytesRead > 0) {
                 const auto count = static_cast<std::size_t>(bytesRead);
+                if (timing)
+                    start = Clock::now();
                 hasher.add(buffer.data(), count);
+                if (timing)
+                    timing->shaNs += elapsed(start);
                 const auto retained = std::min(count, prefixLimit - prefix.size());
                 if (retained)
                     prefix.insert(prefix.end(), buffer.data(), buffer.data() + retained);
@@ -72,7 +89,12 @@ namespace darkroom {
             throw std::runtime_error("Failed while reading file for hashing.");
         }
 
-        return finishHash(hasher);
+        if (timing)
+            start = Clock::now();
+        auto digest = finishHash(hasher);
+        if (timing)
+            timing->shaNs += elapsed(start);
+        return digest;
     }
 
 } // namespace darkroom

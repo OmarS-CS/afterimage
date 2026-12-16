@@ -132,10 +132,15 @@ namespace darkroom::frontend {
     static ManagedRenderResult renderWorkingPhoto(const QImage& encoded,
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview, std::optional<bool> outputBpc,
-        qint64* areaAndOutputNs = nullptr)
+        qint64* areaAndOutputNs = nullptr, QSize qualificationSize = {},
+        const imaging::QualificationRowReader* qualificationRows = nullptr)
     {
-        const auto rgb = raw ? QImage { } : encoded.convertToFormat(QImage::Format_RGB888);
-        const auto size = raw ? QSize { raw->width, raw->height } : rgb.size();
+        const auto rgb = raw || qualificationRows
+            ? QImage { }
+            : encoded.convertToFormat(QImage::Format_RGB888);
+        const auto size = qualificationRows ? qualificationSize
+            : raw                           ? QSize { raw->width, raw->height }
+                                            : rgb.size();
         if (!size.isValid() || size.isEmpty() || size.width() > 16384 || size.height() > 16384
             || (raw
                 && static_cast<std::uint64_t>(size.width()) * size.height()
@@ -157,7 +162,7 @@ namespace darkroom::frontend {
             }
         }
         std::optional<imaging::SourceColorConversion> source;
-        if (!raw) {
+        if (!raw && !qualificationRows) {
             source.emplace(imaging::sourceColorConversion(profile));
         }
 
@@ -190,7 +195,11 @@ namespace darkroom::frontend {
                 if (interrupted()) {
                     return { };
                 }
-                if (raw) {
+                if (qualificationRows) {
+                    if (!(*qualificationRows)(y, row.data(), row.size()))
+                        return { };
+                }
+                else if (raw) {
                     std::copy_n(raw->pixels.data() + static_cast<std::size_t>(y) * row.size(),
                         row.size(), row.data());
                 }
@@ -248,6 +257,13 @@ namespace darkroom::frontend {
             // Discard the partial image and histogram before replaying with the fallback.
             source.emplace(imaging::sourceColorConversion({ true, { } }));
         }
+    }
+
+    QImage qualifyAhdThumbnailRows(QSize size, const imaging::QualificationRowReader& rows,
+        const EditRecipe& recipe, int edge)
+    {
+        return renderWorkingPhoto({}, {}, nullptr, recipe, edge, false, true, nullptr, size, &rows)
+            .image;
     }
 
     ManagedRenderResult renderManagedPhoto(const QImage& encoded,

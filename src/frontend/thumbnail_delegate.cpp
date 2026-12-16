@@ -42,6 +42,7 @@ namespace darkroom::frontend {
             int row;
             std::vector<CatalogAssetPath> sources;
             QString catalog;
+            qint64 queuedNs { };
         };
 
         struct CachedThumbnail final {
@@ -60,17 +61,23 @@ namespace darkroom::frontend {
 
         ThumbnailResult loadThumbnail(const ThumbnailRequest& request,
             const std::optional<std::vector<ThumbnailSourceStamp>>& previous,
-            const std::optional<FileHash>& previousKey, const ThumbnailCache& cache)
+            const std::optional<FileHash>& previousKey, const ThumbnailCache& cache,
+            SourceThumbnailTiming* timing, SourceHashBackend backend)
         {
             ThumbnailResult result;
             result.stamps.reserve(request.sources.size());
             auto* thread = QThread::currentThread();
+            QElapsedTimer timer;
+            if (timing)
+                timer.start();
             for (const auto& path : request.sources) {
                 if (thread->isInterruptionRequested()) {
                     return { };
                 }
                 result.stamps.push_back(stampThumbnailSource(path.path));
             }
+            if (timing)
+                timing->verificationNs += timer.nsecsElapsed();
             if (previous && *previous == result.stamps) {
                 if (previousKey) {
                     cache.touch(request.catalog, *previousKey);
@@ -93,9 +100,16 @@ namespace darkroom::frontend {
                                                   : RawSourceMode::Companion;
                 const SourceThumbnailSpec spec { { SourceInterpretationVersion::RawNativeV1, mode,
                     EncodedColorVersion::IccV1 } };
-                auto thumbnail = loadSourceThumbnail(cache, request.catalog, candidate.id,
-                    source.resolvedPath, raw ? PhotoFileType::Raw : PhotoFileType::Jpeg, spec);
-                if (!thumbnail.image.isNull() && stampThumbnailSource(candidate.path) == source) {
+                auto thumbnail = prepareSourceThumbnail(cache, request.catalog, candidate.id,
+                    source.resolvedPath, raw ? PhotoFileType::Raw : PhotoFileType::Jpeg, spec,
+                    timing, backend);
+                if (timing)
+                    timer.start();
+                const bool current = !thumbnail.image.isNull()
+                    && stampThumbnailSource(candidate.path) == source;
+                if (timing)
+                    timing->verificationNs += timer.nsecsElapsed();
+                if (current) {
                     result.source = std::move(thumbnail);
                     break;
                 }
@@ -146,7 +160,59 @@ namespace darkroom::frontend {
         QString activeEditedId;
         QString savingEditedId;
         bool discardEdited { false };
+        SourceTrace sourceTrace;
+        PublicationTrace publicationTrace;
+        std::function<void()> beforePublication;
+        SourceQueueStudy sourceStudy;
+        std::uint64_t sourceRequestId {};
+        bool sourcePresented {};
+        bool earlyDelivery { true };
+        qint64 obsoleteSinceNs {};
+#ifdef _WIN32
+        SourceHashBackend sourceBackend { SourceHashBackend::Windows };
+#else
+        SourceHashBackend sourceBackend { SourceHashBackend::Portable };
+#endif
+        bool cancelOffscreenSource { true };
     };
+
+    void ThumbnailDelegate::setSourceThumbnailTrace(SourceTrace trace)
+    {
+        state_->sourceTrace = std::move(trace);
+    }
+
+    void ThumbnailDelegate::configureSourceQueueStudy(bool cancelOffscreen, SourceHashBackend backend,
+        bool earlyDelivery)
+    {
+        state_->sourceStudy = {};
+        state_->cancelOffscreenSource = cancelOffscreen;
+        state_->sourceBackend = backend;
+        state_->earlyDelivery = earlyDelivery;
+    }
+
+    void ThumbnailDelegate::setSourcePublicationTrace(PublicationTrace trace)
+    {
+        state_->publicationTrace = std::move(trace);
+    }
+
+    void ThumbnailDelegate::setBeforeSourcePublication(std::function<void()> hook)
+    {
+        state_->beforePublication = std::move(hook);
+    }
+
+    SourceQueueStudy ThumbnailDelegate::sourceQueueStudy() const { return state_->sourceStudy; }
+    bool ThumbnailDelegate::sourceThumbnailWorkActive() const { return state_->active != nullptr; }
+
+    bool ThumbnailDelegate::editedThumbnailWorkActive() const
+    {
+        return state_->activeEdited && state_->activeEdited->isRunning();
+    }
+
+    bool ThumbnailDelegate::hasSourceThumbnail(int row) const
+    {
+        const auto* cached = state_->cache.object(row);
+        return cached && !cached->source.image.isNull();
+    }
 
     ThumbnailDelegate::ThumbnailDelegate(QListView& view, CatalogPhotoModel& model)
         : QStyledItemDelegate { &view }, view_ { view }, model_ { model },
@@ -163,12 +229,17 @@ namespace darkroom::frontend {
             }
             view_.viewport()->update();
         });
-        connect(&state_->dispatch, &QTimer::timeout, this, &ThumbnailDelegate::startPending);
+        connect(&state_->dispatch, &QTimer::timeout, this, [this] {
+            reconcileSourceViewport();
+            startPending();
+        });
         connect(&state_->editedDispatch, &QTimer::timeout, this,
             &ThumbnailDelegate::startEditedPending);
         const auto scrolled = [this] {
             if (state_->grid) {
-                state_->pending.clear();
+                dropPending();
+                if (state_->active && (state_->sourceTrace || state_->cancelOffscreenSource))
+                    state_->dispatch.start(0);
                 state_->editedPending.clear();
                 view_.viewport()->update();
             }
@@ -334,9 +405,33 @@ namespace darkroom::frontend {
 
     void ThumbnailDelegate::clearRequests()
     {
-        state_->pending.clear();
+        dropPending();
         state_->dispatch.stop();
         if (state_->active) {
+            state_->discardActive = true;
+            state_->active->requestInterruption();
+        }
+    }
+
+    void ThumbnailDelegate::dropPending()
+    {
+        if (state_->sourceTrace)
+            state_->sourceStudy.dropped += static_cast<int>(state_->pending.size());
+        state_->pending.clear();
+    }
+
+    void ThumbnailDelegate::reconcileSourceViewport()
+    {
+        if (!state_->active || state_->discardActive || state_->obsoleteSinceNs)
+            return;
+        const auto* worker = state_->active;
+        const auto index = model_.index(state_->activeRow, 0);
+        if (index.isValid() && view_.visualRect(index).intersects(view_.viewport()->rect()))
+            return;
+        if (state_->active != worker || state_->discardActive)
+            return;
+        state_->obsoleteSinceNs = state_->clock.nsecsElapsed();
+        if (state_->cancelOffscreenSource) {
             state_->discardActive = true;
             state_->active->requestInterruption();
         }
@@ -416,6 +511,8 @@ namespace darkroom::frontend {
         if ((row == state_->activeRow && !state_->discardActive)
             || std::any_of(pending.begin(), pending.end(),
                 [row](const auto& job) { return job.row == row; })) {
+            if (state_->sourceTrace)
+                ++state_->sourceStudy.deduplicated;
             return;
         }
         const auto* photo = model_.photoAt(index);
@@ -439,9 +536,18 @@ namespace darkroom::frontend {
             return;
         }
         if (pending.size() == pendingLimit) {
+            if (state_->sourceTrace)
+                ++state_->sourceStudy.dropped;
             pending.pop_front();
         }
+        if (state_->sourceTrace)
+            request.queuedNs = state_->clock.nsecsElapsed();
         pending.push_back(std::move(request));
+        if (state_->sourceTrace) {
+            ++state_->sourceStudy.accepted;
+            state_->sourceStudy.peakPending
+                = std::max(state_->sourceStudy.peakPending, static_cast<int>(pending.size()));
+        }
         if (!state_->active && !state_->dispatch.isActive()) {
             state_->dispatch.start(0);
         }
@@ -462,39 +568,111 @@ namespace darkroom::frontend {
             previousKey = cached->source.key;
         }
         const auto result = std::make_shared<ThumbnailResult>();
+        const auto requestId = ++state_->sourceRequestId;
+        state_->sourcePresented = false;
+        const auto present = [this, row, requestId, result](
+                                 const SourceThumbnailTiming* stages, qint64 queue, qint64 readyNs) {
+            if (!state_->active || state_->sourceRequestId != requestId || state_->discardActive
+                || state_->sourcePresented)
+                return;
+            state_->sourcePresented = true;
+            const auto now = state_->clock.elapsed();
+            if (result->unchanged) {
+                if (auto* cached = state_->cache.object(row))
+                    cached->checkedAt = now;
+                return;
+            }
+            if (stages && state_->sourceTrace && !result->source.image.isNull()) {
+                ++state_->sourceStudy.delivered;
+                state_->sourceTrace(row, *stages, queue, state_->clock.nsecsElapsed() - readyNs);
+            }
+            state_->cache.insert(row,
+                new CachedThumbnail { now, result->stamps, result->source, { }, { } });
+            view_.viewport()->update();
+        };
+        struct TraceSample final {
+            SourceThumbnailTiming stages;
+            qint64 queueNs { };
+            qint64 workerFinishedNs { };
+            qint64 workerStartedNs { };
+            qint64 publicationDoneNs {};
+            bool published {};
+        };
+        const auto trace = state_->sourceTrace && request.queuedNs
+            ? std::make_shared<TraceSample>() : nullptr;
+        if (trace)
+            ++state_->sourceStudy.started;
+        const auto queuedNs = request.queuedNs;
         auto* worker
-            = QThread::create([request = std::move(request), previous = std::move(previous),
-                                  previousKey, cache = state_->persistent, result] {
+            = QThread::create([this, present, request = std::move(request), previous = std::move(previous),
+                                  previousKey, cache = state_->persistent, result, trace,
+                                  clock = state_->clock, backend = state_->sourceBackend,
+                                  early = state_->earlyDelivery, before = state_->beforePublication] {
+                  if (trace) {
+                      trace->workerStartedNs = clock.nsecsElapsed();
+                      trace->queueNs = trace->workerStartedNs - request.queuedNs;
+                  }
                   try {
-                      *result = loadThumbnail(request, previous, previousKey, cache);
+                      *result = loadThumbnail(request, previous, previousKey, cache,
+                          trace ? &trace->stages : nullptr, backend);
+                      if (result->source.key && !result->source.diskHit
+                          && !QThread::currentThread()->isInterruptionRequested()) {
+                          if (early) {
+                              const auto ready = clock.nsecsElapsed();
+                              auto stages = trace ? trace->stages : SourceThumbnailTiming {};
+                              if (trace)
+                                  stages.serviceNs = ready - trace->workerStartedNs;
+                              const auto queue = trace ? trace->queueNs : 0;
+                              const bool measured = static_cast<bool>(trace);
+                              QMetaObject::invokeMethod(this, [present, stages, queue, ready, measured] {
+                                  present(measured ? &stages : nullptr, queue, ready);
+                              }, Qt::QueuedConnection);
+                          }
+                          if (before)
+                              before();
+                          const bool stored = publishSourceThumbnail(cache, request.catalog,
+                              result->source, thumbnailEdge, trace ? &trace->stages : nullptr);
+                          if (trace) {
+                              trace->publicationDoneNs = clock.nsecsElapsed();
+                              trace->published = stored;
+                          }
+                      }
                   }
                   catch (const std::exception&) {
                       // Leave a placeholder if a source cannot be inspected or decoded.
                   }
+                  if (trace)
+                      trace->workerFinishedNs = clock.nsecsElapsed();
               });
         worker->setParent(this);
         state_->active = worker;
         state_->activeRow = row;
         state_->discardActive = false;
-        connect(worker, &QThread::finished, this, [this, worker, row, result] {
+        state_->obsoleteSinceNs = 0;
+        connect(worker, &QThread::finished, this, [this, worker, row, queuedNs, present, trace] {
             worker->wait();
             worker->deleteLater();
+            if (trace && state_->sourceTrace) {
+                auto& stats = state_->sourceStudy;
+                const auto service = trace->workerFinishedNs - trace->workerStartedNs;
+                trace->stages.serviceNs = service;
+                ++stats.finished;
+                stats.serviceNs += service;
+                if (state_->obsoleteSinceNs) {
+                    ++stats.obsolete;
+                    stats.obsoleteServiceNs +=
+                        std::max(qint64(0), trace->workerFinishedNs
+                            - std::max(state_->obsoleteSinceNs, trace->workerStartedNs));
+                }
+                stats.interrupted += state_->discardActive;
+            }
+            present(trace ? &trace->stages : nullptr, trace ? trace->queueNs : 0,
+                trace ? trace->workerFinishedNs : 0);
+            if (trace && trace->publicationDoneNs && state_->publicationTrace)
+                state_->publicationTrace(row, trace->publicationDoneNs - queuedNs,
+                    trace->stages.storeNs, trace->published);
             state_->active = nullptr;
             state_->activeRow = -1;
-            if (!state_->discardActive) {
-                const auto now = state_->clock.elapsed();
-                if (result->unchanged) {
-                    if (auto* cached = state_->cache.object(row)) {
-                        cached->checkedAt = now;
-                    }
-                }
-                else {
-                    state_->cache.insert(row,
-                        new CachedThumbnail {
-                            now, std::move(result->stamps), std::move(result->source), { }, { } });
-                    view_.viewport()->update();
-                }
-            }
             startPending();
         });
         worker->start();

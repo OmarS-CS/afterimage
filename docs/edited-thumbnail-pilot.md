@@ -49,4 +49,4 @@ The same fixture in the final Ubuntu Release retest took 6.4 ms to revalidate a 
 
 ## Next decision
 
-Keep the pilot scoped to visible Grid cells. Before broader use, propose qualifying a lower-memory canonical thumbnail renderer on the D40, M50 and the existing RAW corpus. Review the peak memory target and exact pixel agreement criteria against this pilot, whether any reduced-resolution alternative meets the same source and edit contract, and the fallback responsiveness target during rapid scrolling. Full-resolution development dominates the expensive RAW runs, so tuning PNG encoding alone would leave the main cost in place.
+The LibRaw half-size qualification found quality failures in Bayer and X-Trans. The production pilot continues to use this full-resolution path. [Qualification and proposed next candidate](reduced-raw-thumbnail-qualification.md)

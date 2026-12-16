@@ -316,7 +316,7 @@ if(DARKROOM_BUILD_DESKTOP)
     target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets
         PRIVATE darkroom-imaging darkroom-render darkroom-color darkroom-metadata)
     if(WIN32)
-        target_link_libraries(darkroom-qt-shell PRIVATE mscms gdi32)
+        target_link_libraries(darkroom-qt-shell PRIVATE mscms gdi32 bcrypt)
     elseif(UNIX)
         find_package(X11 QUIET)
         if(TARGET X11::X11)

@@ -36,6 +36,12 @@ Selected-Photo metadata discovery runs sequentially on a worker with its own cat
 
 The Library Grid's edited-thumbnail pilot has an independent worker and cache. It reads each visible Photo's saved default Variant and uses the shared canonical source loader. Only the small device-independent image reaches the Library delegate. [Edited thumbnail pilot](edited-thumbnail-pilot.md)
 
+The Bayer memory qualification runs the pinned full-resolution AHD kernel and reads oriented ROMM rows directly into the shared edit and area accumulator. Only the qualification harness uses this row consumer. Production render authorization still depends on the canonical path. [Bounded-memory RAW feasibility](bounded-raw-thumbnail-feasibility.md)
+
+The source-thumbnail worker drops pending requests on scroll and requests cancellation of the active row when layout places it outside the viewport. Windows verification can use the system SHA-256 provider at the Grid boundary. Whole-file verification, the bounded queue and the existing cache and stale-result checks still apply. [Source thumbnail responsiveness](source-thumbnail-responsiveness.md)
+
+The source worker can deliver verified pixels before writing the optional PNG. The Library checks the active request at handoff. Persistent publication retains its original cache identity and atomicity and cannot revoke the pixels the Library has accepted. [Source thumbnail early delivery](source-thumbnail-early-delivery.md)
+
 The recipe 4 curve evaluator computes its segment tangents once per render and evaluates the same scalar function independently on the three linear channels. Both preview and export call the canonical evaluator. Image quality and numerical correctness set the default. Any later interactive approximation needs an explicit preview mode, and optimization must preserve canonical output semantics.
 
 A filesystem publication and a SQLite commit are separate operations. Managed import verifies and publishes files before committing the catalog, then disarms its destination rollback guard. Export publishes a completed staging file without replacing an occupied destination. See the [ingestion](ingestion.md) and [catalog](catalog-and-persistence.md) guides for failure boundaries.

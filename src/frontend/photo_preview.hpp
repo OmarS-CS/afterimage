@@ -20,6 +20,7 @@ class QThread;
 
 namespace darkroom::frontend {
     struct WorkingPreview;
+    struct SourceThumbnailTiming;
     class MonitorProfileProvider;
 
     enum class PreviewFileState { Available, Missing, Unavailable };
@@ -29,7 +30,10 @@ namespace darkroom::frontend {
     [[nodiscard]] bool isJpegPreviewCandidate(
         PhotoFileType primaryType, AssetRole role, const std::filesystem::path& path);
     [[nodiscard]] QImage readBoundedJpeg(const std::filesystem::path& path, int maxEdge,
-        PreviewStatus& status, std::optional<FileHash>* hash, imaging::ProfileInput* profile);
+        PreviewStatus& status, std::optional<FileHash>* hash, imaging::ProfileInput* profile,
+        SourceThumbnailTiming* timing = nullptr);
+    [[nodiscard]] QImage decodeBoundedJpeg(const QByteArray& encoded, int maxEdge,
+        imaging::ProfileInput& profile);
     [[nodiscard]] QImage readEmbeddedRawThumbnail(const std::filesystem::path& path, int maxEdge,
         std::optional<FileHash>* hash, imaging::ProfileInput* profile);
     struct SourceRevision final {

@@ -18,6 +18,14 @@ The default 1 GiB budget accounts for PNG file bytes across all namespaces at pu
 
 One cache-local lock coordinates eviction and publication across writers. A busy writer causes persistence to be skipped for that request. The caller still receives the generated thumbnail. A writer releases the staging file handle and validates the complete same-directory PNG before no-replace publication. The native Windows rename uses an extended-length absolute path. Readers cap entries at 128 KiB and require the PNG end marker, valid dimensions, readable pixels, a record matching the key and image size, and the pinned ICC bytes. Invalid entries are replaced on regeneration. Recognized temporary files left by interruption are removed during the next publication scan. Files copied under an unrelated key fail validation and remain eligible for eviction. Cache cleanup errors are logged.
 
+For a verified cold miss, the source worker posts usable pixels to the Library before it publishes the PNG. The current request must still be active when the Library accepts the handoff. The worker retains its slot until publication returns. A failed publication leaves the accepted pixels available in memory, and a later cache miss can regenerate the PNG. [Early delivery qualification](source-thumbnail-early-delivery.md)
+
 Catalog opening and editing work independently of the cache. Deleting the cache directory discards rebuildable thumbnails. The cache has no access to catalog writes, source writes, or Darkroom preview and export authorization.
 
 The Grid's edited-thumbnail pilot uses a separate root and budget. Source Thumbnail v1 still supplies its fallbacks and identity-Variant tiles. [Edited thumbnail pilot](edited-thumbnail-pilot.md)
+
+For a JPEG up to 8 MiB, the source worker can keep the exact bytes it streamed through SHA-256 for the disk lookup. A cache miss decodes that complete buffer, and the result keeps its verified digest. Larger inputs use the bounded reread. The final source-stamp check and persistent cache key still apply. [Fallback latency measurements](bounded-raw-thumbnail-feasibility.md#source-fallback-investigation)
+
+Windows Grid source verification uses the system CNG SHA-256 provider and the existing one-MiB buffered read limit. It retries with the portable SHA-256 implementation if the provider fails. Linux uses the portable verifier. Ingestion, source revision checks, and cache-key construction continue to use the portable implementation.
+
+On scroll the single source worker checks whether its active model row is still visible after the layout update. It requests interruption for a row that has left the viewport and discards that result. A non-interruptible image decoder can finish its current call. Pending rows can be enqueued again on later paints, and the source worker starts the next request after the cancelled worker returns. [Responsiveness measurements](source-thumbnail-responsiveness.md)

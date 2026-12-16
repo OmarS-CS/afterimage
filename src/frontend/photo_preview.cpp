@@ -1,4 +1,7 @@
 #include "photo_preview.hpp"
+#include "thumbnail_cache.hpp"
+
+#include <QElapsedTimer>
 #include "photo_edit.hpp"
 #include "managed_render.hpp"
 #include "monitor_profile_provider.hpp"
@@ -145,8 +148,12 @@ namespace darkroom::frontend {
         }
 
         QImage decodeJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status,
-            std::optional<FileHash>* contentHash, imaging::ProfileInput* profile = nullptr)
+            std::optional<FileHash>* contentHash, imaging::ProfileInput* profile = nullptr,
+            SourceThumbnailTiming* timing = nullptr)
         {
+            QElapsedTimer timer;
+            if (timing)
+                timer.start();
             QFile file { displayPath(path) };
             status = PreviewStatus::Unreadable;
             if (!file.open(QIODevice::ReadOnly)) {
@@ -161,11 +168,21 @@ namespace darkroom::frontend {
                 return {};
             }
             file.close();
+            if (timing) {
+                timing->jpegReadNs += timer.nsecsElapsed();
+                timer.start();
+            }
             auto image = decodeJpegBytes(encoded, maxEdge, status, profile);
+            if (timing) {
+                timing->decodeNs += timer.nsecsElapsed();
+                timer.start();
+            }
             if (contentHash && !image.isNull()) {
                 *contentHash
                     = hashBytes(encoded.constData(), static_cast<std::size_t>(encoded.size()));
             }
+            if (timing)
+                timing->hashReadNs += timer.nsecsElapsed();
             return image;
         }
 
@@ -302,9 +319,15 @@ namespace darkroom::frontend {
     } // namespace
 
     QImage readBoundedJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status,
-        std::optional<FileHash>* hash, imaging::ProfileInput* profile)
+        std::optional<FileHash>* hash, imaging::ProfileInput* profile, SourceThumbnailTiming* timing)
     {
-        return decodeJpeg(path, maxEdge, status, hash, profile);
+        return decodeJpeg(path, maxEdge, status, hash, profile, timing);
+    }
+
+    QImage decodeBoundedJpeg(const QByteArray& encoded, int maxEdge, imaging::ProfileInput& profile)
+    {
+        PreviewStatus status { };
+        return decodeJpegBytes(encoded, maxEdge, status, &profile);
     }
 
     QImage readEmbeddedRawThumbnail(const std::filesystem::path& path, int maxEdge,
