@@ -9,6 +9,8 @@
 | SQLite schema, migrations, and updates | [Catalog and persistence](catalog-and-persistence.md) |
 | File grouping, placement, and recovery | [Ingestion](ingestion.md) |
 | JPEG and RAW behavior | [Imaging](imaging.md) |
+| Variant-scoped crop and reference coordinates | [Crop v1](crop.md) |
+| Fit, native-pixel inspection, and pan | [Preview navigation](preview-navigation.md) |
 | ICC source, display, and export transforms | [Color management](color-management.md) |
 | Library source-thumbnail storage and recovery | [Library thumbnail cache](library-thumbnail-cache.md) |
 | Source-thumbnail queue and verification measurements | [Source thumbnail responsiveness](source-thumbnail-responsiveness.md) |

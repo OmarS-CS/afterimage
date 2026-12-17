@@ -200,6 +200,14 @@ namespace darkroom::frontend {
         if (image.isNull()) {
             return {};
         }
+        if (recipe.crop) {
+            if (!recipe.crop->matchesGeometry(image.width(), image.height()))
+                return {};
+            const auto edges = recipe.crop->edges();
+            image = image.copy(edges.left, edges.top, edges.right - edges.left, edges.bottom - edges.top);
+            if (image.isNull())
+                return {};
+        }
         if (!linearInput && image.colorSpace().isValid() && image.colorSpace() != srgb) {
             image = image.convertedToColorSpace(srgb);
         }
@@ -215,13 +223,18 @@ namespace darkroom::frontend {
             || static_cast<std::uint64_t>(image.width) * image.height != image.pixels.size()) {
             return {};
         }
-        QImage output { image.width, image.height, QImage::Format_RGB888 };
+        if (recipe.crop && !recipe.crop->matchesGeometry(image.width, image.height))
+            return {};
+        const auto edges = recipe.crop ? recipe.crop->edges()
+                                       : CropEdges { 0, 0, image.width, image.height };
+        QImage output { edges.right - edges.left, edges.bottom - edges.top, QImage::Format_RGB888 };
         if (output.isNull()) return {};
-        std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width));
+        std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(output.width()));
         const imaging::ScanlineEdits edits { recipe };
-        for (int y = 0; y < image.height; ++y) {
+        for (int y = 0; y < output.height(); ++y) {
             if (QThread::currentThread()->isInterruptionRequested()) return {};
-            std::copy_n(image.pixels.data() + static_cast<std::size_t>(y) * row.size(),
+            const auto offset = static_cast<std::size_t>(y + edges.top) * image.width + edges.left;
+            std::copy_n(image.pixels.data() + offset,
                 row.size(), row.data());
             edits.apply(row.data(), row.size(), histogram);
             auto* bytes = output.scanLine(y);
@@ -248,6 +261,9 @@ namespace darkroom::frontend {
             || options.resizeEdge > JpegExportOptions::maxEdge) {
             throw std::invalid_argument("Invalid JPEG quality or resize limit.");
         }
+        if (recipe.crop && !recipe.crop->matchesSource(previewSource.asset,
+                previewSource.contentHash, previewSource.interpretation))
+            return JpegExportResult::SourceChanged;
         const auto destination = std::filesystem::absolute(path);
         std::error_code error;
         const auto status = std::filesystem::symlink_status(destination, error);
@@ -289,6 +305,8 @@ namespace darkroom::frontend {
             if (!decoded.source) return JpegExportResult::SourceUnavailable;
             if (decoded.source->asset != previewSource.asset) return JpegExportResult::CompanionChanged;
             if (!decoded.source->matchesFile(previewSource))
+                return JpegExportResult::SourceChanged;
+            if (!decoded.cropMatches())
                 return JpegExportResult::SourceChanged;
             if (managed && decoded.hasManagedRgb()) {
                 auto rendered = renderManagedPhoto(decoded.raster,

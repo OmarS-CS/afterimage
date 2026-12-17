@@ -84,6 +84,7 @@ target_compile_definitions(darkroom-utf8proc PUBLIC UTF8PROC_STATIC)
 configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "metadata-notices/utf8proc.txt" COPYONLY)
 
 add_library(darkroom-core
+    src/core/crop.cpp
     src/core/uuid.cpp
     src/core/file_hash.cpp
     src/core/file_hasher.cpp

@@ -23,7 +23,7 @@ namespace darkroom::frontend {
     [[nodiscard]] ManagedRenderResult renderManagedPhoto(const QImage& encoded,
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview,
-        imaging::OutputTransformVersion outputVersion);
+        imaging::OutputTransformVersion outputVersion, bool measureHistogram = true);
     [[nodiscard]] QImage qualifyAhdThumbnailRows(QSize size,
         const imaging::QualificationRowReader& rows, const EditRecipe& recipe, int edge);
 
@@ -35,4 +35,6 @@ namespace darkroom::frontend {
     struct PhotoPreviewResult;
     [[nodiscard]] QImage renderEditedThumbnail(
         const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs = nullptr);
+    [[nodiscard]] QImage renderPreviewRegion(const PhotoPreviewResult& source, QRect region,
+        const imaging::ProfileInput& monitor);
 }

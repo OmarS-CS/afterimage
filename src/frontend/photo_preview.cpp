@@ -14,13 +14,18 @@
 #include <QGuiApplication>
 #include <QImageIOHandler>
 #include <QImageReader>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QResizeEvent>
 #include <QRgba64>
 #include <QScreen>
 #include <QThread>
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <exception>
 #include <memory>
 #include <utility>
@@ -37,12 +42,15 @@ namespace darkroom::frontend {
                 result.image = result.raster;
                 return;
             }
+            result.incompatibleCrop = result.recipe.crop && result.hasRaster() && !result.cropMatches();
+            if (result.incompatibleCrop)
+                return;
             if (result.hasManagedRgb()) {
                 static const imaging::ProfileInput noProfile;
                 auto managed = renderManagedPhoto(result.raster,
                     result.embeddedProfile ? *result.embeddedProfile : noProfile,
                     result.rawRaster.get(), result.recipe, maxPreviewEdge, true,
-                    outputVersion(result.interpretation));
+                    outputVersion(result.interpretation), !result.cropDraft);
                 result.image = std::move(managed.image);
                 result.canonical = std::move(managed.canonical);
                 if (result.source) {
@@ -52,7 +60,14 @@ namespace darkroom::frontend {
             }
             else {
                 result.image
-                    = renderPhoto(result.raster, result.linearInput, result.recipe, &histogram);
+                    = renderPhoto(result.raster, result.linearInput, result.recipe,
+                        result.cropDraft ? nullptr : &histogram);
+                if (result.fullGeometry
+                    && std::max(result.image.width(), result.image.height()) > maxPreviewEdge) {
+                    auto size = result.image.size().scaled(maxPreviewEdge, maxPreviewEdge, Qt::KeepAspectRatio);
+                    result.image = result.image.scaled(size.expandedTo({ 1, 1 }),
+                        Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                }
             }
             result.histogram = result.image.isNull() ? imaging::RgbHistogram {} : histogram;
         }
@@ -86,7 +101,7 @@ namespace darkroom::frontend {
 
     namespace {
         QImage decodeJpegBytes(const QByteArray& encoded, int maxEdge, PreviewStatus& status,
-            imaging::ProfileInput* profile = nullptr)
+            imaging::ProfileInput* profile = nullptr, bool* nativeSize = nullptr)
         {
             status = PreviewStatus::Unreadable;
             if (encoded.size() > maxEncodedJpegBytes) {
@@ -135,6 +150,8 @@ namespace darkroom::frontend {
                 reader.setScaledSize({ std::max(1, scaled.width()), std::max(1, scaled.height()) });
             }
             auto image = interrupted() ? QImage {} : reader.read();
+            if (nativeSize)
+                *nativeSize = !image.isNull() && source.width() <= maxEdge && source.height() <= maxEdge;
             if (image.width() > maxEdge || image.height() > maxEdge) {
                 return {};
             }
@@ -149,7 +166,7 @@ namespace darkroom::frontend {
 
         QImage decodeJpeg(const std::filesystem::path& path, int maxEdge, PreviewStatus& status,
             std::optional<FileHash>* contentHash, imaging::ProfileInput* profile = nullptr,
-            SourceThumbnailTiming* timing = nullptr)
+            SourceThumbnailTiming* timing = nullptr, bool* nativeSize = nullptr)
         {
             QElapsedTimer timer;
             if (timing)
@@ -172,7 +189,7 @@ namespace darkroom::frontend {
                 timing->jpegReadNs += timer.nsecsElapsed();
                 timer.start();
             }
-            auto image = decodeJpegBytes(encoded, maxEdge, status, profile);
+            auto image = decodeJpegBytes(encoded, maxEdge, status, profile, nativeSize);
             if (timing) {
                 timing->decodeNs += timer.nsecsElapsed();
                 timer.start();
@@ -220,7 +237,7 @@ namespace darkroom::frontend {
                     const bool manage = authoritative && result.interpretation.managesEncodedRgb();
                     destination.raster = decodeJpeg(it->path(), manage ? maxSourceEdge : maxEdge,
                         destination.status, authoritative ? &hash : nullptr,
-                        manage ? &profile : nullptr);
+                        manage ? &profile : nullptr, nullptr, &destination.decodedAtNativeSize);
                     if (!destination.raster.isNull()) {
                         if (hash) {
                             destination.source.emplace(SourceRevision { it->id(), *hash,
@@ -265,7 +282,7 @@ namespace darkroom::frontend {
                             reinterpret_cast<const char*>(embedded.embeddedJpeg.data()),
                             static_cast<int>(embedded.embeddedJpeg.size())),
                         manage ? maxSourceEdge : maxEdge, result.status,
-                        manage ? &profile : nullptr);
+                        manage ? &profile : nullptr, &result.decodedAtNativeSize);
                     result.embeddedAvailable = !bitmap.isNull();
                     if (result.embeddedAvailable && mode == RawSourceMode::Embedded) {
                         result.raster = std::move(bitmap);
@@ -423,7 +440,8 @@ namespace darkroom::frontend {
                 const bool manage = result.interpretation.managesEncodedRgb();
                 imaging::ProfileInput profile;
                 result.raster = decodeJpeg(candidate.path(), manage ? maxSourceEdge : maxEdge,
-                    result.status, &hash, manage ? &profile : nullptr);
+                    result.status, &hash, manage ? &profile : nullptr, nullptr,
+                    &result.decodedAtNativeSize);
                 if (hash) {
                     result.source.emplace(
                         SourceRevision { candidate.id(), *hash, PhotoFileType::Jpeg,
@@ -465,6 +483,8 @@ namespace darkroom::frontend {
                 if (raw.image) {
                     result.linearInput = !raw.image->linearRgb.empty();
                     result.raster = toPhotoImage(*raw.image, maxEdge);
+                    result.decodedAtNativeSize = !result.raster.isNull()
+                        && raw.image->width <= maxEdge && raw.image->height <= maxEdge;
                     if (!result.raster.isNull() && raw.contentHash) {
                         result.source.emplace(
                             SourceRevision { primary->id(), *raw.contentHash, PhotoFileType::Raw,
@@ -511,20 +531,24 @@ namespace darkroom::frontend {
         }
     }
 
-    void PhotoPreviewLoader::request(std::vector<Asset> assets, const Variant& variant)
+    void PhotoPreviewLoader::request(std::vector<Asset> assets, const Variant& variant, bool cropDraft)
     {
         clear();
         pending_.emplace(Request { std::move(assets), {} });
         pending_->decoded.variant = variant.key;
         pending_->decoded.recipe = variant.recipe;
         pending_->decoded.interpretation = variant.source;
+        pending_->decoded.cropDraft = cropDraft;
+        pending_->decoded.fullGeometry = variant.source.managesEncodedRgb()
+            || cropDraft || variant.recipe.crop.has_value();
         startPending();
     }
 
-    void PhotoPreviewLoader::render(PhotoPreviewResult decoded, EditRecipe recipe)
+    void PhotoPreviewLoader::render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft)
     {
         clear();
         decoded.recipe = recipe;
+        decoded.cropDraft = cropDraft;
         decoded.image = {};
         decoded.canonical.reset();
         pending_.emplace(Request { {}, std::move(decoded) });
@@ -550,7 +574,9 @@ namespace darkroom::frontend {
             try {
                 auto* source = QThread::currentThread();
                 if (!assets.empty()) {
-                    loadPhoto(assets, *result, maxPreviewEdge,
+                    loadPhoto(assets, *result,
+                        result->fullGeometry && !result->interpretation.managesEncodedRgb()
+                            ? maxSourceEdge : maxPreviewEdge,
                         [this, source](PhotoPreviewResult partial) {
                             partial.complete = false;
                             renderPreview(partial);
@@ -599,6 +625,20 @@ namespace darkroom::frontend {
         std::optional<imaging::MonitorColorConversion> conversion;
         std::optional<imaging::IccTransform> legacyConversion;
         std::optional<FileHash> effectiveDestination;
+        std::shared_ptr<const PhotoPreviewResult> inspectionSource;
+        std::shared_ptr<const imaging::ProfileInput> monitor;
+        std::function<void()> navigationChanged;
+        QPointF centre { .5, .5 };
+        QPointF panStart;
+        QPointF panCentre;
+        bool zoomed {};
+        bool panning {};
+        QRect region;
+        QRect failedRegion;
+        QImage nativePixels;
+        QThread* worker {};
+        std::uint64_t generation {};
+        unsigned regionRenders {};
     };
 
     PhotoPreviewView::PhotoPreviewView(QWidget* parent)
@@ -620,9 +660,50 @@ namespace darkroom::frontend {
         monitorCheck->start();
     }
 
-    PhotoPreviewView::~PhotoPreviewView() = default;
+    PhotoPreviewView::~PhotoPreviewView()
+    {
+        discardInspection(true);
+    }
 
     void PhotoPreviewView::showPreview(QImage image, const QString& placeholder,
+        std::shared_ptr<const WorkingPreview> canonical,
+        std::optional<imaging::InputProfileIdentity> input)
+    {
+        discardInspection(true);
+        display_->inspectionSource.reset();
+        resetNavigation();
+        setPreviewPixels(std::move(image), placeholder, std::move(canonical), std::move(input));
+    }
+
+    void PhotoPreviewView::showPreview(const PhotoPreviewResult& result)
+    {
+        const auto oldSize = compositionSize();
+        discardInspection(true);
+        display_->inspectionSource.reset();
+        if (result.complete && !result.proxy && result.source && !result.image.isNull()
+            && (result.rawRaster || result.decodedAtNativeSize) && result.cropMatches()) {
+            auto source = std::make_shared<PhotoPreviewResult>();
+            source->raster = result.raster;
+            source->rawRaster = result.rawRaster;
+            source->embeddedProfile = result.embeddedProfile;
+            source->recipe = result.recipe;
+            source->source = result.source;
+            source->interpretation = result.interpretation;
+            source->linearInput = result.linearInput;
+            display_->inspectionSource = std::move(source);
+        }
+        if (!canInspect() || oldSize != compositionSize()) {
+            display_->zoomed = false;
+            display_->centre = { .5, .5 };
+        }
+        display_->panning = false;
+        if (display_->navigationChanged)
+            display_->navigationChanged();
+        setPreviewPixels(result.image, {}, result.canonical,
+            result.source ? result.source->inputProfile : std::nullopt);
+    }
+
+    void PhotoPreviewView::setPreviewPixels(QImage image, const QString& placeholder,
         std::shared_ptr<const WorkingPreview> canonical,
         std::optional<imaging::InputProfileIdentity> input)
     {
@@ -656,7 +737,7 @@ namespace darkroom::frontend {
             screen = window()->screen();
         }
         try {
-            const auto profile = screen && display_->provider ? display_->provider->profile(*screen)
+            auto profile = screen && display_->provider ? display_->provider->profile(*screen)
                                                               : imaging::ProfileInput { };
             const auto fingerprint = profile.bytes.empty()
                 ? std::optional<FileHash> { }
@@ -676,12 +757,15 @@ namespace darkroom::frontend {
             display_->queried = true;
             display_->associated = profile.present;
             display_->candidate = fingerprint;
+            display_->monitor = std::make_shared<imaging::ProfileInput>(std::move(profile));
         }
         catch (const std::exception&) {
             display_->conversion.reset();
             display_->legacyConversion.reset();
             display_->queried = false;
+            display_->monitor.reset();
         }
+        discardInspection(false);
         updateDisplay();
     }
 
@@ -741,16 +825,440 @@ namespace darkroom::frontend {
         return display_->effectiveDestination;
     }
 
+    QSize PhotoPreviewView::compositionSize() const
+    {
+        if (const auto& source = display_->inspectionSource) {
+            if (source->recipe.crop) {
+                const auto crop = source->recipe.crop->edges();
+                return { crop.right - crop.left, crop.bottom - crop.top };
+            }
+            return source->fullRasterSize();
+        }
+        return crop_ ? cropSource_ : image_.size();
+    }
+
+    QRectF PhotoPreviewView::inspectionPane() const
+    {
+        const auto dpr = devicePixelRatioF();
+        const auto offset = mapTo(window(), QPoint {});
+        const QRectF area = QRectF(contentsRect()).translated(offset);
+        const QPointF first(std::ceil(area.left() * dpr), std::ceil(area.top() * dpr));
+        const QPointF end(std::floor(area.right() * dpr), std::floor(area.bottom() * dpr));
+        return { first / dpr - QPointF(offset), end / dpr - QPointF(offset) };
+    }
+
+    QRectF PhotoPreviewView::imageBounds() const
+    {
+        const auto size = compositionSize();
+        const QRectF area = contentsRect();
+        if (size.isEmpty() || area.isEmpty())
+            return {};
+        const auto dpr = devicePixelRatioF();
+        const auto aligned = inspectionPane();
+        const auto nativeScale = 1.0 / dpr;
+        if (!nativeZoom()) {
+            const auto scale = std::min(aligned.width() / size.width(), aligned.height() / size.height());
+            if (scale < nativeScale) {
+                const QSizeF fitted(size.width() * scale, size.height() * scale);
+                return { aligned.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted };
+            }
+        }
+        // The Qt backing store uses window-relative physical pixels.
+        const auto offset = mapTo(window(), QPoint {});
+        const auto pane = aligned.translated(offset);
+        const auto origin = [dpr](qreal start, qreal end, int image, qreal centre, int offset) {
+            const auto first = std::round(start * dpr);
+            const auto last = std::round(end * dpr);
+            const auto middle = (first + last) / 2;
+            const auto edge = image <= last - first ? std::floor(middle - image / 2.0)
+                : std::clamp(std::round(middle - centre * image), last - image, first);
+            return edge / dpr - offset;
+        };
+        const auto centre = nativeZoom() ? display_->centre : QPointF(.5, .5);
+        return { origin(pane.left(), pane.right(), size.width(), centre.x(), offset.x()),
+            origin(pane.top(), pane.bottom(), size.height(), centre.y(), offset.y()),
+            size.width() / dpr, size.height() / dpr };
+    }
+
+    bool PhotoPreviewView::canInspect() const noexcept { return bool(display_->inspectionSource); }
+    bool PhotoPreviewView::nativeZoom() const noexcept { return display_->zoomed; }
+    unsigned PhotoPreviewView::inspectionRenderCount() const noexcept { return display_->regionRenders; }
+
+    void PhotoPreviewView::setNavigationChanged(std::function<void()> callback)
+    {
+        display_->navigationChanged = std::move(callback);
+    }
+
+    void PhotoPreviewView::setNativeZoom(bool enabled)
+    {
+        if (enabled == nativeZoom() || (enabled && !canInspect()))
+            return;
+        display_->zoomed = enabled;
+        display_->panning = false;
+        cropDrag_.reset();
+        if (!enabled) {
+            ++display_->generation;
+            if (display_->worker)
+                display_->worker->requestInterruption();
+            display_->failedRegion = {};
+            if (crop_)
+                setCursor(Qt::CrossCursor);
+            else
+                unsetCursor();
+        }
+        if (display_->navigationChanged)
+            display_->navigationChanged();
+        update();
+    }
+
+    void PhotoPreviewView::resetNavigation()
+    {
+        display_->centre = { .5, .5 };
+        setNativeZoom(false);
+        if (display_->navigationChanged)
+            display_->navigationChanged();
+    }
+
+    QRect PhotoPreviewView::inspectionRect() const
+    {
+        const auto bounds = imageBounds();
+        const QRectF visible = bounds.intersected(inspectionPane());
+        if (visible.isEmpty())
+            return {};
+        const auto dpr = devicePixelRatioF();
+        const auto start = (visible.topLeft() - bounds.topLeft()) * dpr;
+        const auto end = (visible.bottomRight() - bounds.topLeft()) * dpr;
+        return QRect(QPoint(qRound(start.x()), qRound(start.y())),
+                   QSize(qRound(end.x()) - qRound(start.x()), qRound(end.y()) - qRound(start.y())))
+            .intersected(QRect(QPoint {}, compositionSize()));
+    }
+
+    bool PhotoPreviewView::inspectionReady() const
+    {
+        return nativeZoom() && !display_->nativePixels.isNull()
+            && display_->region.contains(inspectionRect());
+    }
+
+    double PhotoPreviewView::inspectionCoverage() const
+    {
+        const auto visible = inspectionRect();
+        if (!nativeZoom() || display_->nativePixels.isNull() || visible.isEmpty())
+            return 0;
+        const auto shown = visible.intersected(display_->region);
+        return double(shown.width()) * shown.height() / (double(visible.width()) * visible.height());
+    }
+
+    void PhotoPreviewView::discardInspection(bool wait)
+    {
+        display_->nativePixels = {};
+        display_->region = {};
+        display_->failedRegion = {};
+        ++display_->generation;
+        if (auto* worker = display_->worker) {
+            worker->requestInterruption();
+            if (wait)
+                worker->wait();
+        }
+    }
+
+    void PhotoPreviewView::requestInspection()
+    {
+        if (!nativeZoom() || !canInspect() || display_->worker || inspectionReady())
+            return;
+        const auto visible = inspectionRect();
+        if (visible.isEmpty() || visible == display_->failedRegion)
+            return;
+        if (image_.size() == compositionSize()) {
+            display_->nativePixels = image_;
+            display_->region = QRect(QPoint {}, image_.size());
+            return;
+        }
+        // RGB888 plus one in-flight result. The limit is independent of sensor size.
+        constexpr qint64 pixelLimit = sizeof(void*) == 4 ? 2'097'152 : 4'194'304;
+        const auto area = [](QRect r) { return qint64(r.width()) * r.height(); };
+        if (area(visible) > pixelLimit) {
+            display_->failedRegion = visible;
+            return;
+        }
+        // First paint only needs the visible pixels. A pan keeps a small margin
+        // and reuses the monitor-correct pixels that are already in the buffer.
+        const auto previous = display_->region;
+        const auto priorPixels = display_->nativePixels;
+        const auto expanded = previous.isEmpty() ? visible
+            : visible.adjusted(-96, -96, 96, 96).intersected(QRect(QPoint {}, compositionSize()));
+        const auto region = area(expanded) <= pixelLimit ? expanded : visible;
+        auto pixels = std::make_shared<QImage>();
+        const auto generation = display_->generation;
+        auto* worker = QThread::create([source = display_->inspectionSource,
+                                           profile = display_->monitor, region, pixels,
+                                           previous, priorPixels]() mutable {
+            try {
+                const imaging::ProfileInput fallback;
+                const auto& monitor = profile ? *profile : fallback;
+                const auto retained = previous.intersected(region);
+                if (retained.isEmpty()) {
+                    *pixels = renderPreviewRegion(*source, region, monitor);
+                }
+                else {
+                    QImage combined(region.size(), QImage::Format_RGB888);
+                    if (!combined.isNull()) {
+                        const auto copy = [&combined](const QImage& from, QRect rect, QPoint dest) {
+                            for (int row = 0; row < rect.height(); ++row) {
+                                std::copy_n(from.constScanLine(rect.y() + row) + 3 * rect.x(),
+                                    3 * rect.width(), combined.scanLine(dest.y() + row) + 3 * dest.x());
+                            }
+                        };
+                        copy(priorPixels, retained.translated(-previous.topLeft()),
+                            retained.topLeft() - region.topLeft());
+                        const auto right = region.right() + 1;
+                        const auto bottom = region.bottom() + 1;
+                        const std::array<QRect, 4> strips {
+                            QRect(region.left(), region.top(), region.width(), retained.top() - region.top()),
+                            QRect(region.left(), retained.bottom() + 1, region.width(), bottom - retained.bottom() - 1),
+                            QRect(region.left(), retained.top(), retained.left() - region.left(), retained.height()),
+                            QRect(retained.right() + 1, retained.top(), right - retained.right() - 1, retained.height())
+                        };
+                        bool complete = true;
+                        for (const auto& strip : strips) {
+                            if (strip.isEmpty())
+                                continue;
+                            auto part = renderPreviewRegion(*source, strip, monitor);
+                            if (part.isNull()) {
+                                complete = false;
+                                break;
+                            }
+                            copy(part, part.rect(), strip.topLeft() - region.topLeft());
+                        }
+                        if (complete)
+                            *pixels = std::move(combined);
+                    }
+                }
+            }
+            catch (const std::exception&) {
+                // The existing Fit render remains usable.
+            }
+            source.reset();
+        });
+        worker->setParent(this);
+        display_->worker = worker;
+        ++display_->regionRenders;
+        connect(worker, &QThread::finished, this, [this, worker, visible, region, generation, pixels] {
+            worker->wait();
+            worker->deleteLater();
+            display_->worker = nullptr;
+            if (generation == display_->generation && nativeZoom()) {
+                if (pixels->isNull())
+                    display_->failedRegion = visible;
+                else if (region.intersects(inspectionRect())) {
+                    display_->nativePixels = std::move(*pixels);
+                    display_->region = region;
+                }
+            }
+            update();
+        });
+        worker->start();
+    }
+
+    void PhotoPreviewView::showCrop(QSize source, CropEdges edges)
+    {
+        resetNavigation();
+        cropSource_ = source;
+        crop_ = edges;
+        cropDrag_.reset();
+        setCursor(Qt::CrossCursor);
+        update();
+    }
+
+    void PhotoPreviewView::clearCrop()
+    {
+        if (crop_)
+            resetNavigation();
+        crop_.reset();
+        cropDrag_.reset();
+        unsetCursor();
+        update();
+    }
+
+    QRectF PhotoPreviewView::cropBounds() const
+    {
+        const QRectF image = imageBounds();
+        const auto x = image.width() / cropSource_.width();
+        const auto y = image.height() / cropSource_.height();
+        return { image.x() + crop_->left * x, image.y() + crop_->top * y,
+            (crop_->right - crop_->left) * x, (crop_->bottom - crop_->top) * y };
+    }
+
+    QPoint PhotoPreviewView::sourceEdge(QPointF point) const
+    {
+        const QRectF image = imageBounds();
+        return { std::clamp(qRound((point.x() - image.x()) * cropSource_.width() / image.width()),
+                     0, cropSource_.width()),
+            std::clamp(qRound((point.y() - image.y()) * cropSource_.height() / image.height()),
+                0, cropSource_.height()) };
+    }
+
+    void PhotoPreviewView::mousePressEvent(QMouseEvent* event)
+    {
+        if (nativeZoom() && !cropDrag_ && event->button() == Qt::MiddleButton) {
+            display_->panning = true;
+            display_->panStart = event->localPos();
+            const auto bounds = imageBounds();
+            const auto mid = inspectionPane().center() - bounds.topLeft();
+            if (bounds.isEmpty()) {
+                display_->panning = false;
+                return;
+            }
+            display_->panCentre = { mid.x() / bounds.width(), mid.y() / bounds.height() };
+            setCursor(Qt::ClosedHandCursor);
+            event->accept();
+            return;
+        }
+        if (!crop_ || display_->panning || event->button() != Qt::LeftButton
+            || !imageBounds().contains(event->localPos())
+            || (nativeZoom() && !inspectionReady())) {
+            QLabel::mousePressEvent(event);
+            return;
+        }
+        const auto bounds = cropBounds();
+        const auto hit = [](qreal point, qreal first, qreal last) {
+            const auto near = std::abs(point - first);
+            const auto far = std::abs(point - last);
+            return std::min(near, far) > 8 ? 0 : (near <= far ? -1 : 1);
+        };
+        const auto inside = bounds.adjusted(-8, -8, 8, 8).contains(event->localPos());
+        const auto horizontal = inside ? hit(event->localPos().x(), bounds.left(), bounds.right()) : 0;
+        const auto vertical = inside ? hit(event->localPos().y(), bounds.top(), bounds.bottom()) : 0;
+        const auto create = !inside || (!horizontal && !vertical
+            && crop_->fullFrame(cropSource_.width(), cropSource_.height()));
+        cropDrag_ = CropDrag { sourceEdge(event->localPos()), *crop_, horizontal, vertical, create };
+        event->accept();
+    }
+
+    void PhotoPreviewView::mouseMoveEvent(QMouseEvent* event)
+    {
+        if (display_->panning) {
+            const auto size = imageBounds().size();
+            const auto area = inspectionPane().size();
+            const auto delta = event->localPos() - display_->panStart;
+            const auto centre = [](qreal current, qreal delta, qreal visible, qreal full) {
+                if (full <= visible)
+                    return qreal(.5);
+                const auto half = visible / (2 * full);
+                return std::clamp(current - delta / full, half, 1 - half);
+            };
+            display_->centre = { centre(display_->panCentre.x(), delta.x(), area.width(), size.width()),
+                centre(display_->panCentre.y(), delta.y(), area.height(), size.height()) };
+            update();
+            event->accept();
+            return;
+        }
+        if (!cropDrag_ || imageBounds().isEmpty()) {
+            QLabel::mouseMoveEvent(event);
+            return;
+        }
+        const auto& drag = *cropDrag_;
+        const auto point = sourceEdge(event->localPos());
+        auto next = drag.initial;
+        if (drag.create) {
+            next = { std::min(point.x(), drag.start.x()), std::min(point.y(), drag.start.y()),
+                std::max(point.x(), drag.start.x()), std::max(point.y(), drag.start.y()) };
+        }
+        else if (!drag.horizontal && !drag.vertical) {
+            const auto dx = std::clamp(point.x() - drag.start.x(), -next.left,
+                cropSource_.width() - next.right);
+            const auto dy = std::clamp(point.y() - drag.start.y(), -next.top,
+                cropSource_.height() - next.bottom);
+            next = { next.left + dx, next.top + dy, next.right + dx, next.bottom + dy };
+        }
+        else {
+            if (drag.horizontal < 0)
+                next.left = std::min(point.x(), next.right - 1);
+            if (drag.horizontal > 0)
+                next.right = std::max(point.x(), next.left + 1);
+            if (drag.vertical < 0)
+                next.top = std::min(point.y(), next.bottom - 1);
+            if (drag.vertical > 0)
+                next.bottom = std::max(point.y(), next.top + 1);
+        }
+        if (next.fits(cropSource_.width(), cropSource_.height())) {
+            crop_ = next;
+            update();
+        }
+        event->accept();
+    }
+
+    void PhotoPreviewView::mouseReleaseEvent(QMouseEvent* event)
+    {
+        if (display_->panning && event->button() == Qt::MiddleButton) {
+            mouseMoveEvent(event);
+            display_->panning = false;
+            if (crop_)
+                setCursor(Qt::CrossCursor);
+            else
+                unsetCursor();
+            return;
+        }
+        if (cropDrag_ && event->button() == Qt::LeftButton) {
+            mouseMoveEvent(event);
+            cropDrag_.reset();
+            return;
+        }
+        QLabel::mouseReleaseEvent(event);
+    }
+
+    void PhotoPreviewView::resizeEvent(QResizeEvent* event)
+    {
+        QLabel::resizeEvent(event);
+        update();
+    }
+
     void PhotoPreviewView::paintEvent(QPaintEvent* event)
     {
         QLabel::paintEvent(event);
         if (!image_.isNull()) {
-            const auto area = contentsRect();
-            QRect target { QPoint { }, image_.size().scaled(area.size(), Qt::KeepAspectRatio) };
-            target.moveCenter(area.center());
+            const auto target = imageBounds();
             QPainter painter { this };
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            painter.drawImage(target, image_);
+            painter.setClipRect(contentsRect());
+            if (nativeZoom()) {
+                painter.setClipRect(inspectionPane());
+                requestInspection();
+                if (!display_->nativePixels.isNull()) {
+                    const qreal dpr = devicePixelRatioF();
+                    const auto origin = target.topLeft() + QPointF(display_->region.topLeft()) / dpr;
+                    painter.drawImage(QRectF(origin, QSizeF(display_->nativePixels.size()) / dpr),
+                        display_->nativePixels);
+                }
+                if (!inspectionReady()) {
+                    auto status = contentsRect().adjusted(8, 8, -8, -8);
+                    const auto label = display_->failedRegion == inspectionRect()
+                        ? tr("100% view unavailable here. Try Fit or a smaller pane.")
+                        : tr("Preparing 100% view…");
+                    status.setWidth(QFontMetrics(font()).horizontalAdvance(label) + 12);
+                    status.setHeight(QFontMetrics(font()).height() + 8);
+                    painter.fillRect(status, QColor(0, 0, 0, 200));
+                    painter.setPen(Qt::white);
+                    painter.drawText(status, Qt::AlignCenter, label);
+                }
+            }
+            else {
+                painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                painter.drawImage(target, image_);
+            }
+            if (crop_) {
+                const auto bounds = cropBounds();
+                QPainterPath shade;
+                shade.addRect(QRectF(target));
+                shade.addRect(bounds);
+                painter.fillPath(shade, QColor(0, 0, 0, 145));
+                painter.setPen(QPen(Qt::black, 3));
+                painter.drawRect(bounds);
+                painter.setPen(QPen(Qt::white, 1));
+                painter.drawRect(bounds);
+                for (const auto& corner : { bounds.topLeft(), bounds.topRight(),
+                         bounds.bottomLeft(), bounds.bottomRight() }) {
+                    painter.fillRect(QRectF(corner - QPointF(3, 3), QSizeF(6, 6)), Qt::white);
+                }
+            }
         }
     }
 

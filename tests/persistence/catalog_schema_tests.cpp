@@ -308,6 +308,28 @@ TEST(CatalogSchemaTests, CreatesContentHashIndex)
     EXPECT_EQ(statement.columnInt(0), 1);
 }
 
+TEST(CatalogSchemaTests, MigratesSchema20CropAsIdentity)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    database.execute("ALTER TABLE photo_variants DROP COLUMN crop; PRAGMA user_version = 20;"
+                     "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
+                     "UPDATE photo_variants SET exposure_tenths = -13;");
+    const auto original = [&] {
+        auto row = database.prepare("SELECT id FROM photo_variants;");
+        EXPECT_TRUE(row.step());
+        return row.columnText(0);
+    }();
+    openExistingCatalogSchema(database);
+    auto row = database.prepare("SELECT id, exposure_tenths, recipe_version, crop FROM photo_variants;");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.columnText(0), original);
+    EXPECT_EQ(row.columnInt(1), -13);
+    EXPECT_EQ(row.columnInt(2), 4);
+    EXPECT_TRUE(row.columnText(3).empty());
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+}
+
 TEST(CatalogSchemaTests, MigratesVersionOneThroughCurrentSchema)
 {
     SqliteDatabase database = SqliteDatabase::inMemory();

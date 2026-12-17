@@ -133,20 +133,40 @@ namespace darkroom::frontend {
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview, std::optional<bool> outputBpc,
         qint64* areaAndOutputNs = nullptr, QSize qualificationSize = {},
-        const imaging::QualificationRowReader* qualificationRows = nullptr)
+        const imaging::QualificationRowReader* qualificationRows = nullptr, bool measureHistogram = true,
+        const QRect& region = {}, const imaging::IccTransform* displayTransform = nullptr)
     {
-        const auto rgb = raw || qualificationRows
-            ? QImage { }
-            : encoded.convertToFormat(QImage::Format_RGB888);
-        const auto size = qualificationRows ? qualificationSize
+        const bool packed = (recipe.crop || !region.isEmpty()) && (encoded.format() == QImage::Format_RGB32
+            || encoded.format() == QImage::Format_ARGB32);
+        const auto full = qualificationRows ? qualificationSize
             : raw                           ? QSize { raw->width, raw->height }
-                                            : rgb.size();
-        if (!size.isValid() || size.isEmpty() || size.width() > 16384 || size.height() > 16384
+                                            : encoded.size();
+        if (!full.isValid() || full.isEmpty() || full.width() > 16384 || full.height() > 16384
             || (raw
-                && static_cast<std::uint64_t>(size.width()) * size.height()
+                && static_cast<std::uint64_t>(full.width()) * full.height()
                     != raw->pixels.size())) {
             return { };
         }
+        if (recipe.crop && !recipe.crop->matchesGeometry(full.width(), full.height()))
+            throw std::invalid_argument("Saved crop does not match the source geometry.");
+        auto bounds = recipe.crop ? recipe.crop->edges()
+                                        : CropEdges { 0, 0, full.width(), full.height() };
+        if (!region.isEmpty()) {
+            if (!QRect(0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top).contains(region))
+                return {};
+            bounds = { bounds.left + region.x(), bounds.top + region.y(),
+                bounds.left + region.x() + region.width(), bounds.top + region.y() + region.height() };
+        }
+        const QSize size { bounds.right - bounds.left, bounds.bottom - bounds.top };
+        const bool convertRegion = !raw && !packed && !region.isEmpty()
+            && encoded.format() != QImage::Format_RGB888;
+        const auto rgb = raw || qualificationRows || packed ? QImage {}
+            : convertRegion
+                ? encoded.copy(QRect(QPoint(bounds.left, bounds.top), size))
+                      .convertToFormat(QImage::Format_RGB888)
+                : encoded.convertToFormat(QImage::Format_RGB888);
+        if (!raw && !qualificationRows && !packed && rgb.isNull())
+            return {};
         auto target = size;
         if (maxEdge > 0 && std::max(size.width(), size.height()) > maxEdge) {
             target.scale(maxEdge, maxEdge, Qt::KeepAspectRatio);
@@ -196,21 +216,36 @@ namespace darkroom::frontend {
                     return { };
                 }
                 if (qualificationRows) {
-                    if (!(*qualificationRows)(y, row.data(), row.size()))
+                    if (recipe.crop || !(*qualificationRows)(y, row.data(), row.size()))
                         return { };
                 }
                 else if (raw) {
-                    std::copy_n(raw->pixels.data() + static_cast<std::size_t>(y) * row.size(),
+                    const auto offset = static_cast<std::size_t>(y + bounds.top) * full.width()
+                        + bounds.left;
+                    std::copy_n(raw->pixels.data() + offset,
                         row.size(), row.data());
                 }
                 else {
-                    readEncoded(rgb.constScanLine(y), row);
+                    if (packed) {
+                        const auto* input = reinterpret_cast<const QRgb*>(encoded.constScanLine(y + bounds.top))
+                            + bounds.left;
+                        for (auto& pixel : row) {
+                            const auto code = *input++;
+                            pixel = { qRed(code) / 255.0f, qGreen(code) / 255.0f, qBlue(code) / 255.0f };
+                        }
+                    }
+                    else {
+                        const auto* bytes = convertRegion ? rgb.constScanLine(y)
+                            : rgb.constScanLine(y + bounds.top) + bounds.left * 3;
+                        readEncoded(bytes, row);
+                    }
                     if (!source->transform.apply(row.data(), row.size())) {
                         badSource = true;
                         break;
                     }
                 }
-                edits.apply(row.data(), row.size(), retainPreview ? &rendered.histogram : nullptr);
+                edits.apply(row.data(), row.size(),
+                    retainPreview && measureHistogram ? &rendered.histogram : nullptr);
                 if (!compatibilityFullSize.isNull()) {
                     writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), row);
                 }
@@ -224,9 +259,10 @@ namespace darkroom::frontend {
                                 + static_cast<std::size_t>(outputY) * pixels.size());
                     }
                     auto* dest = rendered.image.scanLine(outputY);
-                    if (destination) {
+                    if (destination || displayTransform) {
                         std::copy(pixels.begin(), pixels.end(), outputRow.begin());
-                        if (!destination->apply(outputRow.data(), outputRow.size())) {
+                        const auto& transform = displayTransform ? *displayTransform : *destination;
+                        if (!transform.apply(outputRow.data(), outputRow.size())) {
                             throw std::runtime_error(
                                 "The export or display transform produced a non-finite pixel.");
                         }
@@ -248,7 +284,8 @@ namespace darkroom::frontend {
                     rendered.input = source->identity;
                 }
                 rendered.canonical = std::move(canonical);
-                rendered.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
+                if (!displayTransform)
+                    rendered.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
                 return rendered;
             }
             if (source->identity.status != imaging::InputProfileStatus::EmbeddedProfile) {
@@ -269,18 +306,19 @@ namespace darkroom::frontend {
     ManagedRenderResult renderManagedPhoto(const QImage& encoded,
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview,
-        imaging::OutputTransformVersion outputVersion)
+        imaging::OutputTransformVersion outputVersion, bool measureHistogram)
     {
         const auto outputBpc = outputVersion == imaging::OutputTransformVersion::IccV1
             ? std::optional<bool> { imaging::jpegOutputColor(outputVersion).blackPointCompensation }
             : std::nullopt;
-        return renderWorkingPhoto(encoded, profile, raw, recipe, maxEdge, retainPreview, outputBpc);
+        return renderWorkingPhoto(encoded, profile, raw, recipe, maxEdge, retainPreview, outputBpc,
+            nullptr, {}, nullptr, measureHistogram);
     }
 
     QImage renderEditedThumbnail(
         const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs)
     {
-        if (!source.source || !source.hasRaster() || edge <= 0)
+        if (!source.source || !source.hasRaster() || edge <= 0 || !source.cropMatches())
             return { };
         // Color v1 fixes media-relative ICC with black point compensation.
         if (source.hasManagedRgb() && source.interpretation.managesEncodedRgb()) {
@@ -299,6 +337,49 @@ namespace darkroom::frontend {
             return rendered;
         return renderWorkingPhoto(rendered, { }, nullptr, { }, edge, false, true, areaAndOutputNs)
             .image;
+    }
+
+    QImage renderPreviewRegion(const PhotoPreviewResult& source, QRect region,
+        const imaging::ProfileInput& monitor)
+    {
+        if (!source.source || !source.hasRaster() || !source.cropMatches() || region.isEmpty())
+            return {};
+        auto display = imaging::monitorColorConversion(monitor);
+        const bool associated = display.status == imaging::MonitorProfileStatus::AssociatedProfile
+            && display.destination != imaging::canonicalSrgbFingerprint();
+        if (source.hasManagedRgb()) {
+            const imaging::ProfileInput fallback { true, {} };
+            const imaging::ProfileInput none {};
+            const auto useFallback = source.source->inputProfile
+                && source.source->inputProfile->status == imaging::InputProfileStatus::InvalidProfileFallbackSRGB;
+            const auto& profile = useFallback ? fallback
+                : source.embeddedProfile ? *source.embeddedProfile : none;
+            const auto version = outputVersion(source.interpretation);
+            const auto bpc = !associated && version == imaging::OutputTransformVersion::IccV1
+                ? std::optional<bool>(imaging::jpegOutputColor(version).blackPointCompensation)
+                : std::nullopt;
+            return renderWorkingPhoto(source.raster, profile, source.rawRaster.get(),
+                source.recipe, 0, false, bpc, nullptr, {}, nullptr, false,
+                region, associated ? &display.transform : nullptr).image;
+        }
+        const auto crop = source.recipe.crop ? source.recipe.crop->edges() : CropEdges {
+            0, 0, source.raster.width(), source.raster.height() };
+        if (!QRect(0, 0, crop.right - crop.left, crop.bottom - crop.top).contains(region))
+            return {};
+        auto recipe = source.recipe;
+        recipe.crop.reset();
+        auto encoded = renderPhoto(source.raster.copy(region.translated(crop.left, crop.top)),
+            source.linearInput, recipe);
+        if (associated) {
+            const auto transform = imaging::IccTransform::create(
+                imaging::canonicalSrgbProfile(), monitor.bytes, true);
+            if (transform) {
+                auto transformed = transformDisplay(encoded, *transform);
+                if (!transformed.isNull())
+                    return transformed;
+            }
+        }
+        return encoded.convertToFormat(QImage::Format_RGB888);
     }
 
     QImage transformDisplay(const WorkingPreview& preview, const imaging::IccTransform& transform)

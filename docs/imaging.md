@@ -55,7 +55,7 @@ The worker creates a unique temporary file in the destination directory, writes 
 
 ## Imaging roadmap
 
-The implemented order is source interpretation, rendered-RGB white balance, exposure, master point tone curve, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline.
+The implemented order is source interpretation and orientation, rendered-RGB white balance, exposure, master point tone curve, crop, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline. [Crop v1](crop.md)
 
 Color Management v1 adds versioned encoded-color interpretation and destination transforms. The Library offers list and grid views, import review, and a persistent source-thumbnail cache. Library metadata filters use persisted camera, capture date, and flat keyword values. For RAW primaries, camera identity, capture time, and the four qualified capture settings prefer native RAW discovery. Library Details also resolves RAW lens identity with distinct provenance and an explicit unknown or ambiguous state. Read-only XMP sidecar discovery adds a descriptive metadata overlay with independent revision tracking. Managed ingestion preserves confirmed XMP with the owning image. The Library searches resolved descriptive metadata, supports manual collections, and orders Photos by capture date. The Library can refresh metadata for an explicit Photo selection in the background. [Batch metadata discovery](metadata-batch.md)
 

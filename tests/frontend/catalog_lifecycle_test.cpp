@@ -40,6 +40,8 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
 #include <QImageReader>
 #include <QInputDialog>
 #include <QItemSelectionModel>
@@ -49,6 +51,7 @@
 #include <QListView>
 #include <QLockFile>
 #include <QMessageBox>
+#include <QtMath>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QSpinBox>
@@ -4748,6 +4751,615 @@ namespace {
         delegate->setMonitorProfileProvider(systemMonitorProfiles());
     }
 
+    void sendPreviewMouse(QWidget& view, QEvent::Type type, const QPointF& position, Qt::MouseButton button)
+    {
+        QMouseEvent event(type, position, type == QEvent::MouseMove ? Qt::NoButton : button,
+            type == QEvent::MouseButtonRelease ? Qt::NoButton : button, Qt::NoModifier);
+        QApplication::sendEvent(&view, &event);
+    }
+
+    void checkNavigationView()
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        PhotoPreviewView view(nullptr);
+        view.resize(253, 157);
+        view.show();
+        QApplication::processEvents();
+        PhotoPreviewResult source;
+        source.raster = QImage(1001, 631, QImage::Format_RGB32);
+        for (int y = 0; y < source.raster.height(); ++y)
+            for (int x = 0; x < source.raster.width(); ++x)
+                source.raster.setPixel(x, y, qRgb((23 * x + y) % 256,
+                    (3 * x + 41 * y) % 256, (x + 7 * y) % 256));
+        source.source.emplace(SourceRevision { AssetId::generate(), hashBytes("navigation", 10),
+            PhotoFileType::Jpeg, source.interpretation });
+        source.embeddedProfile = std::make_shared<imaging::ProfileInput>();
+        source.decodedAtNativeSize = true;
+        const auto renderFull = [&](const EditRecipe& recipe) {
+            return renderManagedPhoto(source.raster, {}, nullptr, recipe, 0, true,
+                imaging::OutputTransformVersion::IccV1);
+        };
+        auto reference = renderFull(source.recipe);
+        source.image = reference.image.scaled(331, 331, Qt::KeepAspectRatio);
+        source.canonical = reference.canonical;
+        view.showPreview(source);
+        const auto dpr = view.devicePixelRatioF();
+        const auto devicePane = [&] {
+            const QRectF pane = view.contentsRect();
+            const QPoint top(qCeil(pane.left() * dpr), qCeil(pane.top() * dpr));
+            const QPoint end(qFloor(pane.right() * dpr), qFloor(pane.bottom() * dpr));
+            return QRect(top, QSize(end.x() - top.x(), end.y() - top.y()));
+        };
+        int comparison = 0;
+        const auto compare = [&](const QImage& expected, bool topLeft, QPoint delta = {}) {
+            ++comparison;
+            waitFor([&] { return view.inspectionReady(); }, "Native inspection did not become ready.");
+            const auto capture = view.grab().toImage();
+            const auto pane = devicePane();
+            const QPoint centred(topLeft && expected.width() > pane.width() ? pane.x()
+                    : pane.x() + (expected.width() > pane.width()
+                        ? static_cast<int>(std::round((pane.width() - expected.width()) / 2.0))
+                        : qFloor((pane.width() - expected.width()) / 2.0)),
+                topLeft && expected.height() > pane.height() ? pane.y()
+                    : pane.y() + (expected.height() > pane.height()
+                        ? static_cast<int>(std::round((pane.height() - expected.height()) / 2.0))
+                        : qFloor((pane.height() - expected.height()) / 2.0)));
+            const auto placed = centred + delta;
+            const auto sampled = QRect(placed, expected.size()).intersected(pane)
+                                     .adjusted(3, 3, -3, -3);
+            check(!sampled.isEmpty(), "No shared pixel area for native reference.");
+            for (int y = sampled.top(); y <= sampled.bottom(); y += 7)
+                for (int x = sampled.left(); x <= sampled.right(); x += 9)
+                    if (capture.pixelColor(x, y) != expected.pixelColor(x - placed.x(), y - placed.y())) {
+                        std::cerr << "Native reference " << comparison << ", DPR " << dpr
+                                  << ", physical position " << x << "," << y << ", expected image origin "
+                                  << placed.x() << "," << placed.y() << '\n';
+                        for (int dy = -2; dy <= 2; ++dy)
+                            for (int dx = -2; dx <= 2; ++dx)
+                                if (capture.pixelColor(x, y) == expected.pixelColor(
+                                        x - placed.x() + dx, y - placed.y() + dy))
+                                    std::cerr << "Nearby source match " << dx << "," << dy << '\n';
+                        check(false, "Rendered 100% pixels differ from the reference at this display scale.");
+                    }
+        };
+        view.setNativeZoom(true);
+        compare(reference.image, false);
+        const auto at = view.contentsRect().center();
+        sendPreviewMouse(view, QEvent::MouseButtonPress, at, Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, at + QPoint(28, 12), Qt::MiddleButton);
+        compare(reference.image, false, QPoint(qRound(28 * dpr), qRound(12 * dpr)));
+        sendPreviewMouse(view, QEvent::MouseButtonPress, at, Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseMove, at + QPoint(3000, 3000), Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, at + QPoint(3000, 3000), Qt::MiddleButton);
+        compare(reference.image, true);
+        view.resize(231, 191);
+        sendPreviewMouse(view, QEvent::MouseButtonPress, at, Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, at + QPoint(3000, 3000), Qt::MiddleButton);
+        compare(reference.image, true);
+
+        class NavigationMonitor final : public MonitorProfileProvider {
+        public:
+            imaging::ProfileInput profile(const QScreen&) const override
+            {
+                return { true, imaging::workingRommProfile() };
+            }
+        };
+        view.setMonitorProfileProvider(std::make_unique<NavigationMonitor>());
+        const auto monitor = imaging::monitorColorConversion({ true, imaging::workingRommProfile() });
+        compare(transformDisplay(*reference.canonical, monitor.transform), true);
+        view.setMonitorProfileProvider(nullptr);
+        auto tonal = source;
+        tonal.recipe.exposure = ExposureAdjustment { -3 };
+        const auto toned = renderFull(tonal.recipe);
+        tonal.image = toned.image.scaled(331, 331, Qt::KeepAspectRatio);
+        tonal.canonical = toned.canonical;
+        view.showPreview(tonal);
+        check(view.nativeZoom(), "A same-geometry edit lost zoom.");
+        compare(toned.image, true);
+        const auto regionCount = view.inspectionRenderCount();
+        view.setNativeZoom(false);
+        view.setNativeZoom(true);
+        compare(toned.image, true);
+        check(view.inspectionRenderCount() == regionCount,
+            "Returning to a cached inspection region rendered it again.");
+
+        view.showCrop(source.raster.size(), { 0, 0, 1001, 631 });
+        check(!view.nativeZoom(), "Crop mode did not enter Fit.");
+        view.setNativeZoom(true);
+        const auto edge = view.contentsRect().center();
+        sendPreviewMouse(view, QEvent::MouseButtonPress, edge, Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseMove, edge + QPoint(3000, 3000), Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, edge + QPoint(3000, 3000), Qt::MiddleButton);
+        waitFor([&] { return view.inspectionReady(); }, "Panned crop did not become ready.");
+        const auto deviceOrigin = QPointF(devicePane().topLeft()) / dpr;
+        const auto atEdge = [=](int x, int y) { return deviceOrigin + QPointF(x, y) / dpr; };
+        sendPreviewMouse(view, QEvent::MouseButtonPress, atEdge(35, 29), Qt::LeftButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, atEdge(91, 103), Qt::LeftButton);
+        check(view.draftCrop() == CropEdges { 35, 29, 91, 103 }, "Panned crop creation missed exact pixel edges.");
+        sendPreviewMouse(view, QEvent::MouseButtonPress, atEdge(91, 103), Qt::LeftButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, atEdge(95, 108), Qt::LeftButton);
+        check(view.draftCrop() == CropEdges { 35, 29, 95, 108 }, "Panned crop resize missed exact pixel edges.");
+        view.clearCrop();
+        check(!view.nativeZoom(), "Ending a crop draft did not return to Fit.");
+
+        source.recipe.crop = Crop::forSource({ 90, 80, 122, 101 }, 1001, 631,
+            source.source->asset, source.source->contentHash, source.interpretation);
+        const auto smallPreview = renderFull(source.recipe);
+        source.image = smallPreview.image;
+        source.canonical = smallPreview.canonical;
+        view.showPreview(source);
+        const auto fit = view.grab().toImage();
+        view.setNativeZoom(true);
+        compare(smallPreview.image, false);
+        const auto native = view.grab().toImage();
+        const auto centre = devicePane().center();
+        check(native.pixelColor(centre) == fit.pixelColor(centre)
+                || native.pixelColor(centre + QPoint(1, 1)) == fit.pixelColor(centre),
+            "Fit enlarged a composition smaller than the preview pane.");
+        view.showPreview(tonal);
+        view.setNativeZoom(true);
+        view.repaint();
+        source.proxy = RawSourceMode::Companion;
+        view.showPreview(source);
+        view.setNativeZoom(true);
+        QApplication::processEvents();
+        check(!view.canInspect() && !view.nativeZoom(), "A temporary proxy enabled 100%.");
+    }
+
+    void measureNavigation(const QString& path, const QString& screenshots)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        QTemporaryDir fixture;
+        check(fixture.isValid(), "Could not make the navigation study catalog.");
+        const auto catalog = fixture.filePath(QStringLiteral("Navigation study.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        const auto original = Sha256FileHasher {}.hashFile(nativePath(path));
+        const auto imported = library->importPlan(library->previewImport({ nativePath(path) }));
+        const auto photo = imported.imported.at(0).result.photoId;
+        const auto variant = library->variantsForPhoto(photo).front();
+        auto edited = variant.recipe;
+        edited.exposure = ExposureAdjustment { 4 };
+        edited.whiteBalance = RenderedRgbGains { 1030, 1000, 940 };
+        library->setVariantRecipe(variant.key.id, edited);
+        PhotoPreviewView view(nullptr);
+        view.resize(902, 562);
+        view.show();
+        std::optional<PhotoPreviewResult> prepared;
+        PhotoPreviewLoader loader([&](PhotoPreviewResult result) {
+            if (result.complete) {
+                view.showPreview(result);
+                prepared = std::move(result);
+            }
+        }, nullptr);
+        QElapsedTimer timer;
+        timer.start();
+        loader.request(library->assetsForPhoto(photo), library->variant(variant.key.id));
+        waitFor([&] { return prepared.has_value(); }, "The study source did not finish.", 90000);
+        const auto initialMs = timer.nsecsElapsed() / 1e6;
+        if (!view.canInspect()) {
+            std::cout << "100% unavailable after " << initialMs << " ms, RAW status "
+                      << (prepared->rawStatus ? static_cast<int>(*prepared->rawStatus) : -1)
+                      << ", peak " << peakWorkingSetMiB() << " MiB\n";
+            return;
+        }
+        const auto initialPeak = peakWorkingSetMiB();
+        const auto retained = view.workingPreview();
+        timer.restart();
+        view.setNativeZoom(true);
+        waitFor([&] { return view.inspectionReady(); }, "The study 100% view did not become ready.", 15000);
+        view.repaint();
+        const auto transitionMs = timer.nsecsElapsed() / 1e6;
+        const auto point = view.contentsRect().center();
+        const auto startRenders = view.inspectionRenderCount();
+        sendPreviewMouse(view, QEvent::MouseButtonPress, point, Qt::MiddleButton);
+        std::vector<double> paintMs;
+        int ready = 0;
+        double coverage = 0;
+        double leastCoverage = 1;
+        constexpr int steps = 120;
+        timer.restart();
+        for (int step = 1; step <= steps; ++step) {
+            const auto started = timer.nsecsElapsed();
+            const auto dx = step < steps / 2 ? step * 12 : (steps - step) * 12;
+            sendPreviewMouse(view, QEvent::MouseMove, point + QPoint(dx, dx / 2), Qt::MiddleButton);
+            view.repaint();
+            paintMs.push_back((timer.nsecsElapsed() - started) / 1e6);
+            ready += view.inspectionReady();
+            const auto covered = view.inspectionCoverage();
+            coverage += covered;
+            leastCoverage = std::min(leastCoverage, covered);
+            QApplication::processEvents();
+            QThread::msleep(8);
+        }
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, point, Qt::MiddleButton);
+        waitFor([&] { return view.inspectionReady(); }, "Pan did not settle.", 15000);
+        const auto duration = timer.nsecsElapsed() / 1e6;
+        std::sort(paintMs.begin(), paintMs.end());
+        check(view.workingPreview() == retained
+                && library->variant(variant.key.id).recipe == edited
+                && Sha256FileHasher {}.hashFile(nativePath(path)) == original,
+            "Navigation changed the saved render, recipe, or original.");
+        auto size = prepared->fullRasterSize();
+        std::cout << size.width() << "x" << size.height() << ", fit prep " << initialMs
+                  << " ms, first 100% " << transitionMs << " ms, pan wall " << duration
+                  << " ms, paint median/p95 " << paintMs[59] << "/" << paintMs[113]
+                  << " ms, ready " << ready << "/" << steps << ", pan region jobs "
+                  << view.inspectionRenderCount() - startRenders
+                  << ", mean/min native coverage " << coverage * 100 / steps << "/" << leastCoverage * 100
+                  << "%"
+                  << ", loader requests initial/navigation 1/0, peak "
+                  << initialPeak << "/" << peakWorkingSetMiB() << " MiB\n";
+        if (screenshots.isEmpty())
+            return;
+        view.hide();
+        MainWindow window;
+        window.resize(1300, 1100);
+        window.show();
+        checkSuccess(window.openCatalog(catalog), "Opening the navigation study");
+        auto* preview = dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* zoom = window.findChild<QPushButton*>(QStringLiteral("previewNative"));
+        auto* crop = window.findChild<QPushButton*>(QStringLiteral("beginCrop"));
+        waitFor([&] { return zoom->isEnabled(); }, "Screenshot source was not ready.", 90000);
+        zoom->click();
+        waitFor([&] { return preview->inspectionReady(); }, "Screenshot 100% was not ready.");
+        check(window.grab().save(QDir(screenshots).filePath(QStringLiteral("navigation-100.png"))),
+            "Could not save navigator screenshot.");
+        crop->click();
+        zoom->click();
+        waitFor([&] { return preview->inspectionReady(); }, "Screenshot crop 100% was not ready.");
+        const auto area = preview->contentsRect();
+        const auto middle = area.center();
+        sendPreviewMouse(*preview, QEvent::MouseButtonPress, middle, Qt::MiddleButton);
+        sendPreviewMouse(*preview, QEvent::MouseButtonRelease, middle + QPoint(140, 63), Qt::MiddleButton);
+        waitFor([&] { return preview->inspectionReady(); }, "Screenshot pan was not ready.");
+        const auto inset = QPoint(area.width() / 5, area.height() / 5);
+        sendPreviewMouse(*preview, QEvent::MouseButtonPress, middle - inset, Qt::LeftButton);
+        sendPreviewMouse(*preview, QEvent::MouseButtonRelease, middle + inset, Qt::LeftButton);
+        check(window.grab().save(QDir(screenshots).filePath(QStringLiteral("navigation-crop.png"))),
+            "Could not save crop navigator screenshot.");
+    }
+
+    void checkCrop(const QTemporaryDir& root, const QString& screenshots = {}, bool study = false)
+    {
+        using namespace darkroom;
+        using namespace darkroom::frontend;
+        const auto catalog = root.filePath(QStringLiteral("crop.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        const auto plain = root.filePath(QStringLiteral("crop-plain.jpg"));
+        QImage pattern(401, 251, QImage::Format_RGB32);
+        for (int y = 0; y < pattern.height(); ++y)
+            for (int x = 0; x < pattern.width(); ++x)
+                pattern.setPixelColor(x, y, QColor(25 + x * 205 / pattern.width(),
+                    30 + y * 190 / pattern.height(), 60 + ((x / 61 + y / 53) % 4) * 45));
+        check(pattern.save(plain, "JPEG", 99), "Could not write the crop reference.");
+        const QImage encoded(plain);
+        const auto bytes = readFixture(plain);
+        const auto import = [&](const QString& path) {
+            return library->importPlan(library->previewImport({ nativePath(path) }))
+                .imported.at(0).result.photoId;
+        };
+        EditRecipe edits;
+        edits.exposure = ExposureAdjustment { 3 };
+        edits.whiteBalance = RenderedRgbGains { 1140, 960, 870 };
+        edits.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.4;1,1");
+        const auto exactSelection = [](const ManagedRenderResult& whole,
+                                       const ManagedRenderResult& cropped, CropEdges edges) {
+            const auto width = edges.right - edges.left;
+            const auto height = edges.bottom - edges.top;
+            check(cropped.canonical && cropped.canonical->size == QSize(width, height)
+                    && cropped.histogram.totalPixels == static_cast<std::uint64_t>(width) * height,
+                "The crop dimensions or histogram sample count are incorrect.");
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const auto a = cropped.canonical->pixels.at(y * width + x);
+                    const auto b = whole.canonical->pixels.at(
+                        (y + edges.top) * whole.canonical->size.width() + edges.left + x);
+                    check(a.red == b.red && a.green == b.green && a.blue == b.blue,
+                        "Crop changed working pixels or selected the wrong coordinates.");
+                }
+            }
+        };
+        std::optional<PhotoId> uiPhoto;
+        QString uiPath;
+        for (const int orientation : { 2, 6 }) {
+            const auto name = root.filePath(QStringLiteral("crop-orientation-%1.jpg").arg(orientation));
+            auto original = bytes;
+            auto tag = QByteArray::fromHex(
+                "ffe1002245786966000049492a0008000000010012010300010000000600000000000000");
+            tag[28] = static_cast<char>(orientation);
+            original.insert(2, tag);
+            writeFixture(name, original);
+            const auto id = import(name);
+            const auto assets = library->assetsForPhoto(id);
+            const auto source = readPhotoForExport(assets, {});
+            const auto size = orientation == 2 ? encoded.size() : encoded.size().transposed();
+            check(source.source && source.raster.size() == size, "Crop JPEG orientation was incorrect.");
+            QImage upright(size, QImage::Format_RGB32);
+            for (int y = 0; y < size.height(); ++y)
+                for (int x = 0; x < size.width(); ++x)
+                    upright.setPixel(x, y, orientation == 2 ? encoded.pixel(encoded.width() - 1 - x, y)
+                        : encoded.pixel(y, encoded.height() - 1 - x));
+            const auto render = [&](const QImage& raster, const EditRecipe& recipe) {
+                return renderManagedPhoto(raster, {}, nullptr, recipe, 0, true,
+                    imaging::OutputTransformVersion::IccV1);
+            };
+            const auto whole = render(upright, edits);
+            const CropEdges edges { 17, 29, size.width(), size.height() - 11 };
+            auto recipe = edits;
+            recipe.crop = Crop::forSource(edges, size.width(), size.height(), source.source->asset,
+                source.source->contentHash, source.interpretation);
+            const auto cropped = render(source.raster, recipe);
+            exactSelection(whole, cropped, edges);
+            const CropEdges pixel { size.width() - 1, size.height() - 1, size.width(), size.height() };
+            recipe.crop = Crop::forSource(pixel, size.width(), size.height(), source.source->asset,
+                source.source->contentHash, source.interpretation);
+            exactSelection(whole, render(source.raster, recipe), pixel);
+            recipe.crop = Crop::forSource(edges, size.width(), size.height(), source.source->asset,
+                source.source->contentHash, source.interpretation);
+            const auto output = root.filePath(QStringLiteral("crop-export-%1.jpg").arg(orientation));
+            check(exportPhotoJpeg(assets, recipe, *source.source, nativePath(output), { 99, 0 })
+                    == JpegExportResult::Published, "Could not export the reference crop.");
+            const QImage exported(output);
+            check(exported.size() == cropped.image.size()
+                    && readJpegProfile(output).bytes == imaging::canonicalSrgbProfile()
+                    && std::abs(exported.pixelColor(50, 45).red() - cropped.image.pixelColor(50, 45).red()) <= 4
+                    && readFixture(name) == original, "Cropped JPEG preview, export, or source disagrees.");
+            if (orientation == 2) {
+                uiPhoto = id;
+                uiPath = name;
+                library->setVariantRecipe(library->variantsForPhoto(id).front().key.id, edits);
+            }
+        }
+
+        const auto rawPath = root.filePath(QStringLiteral("crop-native.dng"));
+        const quint16 rawWidth = study ? 1602 : 162;
+        const quint16 rawHeight = study ? 960 : 96;
+        const auto rawBytes = makeRawPreviewFixture(true, 0x02010100, 6, [](int x, int y) {
+            return calibratedSample(0x02010100, x, y, 0.14 + (x % 141) * 0.003 + (y % 90) * 0.001);
+        }, 4095, {}, {}, "Darkroom", "Synthetic", rawWidth, rawHeight);
+        writeFixture(rawPath, rawBytes);
+        const auto rawPhoto = import(rawPath);
+        const auto rawAssets = library->assetsForPhoto(rawPhoto);
+        const auto raw = readPhotoForExport(rawAssets, {});
+        check(raw.source && raw.rawRaster && raw.fullRasterSize() == QSize(rawHeight, rawWidth),
+            "Crop RAW source was not developed upright.");
+        auto rawCrop = edits;
+        const CropEdges rawEdges { 23, 17, 91, 144 };
+        rawCrop.crop = Crop::forSource(rawEdges, rawHeight, rawWidth, raw.source->asset,
+            raw.source->contentHash, raw.interpretation);
+        const auto renderRaw = [&](const EditRecipe& recipe) {
+            return renderManagedPhoto({}, {}, raw.rawRaster.get(), recipe, 0, true,
+                imaging::OutputTransformVersion::IccV1);
+        };
+        exactSelection(renderRaw(edits), renderRaw(rawCrop), rawEdges);
+        const auto rawOut = root.filePath(QStringLiteral("crop-native-export.jpg"));
+        check(exportPhotoJpeg(rawAssets, rawCrop, *raw.source, nativePath(rawOut), {}, raw.rawRaster)
+                    == JpegExportResult::Published && QImage(rawOut).size() == QSize(68, 127)
+                    && readFixture(rawPath) == rawBytes, "Native RAW crop export changed the source or dimensions.");
+        auto alternate = *raw.source;
+        alternate.interpretation.mode = RawSourceMode::Embedded;
+        check(exportPhotoJpeg(rawAssets, rawCrop, alternate,
+                  nativePath(root.filePath(QStringLiteral("invalid-fallback.jpg"))))
+                == JpegExportResult::SourceChanged, "A native crop incorrectly authorized a fallback.");
+
+        MainWindow window;
+        window.resize(1230, 900);
+        window.show();
+        checkSuccess(window.openCatalog(catalog), "Opening crop test catalog");
+        auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+        auto* model = dynamic_cast<CatalogPhotoModel*>(list->model());
+        const auto select = [&](const PhotoId& photo) {
+            for (int row = 0; row < model->rowCount(); ++row) {
+                const auto index = model->index(row, 0);
+                if (model->photoAt(index)->photo.id() == photo)
+                    list->setCurrentIndex(index);
+            }
+        };
+        select(*uiPhoto);
+        const auto button = [&](const char* name) { return window.findChild<QPushButton*>(QString::fromLatin1(name)); };
+        auto* begin = button("beginCrop");
+        auto* apply = button("applyCrop");
+        auto* cancel = button("cancelCrop");
+        auto* reset = button("resetCrop");
+        auto* nativeZoom = button("previewNative");
+        auto* exportButton = button("exportJpeg");
+        auto* view = dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* histogram = dynamic_cast<PhotoHistogramView*>(window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        const auto original = readFixture(uiPath);
+        const auto id = library->variantsForPhoto(*uiPhoto).front().key.id;
+        waitFor([&] { return begin->isEnabled(); }, "Crop mode was unavailable.");
+        nativeZoom->click();
+        waitFor([&] { return view->inspectionReady(); }, "Normal crop fixture did not zoom.");
+        const auto fullImage = view->image();
+        const auto originalCount = histogram->histogram().totalPixels;
+        const auto mouse = [&](QEvent::Type type, QPoint position) {
+            const bool moving = type == QEvent::MouseMove;
+            const bool releasing = type == QEvent::MouseButtonRelease;
+            QMouseEvent event(type, QPointF(position), moving ? Qt::NoButton : Qt::LeftButton,
+                releasing ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view, &event);
+        };
+        const auto bounds = [&] {
+            const QRectF area = view->contentsRect();
+            const auto size = view->image().size();
+            // The fixture fits without a reduced proxy in the interactive JPEG portion.
+            const auto scale = std::min({ area.width() / size.width(), area.height() / size.height(),
+                1.0 / view->devicePixelRatioF() });
+            const QSizeF fitted(size.width() * scale, size.height() * scale);
+            return QRectF(area.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted).toRect();
+        };
+        const auto drag = [&](bool timed) {
+            QApplication::processEvents();
+            const auto image = bounds();
+            const auto start = image.topLeft() + QPoint(image.width() / 5, image.height() / 5);
+            const auto end = image.topLeft() + QPoint(image.width() * 4 / 5, image.height() * 4 / 5);
+            mouse(QEvent::MouseButtonPress, start);
+            QElapsedTimer timer;
+            timer.start();
+            if (timed) {
+                for (int i = 1; i <= 80; ++i) {
+                    mouse(QEvent::MouseMove, start + (end - start) * i / 80);
+                    view->repaint();
+                }
+            }
+            mouse(QEvent::MouseButtonRelease, end);
+            return timer.nsecsElapsed() / 1e6;
+        };
+        begin->click();
+        check(!view->nativeZoom(), "MainWindow entered a crop draft at 100%.");
+        const auto dragMs = drag(true);
+        const auto edges = *view->draftCrop();
+        check(!edges.fullFrame(401, 251) && !exportButton->isEnabled()
+                && histogram->histogram().totalPixels == originalCount && !library->variant(id).recipe.crop,
+            "The draft modified saved state, histogram, or export authorization.");
+        cancel->click();
+        check(view->image() == fullImage && exportButton->isEnabled() && !view->nativeZoom(),
+            "Cancelling crop changed the committed preview or left it zoomed.");
+        begin->click();
+        drag(false);
+        const auto capture = [&](const QString& name) {
+            if (!screenshots.isEmpty())
+                check(window.grab().save(QDir(screenshots).filePath(name)), "Could not save crop screenshot.");
+        };
+        capture(QStringLiteral("crop-editing.png"));
+        QElapsedTimer timer;
+        timer.start();
+        apply->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.crop; },
+            "The applied crop did not become authoritative.");
+        const auto applyMs = timer.nsecsElapsed() / 1e6;
+        const auto saved = library->variant(id).recipe;
+        check(saved.crop->edges() == edges
+                && histogram->histogram().totalPixels == static_cast<std::uint64_t>(
+                    (edges.right - edges.left) * (edges.bottom - edges.top)),
+            "The applied crop and committed histogram disagree.");
+        capture(QStringLiteral("crop-applied.png"));
+        const auto edited = loadEditedThumbnail(nativePath(catalog), *uiPhoto,
+            ThumbnailCache::catalogNamespace(catalog), ThumbnailCache(root.filePath(QStringLiteral("crop-thumbnails"))));
+        check(!edited.image.isNull() && edited.key && hasEffectiveEdit(saved)
+                && thumbnailRecipeFingerprint(saved) != thumbnailRecipeFingerprint(edits),
+            "The committed crop did not affect the edited thumbnail.");
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Reopening crop did not show the full source.");
+        check(view->image() == fullImage && view->draftCrop() == saved.crop->edges(),
+            "Reopened crop used a reduced or differently framed reference.");
+        const auto middle = bounds().center();
+        mouse(QEvent::MouseButtonPress, middle);
+        mouse(QEvent::MouseButtonRelease, middle + QPoint(12, 8));
+        check(!(*view->draftCrop() == edges), "Moving the crop did not change draft geometry.");
+        cancel->click();
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Could not prepare a crop resize.");
+        const auto fullBounds = bounds();
+        const QPoint corner = fullBounds.topLeft() + QPoint(
+            qRound(edges.left * fullBounds.width() / 401.0),
+            qRound(edges.top * fullBounds.height() / 251.0));
+        mouse(QEvent::MouseButtonPress, corner);
+        mouse(QEvent::MouseButtonRelease, corner + QPoint(14, 7));
+        const auto resized = *view->draftCrop();
+        check(resized.left > edges.left && resized.top > edges.top && resized.right == edges.right
+                && resized.bottom == edges.bottom, "Resizing the crop moved the opposite edge.");
+        {
+            SqliteDatabase database(nativePath(catalog));
+            database.execute("CREATE TRIGGER reject_crop BEFORE UPDATE OF crop ON photo_variants "
+                             "BEGIN SELECT RAISE(ABORT, 'injected crop write failure'); END;");
+            apply->click();
+            waitFor([&] { return window.statusBar()->currentMessage().contains(QStringLiteral("Could not save edit")); },
+                "Failed crop persistence was not reported.");
+            database.execute("DROP TRIGGER reject_crop;");
+        }
+        waitFor([&] { return exportButton->isEnabled(); }, "Failed crop persistence did not restore the preview.");
+        check(library->variant(id).recipe == saved, "A failed crop save changed the committed recipe.");
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Could not start a draft before changing catalogs.");
+        window.closeCatalog();
+        checkSuccess(window.openCatalog(catalog), "Reopening crop catalog");
+        select(*uiPhoto);
+        waitFor([&] { return exportButton->isEnabled(); }, "Reopened crop did not become authoritative.");
+        check(library->variant(id).recipe == saved && !view->draftCrop(),
+            "A discarded draft replaced the saved crop on catalog switching.");
+        writeFixture(uiPath, bytes);
+        button("refreshPreview")->click();
+        waitFor([&] { return view->text().contains(QStringLiteral("Saved crop")); },
+            "A changed source silently reused the stored crop.");
+        check(!exportButton->isEnabled() && library->variant(id).recipe == saved,
+            "A stale crop became exportable or changed the saved recipe.");
+        writeFixture(uiPath, original);
+        reset->click();
+        waitFor([&] { return exportButton->isEnabled() && !library->variant(id).recipe.crop; },
+            "Reset did not restore an uncropped preview.");
+        check(library->variant(id).recipe == edits && readFixture(uiPath) == original,
+            "Reset changed other edits or the original.");
+        const auto minimum = view->minimumSize();
+        const auto maximum = view->maximumSize();
+        view->setFixedSize(231, 151);
+        begin->click();
+        nativeZoom->click();
+        waitFor([&] { return view->inspectionReady(); }, "The panned crop fixture did not zoom.");
+        const auto pivot = view->contentsRect().center();
+        sendPreviewMouse(*view, QEvent::MouseButtonPress, pivot, Qt::MiddleButton);
+        sendPreviewMouse(*view, QEvent::MouseButtonRelease, pivot + QPoint(1000, 1000), Qt::MiddleButton);
+        waitFor([&] { return view->inspectionReady(); }, "The panned crop fixture did not settle.");
+        const auto dpr = view->devicePixelRatioF();
+        const auto offset = view->mapTo(&window, QPoint {});
+        const auto paneCorner = view->contentsRect().topLeft() + offset;
+        const auto sourceOrigin = QPointF(qCeil(paneCorner.x() * dpr), qCeil(paneCorner.y() * dpr)) / dpr
+            - QPointF(offset);
+        // Both axes overflow at the default display scale used by the lifecycle fixture.
+        if (view->contentsRect().width() * dpr < 401 && view->contentsRect().height() * dpr < 251) {
+            sendPreviewMouse(*view, QEvent::MouseButtonPress,
+                sourceOrigin + QPointF(31, 28) / dpr, Qt::LeftButton);
+            sendPreviewMouse(*view, QEvent::MouseButtonRelease,
+                sourceOrigin + QPointF(123, 107) / dpr, Qt::LeftButton);
+            apply->click();
+            waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.crop; },
+                "The panned crop was not saved.");
+            check(library->variant(id).recipe.crop->edges() == CropEdges { 31, 28, 123, 107 }
+                    && !view->nativeZoom(), "Apply saved the wrong panned pixel edges or kept 100%.");
+            nativeZoom->click();
+            check(view->nativeZoom(), "Could not inspect the committed crop before switching variants.");
+            button("createVirtualCopy")->click();
+            waitFor([&] { return exportButton->isEnabled() && library->variantsForPhoto(*uiPhoto).size() == 2; },
+                "The copied crop did not become authoritative.");
+            check(!view->nativeZoom() && readFixture(uiPath) == original,
+                "A Variant change kept zoom or navigation changed the original.");
+        }
+        else
+            cancel->click();
+        view->setMinimumSize(minimum);
+        view->setMaximumSize(maximum);
+        select(rawPhoto);
+        waitFor([&] { return begin->isEnabled() && histogram->histogram().totalPixels
+                    == static_cast<std::uint64_t>(rawWidth) * rawHeight; },
+            "The native crop interaction fixture was not ready.");
+        const auto beforeRawCropPeak = peakWorkingSetMiB();
+        const auto parked = root.filePath(QStringLiteral("crop-native-parked.dng"));
+        check(QFile::rename(rawPath, parked), "Could not temporarily hide the synthetic RAW.");
+        begin->click();
+        drag(false);
+        timer.restart();
+        apply->click();
+        waitFor([&] {
+            return exportButton->isEnabled() && library->variantsForPhoto(rawPhoto).front().recipe.crop;
+        }, "A crop-only edit tried to redevelop the hidden RAW.");
+        const auto rawApplyMs = timer.nsecsElapsed() / 1e6;
+        timer.restart();
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Reopening the native draft tried to redevelop the hidden RAW.");
+        const auto reopenMs = timer.nsecsElapsed() / 1e6;
+        cancel->click();
+        check(QFile::rename(parked, rawPath) && readFixture(rawPath) == rawBytes,
+            "The native crop interaction did not preserve RAW bytes.");
+        std::cout << "Crop overlay 80 moves and paints: " << dragMs
+                  << " ms, JPEG apply through preview ready: " << applyMs
+                  << " ms, native RAW apply through preview ready: " << rawApplyMs
+                  << " ms, RAW draft reopen: " << reopenMs << " ms, process peak before/after RAW crop: "
+                  << beforeRawCropPeak << "/" << peakWorkingSetMiB() << " MiB\n";
+        window.closeCatalog();
+    }
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -4770,6 +5382,40 @@ int main(int argc, char** argv)
         if (argc == 4 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--compare-half-size")) {
             compareHalfSizeQualification(
                 QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
+            return 0;
+        }
+        if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--navigation-geometry") {
+            checkNavigationView();
+            std::cout << "Preview navigation geometry passed.\n";
+            return 0;
+        }
+        if ((argc == 3 || argc == 4) && QString::fromLocal8Bit(argv[1]) == "--navigation-study") {
+#ifdef _WIN32
+            if (argc == 4) {
+                const auto font = QFontDatabase::addApplicationFont(
+                    QDir(qEnvironmentVariable("SystemRoot")).filePath(QStringLiteral("Fonts/segoeui.ttf")));
+                const auto families = QFontDatabase::applicationFontFamilies(font);
+                if (!families.empty())
+                    QApplication::setFont(QFont(families.front(), 9));
+            }
+#endif
+            measureNavigation(QString::fromLocal8Bit(argv[2]),
+                argc == 4 ? QString::fromLocal8Bit(argv[3]) : QString {});
+            return 0;
+        }
+        if ((argc == 2 || argc == 3) && QString::fromLocal8Bit(argv[1]) == "--crop-study") {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(), "Could not create crop fixtures.");
+#ifdef _WIN32
+            if (argc == 3) {
+                const auto font = QFontDatabase::addApplicationFont(
+                    QDir(qEnvironmentVariable("SystemRoot")).filePath(QStringLiteral("Fonts/segoeui.ttf")));
+                const auto families = QFontDatabase::applicationFontFamilies(font);
+                if (!families.empty())
+                    QApplication::setFont(QFont(families.front(), 9));
+            }
+#endif
+            checkCrop(fixtures, argc == 3 ? QString::fromLocal8Bit(argv[2]) : QString {}, true);
             return 0;
         }
         if (argc >= 2 && argc <= 5
@@ -4891,6 +5537,8 @@ int main(int argc, char** argv)
         checkLegacyHistogram();
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);
+        checkNavigationView();
+        checkCrop(root);
         checkMaximumJpegExport(root);
         checkThumbnailCache(root);
         checkColorManagement(window, root);

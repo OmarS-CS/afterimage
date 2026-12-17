@@ -293,6 +293,54 @@ namespace darkroom::frontend {
         photoPreview_->setObjectName(QStringLiteral("photoPreview"));
         photoPreview_->setAccessibleName(tr("Selected photo preview"));
         assetLayout->addWidget(photoPreview_, 2);
+        auto* cropControls = new QHBoxLayout;
+        auto* fit = new QPushButton(tr("Fit"), assetPane);
+        auto* native = new QPushButton(tr("100%"), assetPane);
+        fit->setObjectName(QStringLiteral("previewFit"));
+        native->setObjectName(QStringLiteral("previewNative"));
+        fit->setCheckable(true);
+        native->setCheckable(true);
+        cropControls->addWidget(fit);
+        cropControls->addWidget(native);
+        const auto refreshNavigation = [this, fit, native] {
+            fit->setChecked(!photoPreview_->nativeZoom());
+            native->setChecked(photoPreview_->nativeZoom());
+            native->setEnabled(photoPreview_->canInspect());
+            native->setToolTip(photoPreview_->canInspect()
+                    ? tr("Inspect native pixels. Drag the middle mouse button to pan.")
+                    : tr("Full-resolution preview is unavailable."));
+        };
+        photoPreview_->setNavigationChanged(refreshNavigation);
+        refreshNavigation();
+        connect(fit, &QPushButton::clicked, this, [this, refreshNavigation] {
+            photoPreview_->setNativeZoom(false);
+            refreshNavigation();
+        });
+        connect(native, &QPushButton::clicked, this, [this, refreshNavigation] {
+            photoPreview_->setNativeZoom(true);
+            refreshNavigation();
+        });
+        cropButton_ = new QPushButton(tr("Crop…"), assetPane);
+        applyCropButton_ = new QPushButton(tr("Apply Crop"), assetPane);
+        cancelCropButton_ = new QPushButton(tr("Cancel"), assetPane);
+        resetCropButton_ = new QPushButton(tr("Reset Crop"), assetPane);
+        cropButton_->setObjectName(QStringLiteral("beginCrop"));
+        applyCropButton_->setObjectName(QStringLiteral("applyCrop"));
+        cancelCropButton_->setObjectName(QStringLiteral("cancelCrop"));
+        resetCropButton_->setObjectName(QStringLiteral("resetCrop"));
+        cropControls->addWidget(cropButton_);
+        cropControls->addWidget(applyCropButton_);
+        cropControls->addWidget(cancelCropButton_);
+        cropControls->addWidget(resetCropButton_);
+        cropControls->addStretch(1);
+        assetLayout->addLayout(cropControls);
+        cropStatus_ = new QLabel(assetPane);
+        cropStatus_->setWordWrap(true);
+        assetLayout->addWidget(cropStatus_);
+        connect(cropButton_, &QPushButton::clicked, this, &MainWindow::beginCrop);
+        connect(applyCropButton_, &QPushButton::clicked, this, [this] { finishCrop(true); });
+        connect(cancelCropButton_, &QPushButton::clicked, this, [this] { finishCrop(false); });
+        connect(resetCropButton_, &QPushButton::clicked, this, &MainWindow::resetCrop);
         assetLayout->addWidget(photoHistogram_);
         rawMetadata_->setObjectName(QStringLiteral("rawMetadata"));
         rawMetadata_->setAccessibleName(tr("Selected photo RAW metadata"));
@@ -366,7 +414,10 @@ namespace darkroom::frontend {
             whiteBalance->addWidget(input);
         }
         whiteBalance->addStretch(1);
-        assetLayout->addLayout(whiteBalance);
+        whiteBalanceControls_ = new QWidget(assetPane);
+        whiteBalance->setContentsMargins(0, 0, 0, 0);
+        whiteBalanceControls_->setLayout(whiteBalance);
+        assetLayout->addWidget(whiteBalanceControls_);
         masterCurveButton_->setObjectName(QStringLiteral("masterToneCurve"));
         connect(masterCurveButton_, &QPushButton::clicked, this, &MainWindow::editMasterToneCurve);
         assetLayout->addWidget(masterCurveButton_, 0, Qt::AlignLeft);
@@ -387,7 +438,10 @@ namespace darkroom::frontend {
         exportOptions->addWidget(resizeLabel);
         exportOptions->addWidget(jpegResizeEdge_);
         exportOptions->addStretch(1);
-        assetLayout->addLayout(exportOptions);
+        exportOptionsControls_ = new QWidget(assetPane);
+        exportOptions->setContentsMargins(0, 0, 0, 0);
+        exportOptionsControls_->setLayout(exportOptions);
+        assetLayout->addWidget(exportOptionsControls_);
         connect(exposureInput_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             &MainWindow::changeExposure);
         connect(exportJpegButton_, &QPushButton::clicked, this, &MainWindow::chooseJpegExport);
@@ -1597,6 +1651,7 @@ namespace darkroom::frontend {
             return;
         }
         previewLoader_->clear();
+        clearCropDraft();
         const auto preferred = editVariant_;
         refreshAfterSave_ = false;
         selectedRecipe_.reset();
@@ -1723,6 +1778,7 @@ namespace darkroom::frontend {
     void MainWindow::beginVariantPreview(const Variant& variant)
     {
         previewLoader_->clear();
+        clearCropDraft();
         preview_.reset();
         editVariant_ = variant.key;
         savedRecipe_ = variant.recipe;
@@ -1790,6 +1846,24 @@ namespace darkroom::frontend {
             || result.interpretation != selectedInterpretation_) {
             return;
         }
+        if (result.cropDraft) {
+            if (!cropDraftActive_ || !preview_ || !selectedRecipe_ || !result.complete)
+                return;
+            if (result.image.isNull() || !result.source || !preview_->source
+                || !result.source->matchesFile(*preview_->source)) {
+                finishCrop(false);
+                statusBar()->showMessage(tr("Could not display the full image for cropping."), 8000);
+                return;
+            }
+            photoPreview_->showPreview(result);
+            const auto size = result.fullRasterSize();
+            photoPreview_->showCrop(size, selectedRecipe_->crop ? selectedRecipe_->crop->edges()
+                : CropEdges { 0, 0, size.width(), size.height() });
+            if (!preview_->fullGeometry)
+                cropSourcePreview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
+            updateEditControls();
+            return;
+        }
         if (result.rawMetadata) {
             const auto& raw = *result.rawMetadata;
             const auto make = QString::fromUtf8(raw.make.c_str()).simplified();
@@ -1832,8 +1906,7 @@ namespace darkroom::frontend {
         preview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
         if (!preview_->image.isNull()) {
             if (preview_->proxy || (selectedRecipe_ && preview_->recipe == *selectedRecipe_)) {
-                photoPreview_->showPreview(preview_->image, { }, preview_->canonical,
-                    preview_->source ? preview_->source->inputProfile : std::nullopt);
+                photoPreview_->showPreview(*preview_);
                 photoHistogram_->showHistogram(preview_->histogram);
             }
             else if (!previewLoader_->loading()) {
@@ -1844,6 +1917,10 @@ namespace darkroom::frontend {
         }
         updateEditControls();
         photoHistogram_->showHistogram({});
+        if (preview_->incompatibleCrop) {
+            photoPreview_->showPreview({}, tr("Saved crop does not match this source. Reset Crop to continue."));
+            return;
+        }
         if (!preview_->raster.isNull()) {
             photoPreview_->showPreview({}, tr("Could not render the preview."));
             return;
@@ -1918,8 +1995,8 @@ namespace darkroom::frontend {
         if (exposureInput_->value() != stops) {
             exposureInput_->setValue(stops);
         }
-        const bool editable
-            = selectedRecipe_ && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
+        const bool editable = selectedRecipe_ && !cropDraftActive_
+            && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
         variantSelector_->setEnabled(editVariant_ && !catalogBusy());
         createCopyButton_->setEnabled(editVariant_ && !catalogBusy());
@@ -1932,9 +2009,9 @@ namespace darkroom::frontend {
         companionFallback_->setVisible(nativeFailed && preview_->companionAvailable);
         embeddedFallback_->setVisible(nativeFailed && preview_->embeddedAvailable);
         retryNativeRaw_->setVisible(rawMode && selectedInterpretation_.mode != RawSourceMode::Canonical);
-        companionFallback_->setEnabled(!catalogBusy());
-        embeddedFallback_->setEnabled(!catalogBusy());
-        retryNativeRaw_->setEnabled(!catalogBusy());
+        companionFallback_->setEnabled(!catalogBusy() && !cropDraftActive_);
+        embeddedFallback_->setEnabled(!catalogBusy() && !cropDraftActive_);
+        retryNativeRaw_->setEnabled(!catalogBusy() && !cropDraftActive_);
         rawSourceStatus_->setVisible(rawMode);
         if (rawMode) {
             QString source;
@@ -1977,6 +2054,92 @@ namespace darkroom::frontend {
         jpegQuality_->setEnabled(editable);
         jpegResizeEdge_->setEnabled(editable);
         exportJpegButton_->setEnabled(previewMatchesEdit());
+        cropButton_->setEnabled(previewMatchesEdit());
+        cropButton_->setVisible(!cropDraftActive_);
+        applyCropButton_->setVisible(cropDraftActive_);
+        applyCropButton_->setEnabled(photoPreview_->draftCrop().has_value());
+        cancelCropButton_->setVisible(cropDraftActive_);
+        resetCropButton_->setVisible(!cropDraftActive_ && selectedRecipe_ && selectedRecipe_->crop);
+        resetCropButton_->setEnabled(!catalogBusy() && !exportWorker_);
+        cropStatus_->setVisible(cropDraftActive_);
+        whiteBalanceControls_->setVisible(!cropDraftActive_);
+        masterCurveButton_->setVisible(!cropDraftActive_);
+        exportOptionsControls_->setVisible(!cropDraftActive_);
+        assetList_->setVisible(!cropDraftActive_);
+        relinkAssetButton_->setVisible(!cropDraftActive_);
+        if (cropDraftActive_) {
+            cropStatus_->setText(photoPreview_->draftCrop()
+                    ? tr("Drag to draw a crop, move it, or resize from its edges. Histogram shows the committed composition.")
+                    : tr("Preparing the full image. Histogram shows the committed composition."));
+        }
+    }
+
+    void MainWindow::beginCrop()
+    {
+        if (!previewMatchesEdit())
+            return;
+        cropDraftActive_ = true;
+        photoPreview_->resetNavigation();
+        if (selectedRecipe_->crop) {
+            auto full = *selectedRecipe_;
+            full.crop.reset();
+            photoPreview_->showPreview({}, tr("Preparing the full image for cropping…"));
+            previewLoader_->render(*preview_, std::move(full), true);
+        }
+        else if (!preview_->fullGeometry && !preview_->rawRaster) {
+            photoPreview_->showPreview({}, tr("Preparing the full image for cropping…"));
+            previewLoader_->request(displayedAssets_,
+                Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ }, true);
+        }
+        else {
+            const auto size = preview_->fullRasterSize();
+            photoPreview_->showCrop(size, { 0, 0, size.width(), size.height() });
+        }
+        updateEditControls();
+    }
+
+    void MainWindow::clearCropDraft()
+    {
+        cropDraftActive_ = false;
+        cropSourcePreview_.reset();
+        photoPreview_->clearCrop();
+    }
+
+    void MainWindow::finishCrop(bool apply)
+    {
+        if (!cropDraftActive_ || !preview_ || !selectedRecipe_)
+            return;
+        const auto draft = photoPreview_->draftCrop();
+        if (apply && !draft)
+            return;
+        auto fullPreview = std::move(cropSourcePreview_);
+        previewLoader_->clear();
+        clearCropDraft();
+        photoPreview_->resetNavigation();
+        photoPreview_->showPreview(*preview_);
+        if (apply) {
+            auto recipe = *selectedRecipe_;
+            const auto& reference = fullPreview ? *fullPreview : *preview_;
+            const auto size = reference.fullRasterSize();
+            const auto& source = *reference.source;
+            recipe.crop = Crop::forSource(*draft, size.width(), size.height(), source.asset,
+                source.contentHash, source.interpretation);
+            if (recipe != *selectedRecipe_) {
+                if (fullPreview)
+                    preview_ = std::move(fullPreview);
+                applyRecipe(std::move(recipe));
+            }
+        }
+        updateEditControls();
+    }
+
+    void MainWindow::resetCrop()
+    {
+        if (!selectedRecipe_ || !selectedRecipe_->crop || cropDraftActive_ || catalogBusy())
+            return;
+        auto recipe = *selectedRecipe_;
+        recipe.crop.reset();
+        applyRecipe(std::move(recipe));
     }
 
     void MainWindow::changeExposure(double stops)
@@ -2109,7 +2272,14 @@ namespace darkroom::frontend {
     {
         if (preview_ && preview_->variant == editVariant_ && preview_->complete
             && !preview_->proxy && preview_->hasRaster()) {
-            previewLoader_->render(*preview_, *selectedRecipe_);
+            if ((preview_->incompatibleCrop && !selectedRecipe_->crop)
+                || (!preview_->interpretation.managesEncodedRgb() && !preview_->rawRaster
+                    && preview_->fullGeometry != selectedRecipe_->crop.has_value())) {
+                previewLoader_->request(displayedAssets_,
+                    Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ });
+            }
+            else
+                previewLoader_->render(*preview_, *selectedRecipe_);
         }
     }
 
@@ -2117,7 +2287,8 @@ namespace darkroom::frontend {
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
         return library_ && photo && editVariant_ && editVariant_->photoId == photo->photo.id()
-            && selectedRecipe_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading()
+            && selectedRecipe_ && !cropDraftActive_ && !catalogBusy() && !exportWorker_
+            && !previewLoader_->loading()
             && preview_ && preview_->complete && preview_->source && !preview_->image.isNull()
             && !preview_->proxy && preview_->variant == editVariant_
             && preview_->source->interpretation == selectedInterpretation_

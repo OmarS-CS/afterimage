@@ -786,6 +786,12 @@ namespace darkroom {
             database.execute("PRAGMA user_version = 20;");
         }
 
+        void migrateVersion20To21(SqliteDatabase& database)
+        {
+            database.execute("ALTER TABLE photo_variants ADD COLUMN crop TEXT NOT NULL DEFAULT '' "
+                             "CHECK(length(crop) <= 160); PRAGMA user_version = 21;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -838,7 +844,7 @@ namespace darkroom {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 19> schemas;
+                std::array<std::vector<SchemaObject>, 20> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -877,6 +883,8 @@ namespace darkroom {
                 schemas[17] = readSchema(reference);
                 migrateVersion19To20(reference);
                 schemas[18] = readSchema(reference);
+                migrateVersion20To21(reference);
+                schemas[19] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1028,6 +1036,9 @@ namespace darkroom {
             }
             if (version < 20) {
                 migrateVersion19To20(database);
+            }
+            if (version < 21) {
+                migrateVersion20To21(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

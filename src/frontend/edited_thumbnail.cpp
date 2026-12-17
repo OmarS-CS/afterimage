@@ -62,7 +62,7 @@ namespace darkroom::frontend {
 
     bool hasEffectiveEdit(const EditRecipe& recipe) noexcept
     {
-        return recipe.exposure.tenths() != 0
+        return recipe.crop || recipe.exposure.tenths() != 0
             || (usesGains(recipe) && !(recipe.whiteBalance == RenderedRgbGains { }))
             || usesNonIdentityCurve(recipe);
     }
@@ -82,6 +82,8 @@ namespace darkroom::frontend {
             serialized += usesNonIdentityCurve(recipe) ? recipe.masterCurve.toText()
                                                        : std::string(MasterToneCurve::identityText);
         }
+        if (recipe.crop)
+            serialized += ":crop:" + recipe.crop->toText();
         return hashText(serialized);
     }
 
@@ -179,7 +181,8 @@ namespace darkroom::frontend {
                     catch (const std::exception&) {
                         return false;
                     }
-                    if (!digest)
+                    if (!digest || (variant.recipe.crop
+                            && !variant.recipe.crop->matchesSource(asset.id(), *digest, variant.source)))
                         return false;
                     const auto key = editedThumbnailKey(
                         variant, { asset.id(), *digest, decoder, variant.source }, spec);

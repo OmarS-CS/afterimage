@@ -112,6 +112,10 @@ namespace darkroom::frontend {
         void changeExposure(double stops);
         void changeRenderedRgbWhiteBalance();
         void editMasterToneCurve();
+        void beginCrop();
+        void finishCrop(bool apply);
+        void clearCropDraft();
+        void resetCrop();
         void applyRecipe(EditRecipe recipe);
         void saveRecipe();
         void closeIfReady();
@@ -139,7 +143,9 @@ namespace darkroom::frontend {
         EditRecipe savedRecipe_;
         SourceInterpretation selectedInterpretation_;
         bool selectedVariantIsDefault_ { false };
+        bool cropDraftActive_ { false };
         std::unique_ptr<PhotoPreviewResult> preview_;
+        std::unique_ptr<PhotoPreviewResult> cropSourcePreview_;
         CatalogPhotoFilter photoFilter_;
         std::vector<Collection> collections_;
         MetadataFilterCounts metadataCounts_;
@@ -174,6 +180,13 @@ namespace darkroom::frontend {
         QDoubleSpinBox* exposureInput_;
         std::array<QDoubleSpinBox*, 3> renderedRgbGainInputs_ {};
         QPushButton* masterCurveButton_;
+        QPushButton* cropButton_ { nullptr };
+        QPushButton* applyCropButton_ { nullptr };
+        QPushButton* cancelCropButton_ { nullptr };
+        QPushButton* resetCropButton_ { nullptr };
+        QLabel* cropStatus_ { nullptr };
+        QWidget* whiteBalanceControls_ { nullptr };
+        QWidget* exportOptionsControls_ { nullptr };
         QPushButton* exportJpegButton_;
         QPushButton* refreshPreviewButton_;
         QSpinBox* jpegQuality_;

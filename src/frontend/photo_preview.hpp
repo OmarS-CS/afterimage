@@ -73,6 +73,10 @@ namespace darkroom::frontend {
         bool embeddedAvailable { false };
         bool linearInput { false };
         bool complete { true };
+        bool cropDraft { false };
+        bool fullGeometry { false };
+        bool decodedAtNativeSize { false };
+        bool incompatibleCrop { false };
         QImage image;
         imaging::RgbHistogram histogram;
         std::optional<VariantKey> variant;
@@ -83,6 +87,17 @@ namespace darkroom::frontend {
 
         [[nodiscard]] bool hasRaster() const noexcept { return rawRaster || !raster.isNull(); }
         [[nodiscard]] bool hasManagedRgb() const noexcept { return rawRaster || embeddedProfile; }
+        [[nodiscard]] QSize fullRasterSize() const noexcept
+        {
+            return rawRaster ? QSize { rawRaster->width, rawRaster->height } : raster.size();
+        }
+        [[nodiscard]] bool cropMatches() const noexcept
+        {
+            const auto size = fullRasterSize();
+            return !recipe.crop || (source
+                && recipe.crop->matchesSource(source->asset, source->contentHash, interpretation)
+                && recipe.crop->matchesGeometry(size.width(), size.height()));
+        }
     };
 
     [[nodiscard]] PhotoPreviewResult readPhotoForExport(
@@ -100,8 +115,8 @@ namespace darkroom::frontend {
         PhotoPreviewLoader(Completion completion, QObject* parent);
         ~PhotoPreviewLoader() override;
 
-        void request(std::vector<Asset> assets, const Variant& variant);
-        void render(PhotoPreviewResult decoded, EditRecipe recipe);
+        void request(std::vector<Asset> assets, const Variant& variant, bool cropDraft = false);
+        void render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft = false);
         void clear();
         [[nodiscard]] bool loading() const noexcept { return active_ || pending_.has_value(); }
 
@@ -126,16 +141,52 @@ namespace darkroom::frontend {
         void showPreview(QImage image, const QString& placeholder = { },
             std::shared_ptr<const WorkingPreview> canonical = { },
             std::optional<imaging::InputProfileIdentity> input = { });
+        void showPreview(const PhotoPreviewResult& result);
+        void setNativeZoom(bool enabled);
+        void resetNavigation();
+        void setNavigationChanged(std::function<void()> callback);
+        [[nodiscard]] bool canInspect() const noexcept;
+        [[nodiscard]] bool nativeZoom() const noexcept;
+        [[nodiscard]] bool inspectionReady() const;
+        [[nodiscard]] double inspectionCoverage() const;
+        [[nodiscard]] unsigned inspectionRenderCount() const noexcept;
         [[nodiscard]] const QImage& image() const noexcept;
         [[nodiscard]] const std::shared_ptr<const WorkingPreview>& workingPreview() const noexcept;
         [[nodiscard]] std::optional<FileHash> displayProfileFingerprint() const;
         void setMonitorProfileProvider(std::unique_ptr<MonitorProfileProvider> provider);
         void refreshDisplayProfile();
+        void showCrop(QSize source, CropEdges edges);
+        void clearCrop();
+        [[nodiscard]] std::optional<CropEdges> draftCrop() const noexcept { return crop_; }
 
     protected:
         void paintEvent(QPaintEvent* event) override;
+        void mousePressEvent(QMouseEvent* event) override;
+        void mouseMoveEvent(QMouseEvent* event) override;
+        void mouseReleaseEvent(QMouseEvent* event) override;
+        void resizeEvent(QResizeEvent* event) override;
 
     private:
+        [[nodiscard]] QSize compositionSize() const;
+        [[nodiscard]] QRectF inspectionPane() const;
+        [[nodiscard]] QRectF imageBounds() const;
+        [[nodiscard]] QRect inspectionRect() const;
+        [[nodiscard]] QPoint sourceEdge(QPointF point) const;
+        void setPreviewPixels(QImage image, const QString& placeholder,
+            std::shared_ptr<const WorkingPreview> canonical,
+            std::optional<imaging::InputProfileIdentity> input);
+        void discardInspection(bool wait);
+        void requestInspection();
+        [[nodiscard]] QRectF cropBounds() const;
+        struct CropDrag final {
+            QPoint start;
+            CropEdges initial;
+            int horizontal, vertical;
+            bool create;
+        };
+        std::optional<CropEdges> crop_;
+        std::optional<CropDrag> cropDrag_;
+        QSize cropSource_;
         void updateDisplay();
         struct DisplayState;
         std::unique_ptr<DisplayState> display_;

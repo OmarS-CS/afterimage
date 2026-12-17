@@ -79,6 +79,8 @@ The production change uses the existing cache identity and budgets, whole-file v
 
 ## Next phase review
 
+The targeted source-thumbnail responsiveness investigation is closed. Bounded-memory Bayer production qualification remains deferred. The next implementation phase is [Crop v1](crop.md).
+
 The Library already has import review, source and edited grids, culling states, persisted metadata facets, search, collections, and capture-date sorting. The Darkroom's persisted adjustments cover exposure, white balance, and the master tone curve. A non-destructive, variant-scoped crop would add a core editing capability for JPEG and RAW users. Decisions for review include the coordinate model after source orientation, exact pixel-boundary rules shared by preview and export, the histogram region, and whether the first controls include aspect-ratio presets. Existing recipes without a crop should preserve their pixel output.
 
 Bounded-memory Bayer production qualification would improve access to edited Grid tiles for some RAW files on x86. Its qualification evidence also shows a narrow memory margin and significant full-AHD runtime. That phase still needs live application headroom, cancellation, and contention qualification. A crop phase offers broader editing value and is the recommended next architectural review. Both RAW prototypes remain qualification-only.

@@ -490,7 +490,7 @@ namespace darkroom {
         constexpr std::string_view variantColumns
             = "id, photo_id, copy_number, exposure_tenths, recipe_version, "
               "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-              "master_curve_points, source_version, raw_source_mode, encoded_color_version";
+              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -505,11 +505,13 @@ namespace darkroom {
                 && version != RecipeVersion::MasterPointCurve) {
                 throw std::runtime_error("The variant has an unsupported render recipe version.");
             }
+            const auto crop = statement.columnText(12);
             return Variant { { *photoId, *id }, statement.columnInt64(2),
                 EditRecipe { ExposureAdjustment { statement.columnInt(3) }, version,
                     RenderedRgbGains {
                         statement.columnInt(5), statement.columnInt(6), statement.columnInt(7) },
-                    MasterToneCurve::fromText(statement.columnText(8)) },
+                    MasterToneCurve::fromText(statement.columnText(8)),
+                    crop.empty() ? std::nullopt : Crop::fromText(crop) },
                 { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
                     static_cast<RawSourceMode>(statement.columnInt(10)),
                     static_cast<EncodedColorVersion>(statement.columnInt(11)) } };
@@ -768,12 +770,12 @@ namespace darkroom {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode, encoded_color_version) "
+            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop) "
             "SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
             "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
-            "source_version, raw_source_mode, encoded_color_version "
+            "source_version, raw_source_mode, encoded_color_version, crop "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());
@@ -791,7 +793,8 @@ namespace darkroom {
         auto statement = database_.prepare(
             "UPDATE photo_variants SET exposure_tenths = ?2, recipe_version = ?3, "
             "rendered_red_thousandths = ?4, rendered_green_thousandths = ?5, "
-            "rendered_blue_thousandths = ?6, master_curve_points = ?7 WHERE id = ?1 RETURNING id;");
+            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8 "
+            "WHERE id = ?1 RETURNING id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
         statement.bindInt(3, static_cast<int>(recipe.version));
@@ -799,6 +802,7 @@ namespace darkroom {
         statement.bindInt(5, recipe.whiteBalance.green());
         statement.bindInt(6, recipe.whiteBalance.blue());
         statement.bindText(7, recipe.masterCurve.toText());
+        statement.bindText(8, recipe.crop ? recipe.crop->toText() : std::string {});
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.

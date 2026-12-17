@@ -1,0 +1,36 @@
+# Crop v1
+
+Crop belongs to the selected Variant. **Crop…** opens the full edited photograph with the current crop outlined. Drag inside a full-frame outline or outside an existing crop to draw a rectangle. Drag inside a smaller rectangle to move it, or drag its edges and corners to resize it. **Apply Crop** saves the draft and refreshes the composition. **Cancel** restores the committed view. **Reset Crop** removes the crop from the current Variant. A virtual copy takes the selected Variant’s saved crop as part of its recipe.
+
+The crop editor starts in Fit and also supports 100% native-pixel inspection. Hold the middle mouse button to pan without moving the crop. Apply and Cancel return to the fitted committed composition. [Preview navigation](preview-navigation.md)
+
+## Coordinates and compatibility
+
+The reference raster is the complete, upright raster of the selected source interpretation, before preview scaling. For native RAW it is the developed active image after demosaic and orientation. For JPEG it is the decoded image after EXIF orientation, including mirroring. A migrated RAW rendition uses its own complete, historically bounded raster. The crop stores integer pixel edges. Left and top are inclusive, and right and bottom are exclusive. The rectangle must include at least one pixel. A full-frame rectangle canonicalizes to an absent crop.
+
+The versioned crop component stores the upright reference width and height, four edges, the source interpretation and mode, the resolved Asset ID, and its SHA-256 revision. Schema 21 adds the component to the Variant row transactionally. Empty storage means identity and existing rows retain their recipe and source versions. Changes to a crop, tone curve, exposure, and white balance use the existing recipe save. Virtual copies copy the component in the same insert as the rest of the recipe.
+
+Geometry and revision must match the selected source. A replacement with different bytes requires a new crop even when its dimensions are identical. The conservative byte binding covers orientation changes and re-encoding. A crop made on a native source cannot authorize export from its companion or embedded rendition. An explicitly selected fallback can have a crop of its own after Reset Crop. Temporary proxies keep their existing uncommitted display and authorization policy. A mismatch leaves the saved recipe available for reset and the export action disabled. Export independently verifies the source bytes before publishing.
+
+## Rendering and Library Grid
+
+Source interpretation and orientation establish the reference raster. White balance, exposure, and curve evaluation are pointwise. The renderer can select their input spans and evaluate the retained pixels with the same math. It sends only the retained edited pixels to the committed histogram, area downsampler and output transform. The native export size equals the rectangle size. An explicit export maximum edge can reduce it using the existing resize policy. The JPEG keeps the existing ICC and baked-orientation behavior.
+
+Mouse movements only update the overlay. During a draft the histogram still measures the committed composition and export is unavailable. For managed JPEG and native RAW, entering crop on an uncropped preview can display the current pixels immediately. Reopening an existing crop builds an uncropped display proxy from the existing decoded raster. Native RAW crop-only interaction reuses the developed image. Migrated encoded previews that used scaled decoding read the complete rendition on first draft entry. Canceling restores their saved preview.
+
+A non-identity crop makes the default Variant eligible for the edited Grid thumbnail. Crop’s versioned serialization participates in the deterministic recipe fingerprint. Existing uncropped fingerprints and Source Thumbnail v1 keys stay valid. The edited render crops before area downsampling and publishes monitor-independent pixels using the existing cache. A failed or over-budget edited RAW thumbnail retains its source fallback. Both RAW renderer prototypes remain in the qualification harness.
+
+## Qualification
+
+The crop study uses an asymmetric gradient fixture with a mirrored landscape JPEG and a rotated portrait JPEG. A separately oriented reference supplies the expected working pixels. It checks edge-aligned and single-pixel bounds, a rotated Bayer DNG, combined edits, committed histogram counts, native export dimensions and ICC, and source hashes. The UI study covers drawing, moving, resizing, cancellation, failed persistence, reset, source replacement, and catalog switches. It temporarily hides a synthetic RAW during crop Apply and draft reopen to establish that these operations reuse developed pixels.
+
+Run `darkroom-qt-shell-test -platform offscreen --crop-study [existing-screenshot-directory]` for the isolated interaction measurement. The larger study develops a 1,602 × 960 synthetic Bayer RAW. Process working-set high-water readings include the reference renders and fixture setup. They are not allocation measurements for crop alone. [Compatibility results](testing.md#crop-v1)
+
+Three isolated runs per Windows 11 Release build produced the following medians. Apply includes the catalog save and return to an export-ready preview.
+
+| Build | 80 drag updates and paints | JPEG Apply | Native RAW Apply | Native RAW draft reopen | Peak working set before / after RAW crop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 | 91 ms | 28 ms | 138 ms | 171 ms | 91.2 / 91.2 MiB |
+| x86 | 96 ms | 43 ms | 233 ms | 296 ms | 88.9 / 88.9 MiB |
+
+The working-set peak stayed at its previous high-water mark in every run. Reopening an existing crop evaluates a full-frame display proxy, so its latency depends on retained raster size and active edits. The study establishes responsiveness for the synthetic fixture. Larger RAW files were outside the timing sample.

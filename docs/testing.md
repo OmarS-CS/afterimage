@@ -422,3 +422,27 @@ The initial concurrent Windows Release runs passed the backend tests and Qt smok
 | Windows 11, MSVC v142, x64 and x86 Debug | 210 tests passed per build |
 | Ubuntu 24.04 x64, GCC 13, Debug and Release | 211 tests passed per build |
 | Windows 7 SP1 x64, using the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 208 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Crop v1
+
+The backend suite checks schema 20 migration, geometry validation, the full-frame identity, and independent Variant copies. The lifecycle suite exercises a source-relative crop through the renderer, histogram, JPEG export, editing controls and edited-thumbnail cache. Reference fixtures cover mirrored and rotated JPEGs and oriented Bayer RAW. The crop study times mouse movement and repaint, apply through preview readiness, and reopening a native crop. [Coordinate contract and study command](crop.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 and x86, MSVC v142, Debug and Release | 212 tests passed per build |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 213 tests passed per build |
+| Windows 7 SP1 x64 using the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 210 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+## Preview Navigation v1
+
+The lifecycle check compares actual 100% paints with a full-render reference and checks native pan bounds, resize, monitor changes, proxy rejection, and exact crop edges at 100%. It also saves a panned crop through the Darkroom controls and checks navigation reset on a Variant change. `--navigation-geometry` runs the pixel comparison independently at a chosen `QT_SCALE_FACTOR`. [Navigation usage and qualification](preview-navigation.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 and x86, MSVC v142, Debug and Release | 212 tests passed per build |
+| Windows 7 SP1 x64 with the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 210 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 213 tests passed per build |
+
+The four device scales 1×, 1.25×, 1.5×, and 2× passed the isolated pixel comparisons on both Windows Release architectures.
+
+The first GCC builds exposed a missing direct `<cmath>` include in the viewport geometry code. Both Ubuntu configurations were rebuilt and passed after the include was added.

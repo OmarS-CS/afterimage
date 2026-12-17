@@ -1,6 +1,7 @@
 #pragma once
 
 #include "exposure_adjustment.hpp"
+#include "crop.hpp"
 #include "master_tone_curve.hpp"
 #include "rendered_rgb_gains.hpp"
 
@@ -15,11 +16,13 @@ namespace darkroom {
         RecipeVersion version { RecipeVersion::MasterPointCurve };
         RenderedRgbGains whiteBalance {};
         MasterToneCurve masterCurve {};
+        std::optional<Crop> crop {};
 
         friend bool operator==(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
         {
             return lhs.version == rhs.version && lhs.exposure.tenths() == rhs.exposure.tenths()
-                && lhs.whiteBalance == rhs.whiteBalance && lhs.masterCurve == rhs.masterCurve;
+                && lhs.whiteBalance == rhs.whiteBalance && lhs.masterCurve == rhs.masterCurve
+                && lhs.crop == rhs.crop;
         }
 
         friend bool operator!=(const EditRecipe& lhs, const EditRecipe& rhs) noexcept

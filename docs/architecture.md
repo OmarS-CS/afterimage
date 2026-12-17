@@ -26,6 +26,10 @@ The Library metadata filters query catalog snapshots through the Qt-free reposit
 
 The Qt-free color adapter owns the pinned LittleCMS transforms. New encoded RGB source interpretation converts decoded pixels into linear ROMM RGB. Native RAW enters in the same working space. The worker retains the edited float preview for destination conversion and measures the authoritative histogram before the preview downscale. Monitor association and cached ICC transforms live in the view. Export uses its own output configuration and reads the same edit semantics in float scanlines. [Color management](color-management.md)
 
+The Variant recipe can select a rectangle on its complete upright raster. Crop records bind those coordinates to the resolved source revision and interpretation. The shared renderer processes only retained spans for histogram and output, and the crop overlay uses the view's displayed image rectangle. An asynchronous draft display reuses the decoded source where available. The committed preview, histogram, and recipe stay available for cancellation. [Crop v1](crop.md)
+
+Fit uses the display preview. At 100%, a bounded monitor-correct region comes from the current decoded or developed raster through the same edit evaluator. Viewport navigation tracks its own zoom, pan, and region validity. The display worker uses a source snapshot and releases obsolete work on selection changes. [Preview navigation](preview-navigation.md)
+
 Descriptive search uses the Library's paged repository query and shared Unicode normalization. SQLite registers a Darkroom FTS5 tokenizer and indexes a rebuildable projection of resolved Photo metadata. Search and facets combine their evaluation states before returning matches and incomplete counts. [Descriptive search](descriptive-search.md)
 
 Manual collection scope is an optional constraint on the same repository query. Membership writes use the catalog transaction boundary and affect only Library organization. [Manual collections](manual-collections.md)

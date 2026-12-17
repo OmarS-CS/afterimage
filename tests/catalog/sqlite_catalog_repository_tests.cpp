@@ -58,6 +58,36 @@ TEST(SqliteCatalogRepositoryTests, PhotoRoundTrips)
     EXPECT_EQ(loaded->pickState(), PickState::Picked);
 }
 
+TEST(SqliteCatalogRepositoryTests, CropGeometryAndVariantSnapshots)
+{
+    SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
+    const Photo photo { PhotoId::generate() };
+    const auto asset = makePrimaryAsset(photo.id());
+    repository.addPhotoWithAssets(photo, { asset });
+    const auto variant = repository.findVariantsForPhoto(photo.id()).front();
+    const auto digest = asset.fingerprint().contentHash;
+    EXPECT_FALSE(Crop::forSource({ 0, 0, 19, 11 }, 19, 11, asset.id(), digest, {}));
+    EXPECT_THROW((Crop::forSource({ 0, 0, 20, 11 }, 19, 11, asset.id(), digest, {})),
+        std::invalid_argument);
+    EXPECT_THROW((Crop::forSource({ 3, 4, 3, 5 }, 19, 11, asset.id(), digest, {})),
+        std::invalid_argument);
+    EXPECT_THROW((Crop::fromText("2:")), std::invalid_argument);
+    auto recipe = variant.recipe;
+    recipe.exposure = ExposureAdjustment { 7 };
+    recipe.crop = Crop::forSource({ 18, 10, 19, 11 }, 19, 11, asset.id(), digest, variant.source);
+    ASSERT_TRUE(recipe.crop);
+    EXPECT_EQ(Crop::fromText(recipe.crop->toText()), recipe.crop);
+    ASSERT_TRUE(repository.setVariantRecipe(variant.key.id, recipe));
+    const auto copy = repository.createVirtualCopy(variant.key.id);
+    ASSERT_TRUE(copy);
+    EXPECT_EQ(copy->recipe, recipe);
+    auto reset = recipe;
+    reset.crop.reset();
+    ASSERT_TRUE(repository.setVariantRecipe(copy->key.id, reset));
+    EXPECT_EQ(repository.findVariant(copy->key.id)->recipe, reset);
+    EXPECT_EQ(repository.findVariant(variant.key.id)->recipe, recipe);
+}
+
 TEST(SqliteCatalogRepositoryTests, CullingUpdatesOnlyTheRequestedFields)
 {
     SqliteCatalogRepository repository { SqliteDatabase::inMemory() };
