@@ -1067,16 +1067,45 @@ namespace darkroom::frontend {
         cropDrag_.reset();
         setCursor(Qt::CrossCursor);
         update();
+        if (cropChanged_)
+            cropChanged_();
     }
 
     void PhotoPreviewView::clearCrop()
     {
+        const bool hadCrop = crop_.has_value();
         if (crop_)
             resetNavigation();
         crop_.reset();
+        cropSource_ = {};
         cropDrag_.reset();
         unsetCursor();
         update();
+        if (hadCrop && cropChanged_)
+            cropChanged_();
+    }
+
+    void PhotoPreviewView::setCropChanged(std::function<void()> callback)
+    {
+        cropChanged_ = std::move(callback);
+    }
+
+    void PhotoPreviewView::setDraftCrop(CropEdges edges)
+    {
+        // A numerical adjustment starts from the current draft, even if a
+        // mouse drag had previously captured different starting coordinates.
+        cropDrag_.reset();
+        changeDraftCrop(edges);
+    }
+
+    void PhotoPreviewView::changeDraftCrop(CropEdges edges)
+    {
+        if (!crop_ || *crop_ == edges || !edges.fits(cropSource_.width(), cropSource_.height()))
+            return;
+        crop_ = edges;
+        update();
+        if (cropChanged_)
+            cropChanged_();
     }
 
     QRectF PhotoPreviewView::cropBounds() const
@@ -1180,10 +1209,7 @@ namespace darkroom::frontend {
             if (drag.vertical > 0)
                 next.bottom = std::max(point.y(), next.top + 1);
         }
-        if (next.fits(cropSource_.width(), cropSource_.height())) {
-            crop_ = next;
-            update();
-        }
+        changeDraftCrop(next);
         event->accept();
     }
 

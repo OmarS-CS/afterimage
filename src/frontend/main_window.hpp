@@ -116,6 +116,7 @@ namespace darkroom::frontend {
         void finishCrop(bool apply);
         void clearCropDraft();
         void resetCrop();
+        void syncCropControls();
         void applyRecipe(EditRecipe recipe);
         void saveRecipe();
         void closeIfReady();
@@ -180,11 +181,16 @@ namespace darkroom::frontend {
         QDoubleSpinBox* exposureInput_;
         std::array<QDoubleSpinBox*, 3> renderedRgbGainInputs_ {};
         QPushButton* masterCurveButton_;
+        QPushButton* fitPreviewButton_ { nullptr };
         QPushButton* cropButton_ { nullptr };
         QPushButton* applyCropButton_ { nullptr };
         QPushButton* cancelCropButton_ { nullptr };
         QPushButton* resetCropButton_ { nullptr };
+        QPushButton* fullFrameCropButton_ { nullptr };
         QLabel* cropStatus_ { nullptr };
+        QWidget* cropPrecisionControls_ { nullptr };
+        std::array<QSpinBox*, 4> cropEdgeInputs_ {};
+        QLabel* cropDimensions_ { nullptr };
         QWidget* whiteBalanceControls_ { nullptr };
         QWidget* exportOptionsControls_ { nullptr };
         QPushButton* exportJpegButton_;

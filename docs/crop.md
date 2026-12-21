@@ -4,6 +4,14 @@ Crop belongs to the selected Variant. **Crop…** opens the full edited photogra
 
 The crop editor starts in Fit and also supports 100% native-pixel inspection. Hold the middle mouse button to pan without moving the crop. Apply and Cancel return to the fitted committed composition. [Preview navigation](preview-navigation.md)
 
+## Precision and keyboard controls
+
+Tab to **Crop…** and press Space. Once the full image is ready, focus moves to the Left edge field. The four edge fields report the full upright source's pixel-edge coordinates. Use Up or Down for a one-pixel nudge. Type an integer directly and commit it with Enter or Tab. Each field limits its value against the corresponding source boundary and opposite edge. The other three edges stay fixed. Invalid entry returns to the previous valid value, and the width and height readout follows the draft.
+
+Mouse drawing, dragging, and resizing update the same four values. **Full Frame** restores the whole draft image. Tab through the edge controls and buttons to **Apply Crop** or **Cancel**, then press Space. **Reset Crop** remains available in the committed view and removes the saved crop from the selected Variant. Full Frame followed by Apply also saves the identity crop. Standard field focus determines whether keys edit an edge or activate a button.
+
+Precision changes repaint the crop overlay and update the controls. They reuse the current display and developed raster, including when native inspection is active. The saved recipe, committed histogram and export restriction follow the existing draft lifecycle.
+
 ## Coordinates and compatibility
 
 The reference raster is the complete, upright raster of the selected source interpretation, before preview scaling. For native RAW it is the developed active image after demosaic and orientation. For JPEG it is the decoded image after EXIF orientation, including mirroring. A migrated RAW rendition uses its own complete, historically bounded raster. The crop stores integer pixel edges. Left and top are inclusive, and right and bottom are exclusive. The rectangle must include at least one pixel. A full-frame rectangle canonicalizes to an absent crop.
@@ -34,3 +42,16 @@ Three isolated runs per Windows 11 Release build produced the following medians.
 | x86 | 96 ms | 43 ms | 233 ms | 296 ms | 88.9 / 88.9 MiB |
 
 The working-set peak stayed at its previous high-water mark in every run. Reopening an existing crop evaluates a full-frame display proxy, so its latency depends on retained raster size and active edits. The study establishes responsiveness for the synthetic fixture. Larger RAW files were outside the timing sample.
+
+### Precision interaction qualification
+
+The extended crop study drives the standard controls with Tab, Space, arrow keys and numeric key events. It checks dynamic ranges, invalid text, a single-pixel composition, Full Frame, mouse-to-field synchronization, field-to-draft synchronization, and keyboard Apply, Cancel and Reset. It saves a panned crop at 100%, edits a virtual copy independently, and checks exact exported dimensions for the rotated JPEG and oriented RAW. A SQL audit around the mirrored JPEG keyboard draft counts recipe updates. It observed zero.
+
+The RAW study hides the synthetic source after development, then performs 100 pairs of single-pixel nudges and immediate overlay paints at 100% on the 1602 × 960 Bayer fixture. The committed histogram and recipe, working preview, and inspection job count stay the same throughout the adjustments.
+
+| Windows 11 Release at 1× | 200 keyboard nudges and paints | Inspection jobs during nudges | Process peak before / after |
+| --- | ---: | ---: | ---: |
+| x64 | 123–235 ms | 0 | 94.2–94.5 MiB, unchanged |
+| x86 | 139–246 ms | 0 | 91.5–91.8 MiB, unchanged |
+
+These ranges cover two isolated runs per architecture and include the preceding fixture preparation in their process high-water marks. The exact keyboard geometry was also exercised at 1.25×, 1.5×, and 2× display scale on both Windows Release architectures. [Precision compatibility results](testing.md#crop-v1-precision-and-keyboard-accessibility)

@@ -446,3 +446,20 @@ The lifecycle check compares actual 100% paints with a full-render reference and
 The four device scales 1×, 1.25×, 1.5×, and 2× passed the isolated pixel comparisons on both Windows Release architectures.
 
 The first GCC builds exposed a missing direct `<cmath>` include in the viewport geometry code. Both Ubuntu configurations were rebuilt and passed after the include was added.
+
+## Crop v1 Precision and Keyboard Accessibility
+
+The lifecycle fixture tests actual keyboard focus and key events, numerical and mouse synchronization, invalid input, dynamic limits, one-pixel crops, Full Frame, and keyboard-only draft creation, Apply, Cancel and Reset. It saves exact panned crop edges at 100%, verifies independent Variant edits, and exports precisely cropped rotated JPEG and oriented RAW rasters. A SQL audit verifies zero recipe updates during a keyboard draft. The hidden-source RAW study checks retained working pixels and inspection job count during precision adjustments. [Interaction and measurements](crop.md#precision-interaction-qualification)
+
+The isolated `--crop-study` and `--navigation-geometry` runs exercise the precision changes and existing reference display mapping at display scales 1×, 1.25×, 1.5× and 2×.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 212 tests passed after rebuilding the corrected lifecycle fixture |
+| Windows 11 x64, MSVC v142, Debug | 212 tests passed |
+| Windows 11 x86, MSVC v142, Release | 212 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 212 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 213 tests passed per build |
+| Windows 7 SP1 x64, using the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 210 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed on the final runtime sweep |
+
+The initial Windows x64 Release sweep exposed a viewport-dependent assumption in the lifecycle fixture. A second drag could produce slightly different source edges after a layout change. The test now compares Apply with the actual draft immediately before committing it. All six build configurations passed with the corrected test. The first Windows 7 run passed with the preceding test fixture and the same production binaries. The next host test run passed with the rebuilt fixture, then SSH reported a permission error before Windows 7 staging. The authorized retry passed the complete host and guest checks with the final binaries.

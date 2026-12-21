@@ -157,7 +157,10 @@ namespace darkroom::frontend {
         void refreshDisplayProfile();
         void showCrop(QSize source, CropEdges edges);
         void clearCrop();
+        void setCropChanged(std::function<void()> callback);
+        void setDraftCrop(CropEdges edges);
         [[nodiscard]] std::optional<CropEdges> draftCrop() const noexcept { return crop_; }
+        [[nodiscard]] QSize cropReferenceSize() const noexcept { return cropSource_; }
 
     protected:
         void paintEvent(QPaintEvent* event) override;
@@ -178,6 +181,7 @@ namespace darkroom::frontend {
         void discardInspection(bool wait);
         void requestInspection();
         [[nodiscard]] QRectF cropBounds() const;
+        void changeDraftCrop(CropEdges edges);
         struct CropDrag final {
             QPoint start;
             CropEdges initial;
@@ -187,6 +191,7 @@ namespace darkroom::frontend {
         std::optional<CropEdges> crop_;
         std::optional<CropDrag> cropDrag_;
         QSize cropSource_;
+        std::function<void()> cropChanged_;
         void updateDisplay();
         struct DisplayState;
         std::unique_ptr<DisplayState> display_;

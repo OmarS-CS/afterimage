@@ -1,4 +1,5 @@
 #include "frontend/main_window.hpp"
+#include "frontend/asset_metadata_view.hpp"
 #include "frontend/catalog_photo_model.hpp"
 #include "frontend/edited_thumbnail.hpp"
 #include "frontend/export_file.hpp"
@@ -5062,7 +5063,9 @@ namespace {
             }
         };
         std::optional<PhotoId> uiPhoto;
+        std::optional<PhotoId> rotatedPhoto;
         QString uiPath;
+        QString rotatedPath;
         for (const int orientation : { 2, 6 }) {
             const auto name = root.filePath(QStringLiteral("crop-orientation-%1.jpg").arg(orientation));
             auto original = bytes;
@@ -5111,6 +5114,10 @@ namespace {
                 uiPath = name;
                 library->setVariantRecipe(library->variantsForPhoto(id).front().key.id, edits);
             }
+            else {
+                rotatedPhoto = id;
+                rotatedPath = name;
+            }
         }
 
         const auto rawPath = root.filePath(QStringLiteral("crop-native.dng"));
@@ -5156,6 +5163,7 @@ namespace {
                 if (model->photoAt(index)->photo.id() == photo)
                     list->setCurrentIndex(index);
             }
+            list->setFocus(Qt::OtherFocusReason);
         };
         select(*uiPhoto);
         const auto button = [&](const char* name) { return window.findChild<QPushButton*>(QString::fromLatin1(name)); };
@@ -5167,6 +5175,57 @@ namespace {
         auto* exportButton = button("exportJpeg");
         auto* view = dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>(QStringLiteral("photoPreview")));
         auto* histogram = dynamic_cast<PhotoHistogramView*>(window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        const std::array<QSpinBox*, 4> precision {
+            window.findChild<QSpinBox*>(QStringLiteral("cropLeft")),
+            window.findChild<QSpinBox*>(QStringLiteral("cropTop")),
+            window.findChild<QSpinBox*>(QStringLiteral("cropRight")),
+            window.findChild<QSpinBox*>(QStringLiteral("cropBottom")) };
+        auto* dimensions = window.findChild<QLabel*>(QStringLiteral("cropDimensions"));
+        auto* fullFrame = button("cropFullFrame");
+        check(dimensions && fullFrame && std::all_of(precision.begin(), precision.end(),
+            [](auto* input) { return input != nullptr; }), "The crop precision controls are missing.");
+        const auto key = [](int code, QString text = {}, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            auto* focused = QApplication::focusWidget();
+            if (!focused)
+                std::cerr << "No focus before sending key " << code << '\n';
+            check(focused, "The keyboard fixture lost focus.");
+            QKeyEvent down(QEvent::KeyPress, code, modifiers, text);
+            QKeyEvent up(QEvent::KeyRelease, code, modifiers, text);
+            QApplication::sendEvent(focused, &down);
+            QApplication::sendEvent(focused, &up);
+        };
+        const auto focusIs = [](QWidget* widget) {
+            auto* focused = QApplication::focusWidget();
+            return focused == widget || (focused && widget->isAncestorOf(focused));
+        };
+        const auto tabTo = [&](QWidget* widget) {
+            for (int i = 0; i < 100 && !focusIs(widget); ++i) {
+                if (!QApplication::focusWidget())
+                    std::cerr << "No focus while navigating to " << widget->objectName().toStdString() << '\n';
+                key(Qt::Key_Tab);
+            }
+            check(focusIs(widget), "A crop control was unreachable by Tab.");
+        };
+        const auto activate = [&](QPushButton* control) {
+            tabTo(control);
+            key(Qt::Key_Space, QStringLiteral(" "));
+        };
+        const auto enterEdge = [&](std::size_t index, int value) {
+            tabTo(precision[index]);
+            key(Qt::Key_A, QStringLiteral("a"), Qt::ControlModifier);
+            for (const auto digit : QString::number(value))
+                key(Qt::Key_0 + digit.digitValue(), QString(digit));
+            key(Qt::Key_Return);
+        };
+        const auto checkEdges = [&](CropEdges expected) {
+            const std::array<int, 4> values { expected.left, expected.top, expected.right, expected.bottom };
+            check(view->draftCrop() == expected, "Precision controls selected incorrect source pixel edges.");
+            for (std::size_t i = 0; i < values.size(); ++i)
+                check(precision[i]->value() == values[i], "Numeric edges drifted from the preview draft.");
+            check(dimensions->text() == QStringLiteral("%1 x %2 px")
+                .arg(expected.right - expected.left).arg(expected.bottom - expected.top),
+                "The displayed crop dimensions are incorrect.");
+        };
         const auto original = readFixture(uiPath);
         const auto id = library->variantsForPhoto(*uiPhoto).front().key.id;
         waitFor([&] { return begin->isEnabled(); }, "Crop mode was unavailable.");
@@ -5207,11 +5266,76 @@ namespace {
             mouse(QEvent::MouseButtonRelease, end);
             return timer.nsecsElapsed() / 1e6;
         };
+        window.activateWindow();
+        list->setFocus();
+        auto* metadataStatus = window.findChild<QLabel*>(QStringLiteral("assetMetadataStatus"));
+        auto* metadata = metadataStatus
+            ? dynamic_cast<AssetMetadataView*>(metadataStatus->parentWidget()) : nullptr;
+        check(metadata, "The crop fixture did not expose its metadata view.");
+        waitFor([&] { return !metadata->discoveryRunning(); },
+            "Metadata discovery did not settle before the recipe write audit.");
+        SqliteDatabase audit(nativePath(catalog));
+        audit.execute("CREATE TABLE precision_writes(count INTEGER NOT NULL);"
+                      "INSERT INTO precision_writes VALUES(0);"
+                      "CREATE TRIGGER audit_precision AFTER UPDATE OF crop ON photo_variants "
+                      "BEGIN UPDATE precision_writes SET count = count + 1; END;");
+        activate(begin);
+        check(focusIs(precision.front()), "Crop did not focus the first edge.");
+        checkEdges({ 0, 0, 401, 251 });
+        for (std::size_t i = 0; i < precision.size(); ++i) {
+            tabTo(precision[i]);
+            key(i < 2 ? Qt::Key_Up : Qt::Key_Down);
+        }
+        checkEdges({ 1, 1, 400, 250 });
+        enterEdge(0, 37);
+        enterEdge(1, 19);
+        enterEdge(2, 312);
+        enterEdge(3, 201);
+        checkEdges({ 37, 19, 312, 201 });
+        auto* edgeText = precision[3]->findChild<QLineEdit*>();
+        check(edgeText, "The standard edge spin box has no text editor.");
+        edgeText->setText(QStringLiteral("9999"));
+        key(Qt::Key_Return);
+        checkEdges({ 37, 19, 312, 201 });
+        key(Qt::Key_A, QStringLiteral("a"), Qt::ControlModifier);
+        key(Qt::Key_X, QStringLiteral("x"));
+        key(Qt::Key_Return);
+        checkEdges({ 37, 19, 312, 201 });
+        activate(fullFrame);
+        checkEdges({ 0, 0, 401, 251 });
+        enterEdge(0, 400);
+        enterEdge(1, 250);
+        checkEdges({ 400, 250, 401, 251 });
+        // Each inward adjustment is blocked at the single-pixel limit.
+        for (std::size_t i = 0; i < precision.size(); ++i) {
+            tabTo(precision[i]);
+            key(i < 2 ? Qt::Key_Up : Qt::Key_Down);
+            checkEdges({ 400, 250, 401, 251 });
+        }
+        check(!exportButton->isEnabled() && library->variant(id).recipe == edits
+                && histogram->histogram().totalPixels == originalCount,
+            "Keyboard draft changes affected saved edits, histogram or export.");
+        activate(cancel);
+        waitFor([&] { return !view->draftCrop() && !precision.front()->isVisible()
+                && exportButton->isEnabled(); }, "Keyboard Cancel did not restore the committed preview.");
+        {
+            auto writes = audit.prepare("SELECT count FROM precision_writes;");
+            check(writes.step() && writes.columnInt(0) == 0,
+                "The keyboard draft attempted to persist the recipe.");
+        }
+        audit.execute("DROP TRIGGER audit_precision; DROP TABLE precision_writes;");
+
         begin->click();
         check(!view->nativeZoom(), "MainWindow entered a crop draft at 100%.");
         const auto dragMs = drag(true);
-        const auto edges = *view->draftCrop();
-        check(!edges.fullFrame(401, 251) && !exportButton->isEnabled()
+        const auto dragEdges = *view->draftCrop();
+        checkEdges(dragEdges);
+        tabTo(precision[2]);
+        key(Qt::Key_Up);
+        checkEdges({ dragEdges.left, dragEdges.top, dragEdges.right + 1, dragEdges.bottom });
+        key(Qt::Key_Down);
+        checkEdges(dragEdges);
+        check(!dragEdges.fullFrame(401, 251) && !exportButton->isEnabled()
                 && histogram->histogram().totalPixels == originalCount && !library->variant(id).recipe.crop,
             "The draft modified saved state, histogram, or export authorization.");
         cancel->click();
@@ -5219,6 +5343,10 @@ namespace {
             "Cancelling crop changed the committed preview or left it zoomed.");
         begin->click();
         drag(false);
+        // The viewport can resize while the rest of the lifecycle fixture settles.
+        // Apply must preserve the current draft, including its exact numeric edges.
+        const auto edges = *view->draftCrop();
+        checkEdges(edges);
         const auto capture = [&](const QString& name) {
             if (!screenshots.isEmpty())
                 check(window.grab().save(QDir(screenshots).filePath(name)), "Could not save crop screenshot.");
@@ -5226,7 +5354,7 @@ namespace {
         capture(QStringLiteral("crop-editing.png"));
         QElapsedTimer timer;
         timer.start();
-        apply->click();
+        activate(apply);
         waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.crop; },
             "The applied crop did not become authoritative.");
         const auto applyMs = timer.nsecsElapsed() / 1e6;
@@ -5259,6 +5387,7 @@ namespace {
         mouse(QEvent::MouseButtonPress, corner);
         mouse(QEvent::MouseButtonRelease, corner + QPoint(14, 7));
         const auto resized = *view->draftCrop();
+        checkEdges(resized);
         check(resized.left > edges.left && resized.top > edges.top && resized.right == edges.right
                 && resized.bottom == edges.bottom, "Resizing the crop moved the opposite edge.");
         {
@@ -5287,14 +5416,14 @@ namespace {
         check(!exportButton->isEnabled() && library->variant(id).recipe == saved,
             "A stale crop became exportable or changed the saved recipe.");
         writeFixture(uiPath, original);
-        reset->click();
+        activate(reset);
         waitFor([&] { return exportButton->isEnabled() && !library->variant(id).recipe.crop; },
             "Reset did not restore an uncropped preview.");
         check(library->variant(id).recipe == edits && readFixture(uiPath) == original,
             "Reset changed other edits or the original.");
         const auto minimum = view->minimumSize();
         const auto maximum = view->maximumSize();
-        view->setFixedSize(231, 151);
+        view->setFixedSize(161, 111);
         begin->click();
         nativeZoom->click();
         waitFor([&] { return view->inspectionReady(); }, "The panned crop fixture did not zoom.");
@@ -5307,17 +5436,31 @@ namespace {
         const auto paneCorner = view->contentsRect().topLeft() + offset;
         const auto sourceOrigin = QPointF(qCeil(paneCorner.x() * dpr), qCeil(paneCorner.y() * dpr)) / dpr
             - QPointF(offset);
-        // Both axes overflow at the default display scale used by the lifecycle fixture.
+        // Both axes overflow throughout the qualified 1x to 2x display scales.
         if (view->contentsRect().width() * dpr < 401 && view->contentsRect().height() * dpr < 251) {
             sendPreviewMouse(*view, QEvent::MouseButtonPress,
                 sourceOrigin + QPointF(31, 28) / dpr, Qt::LeftButton);
             sendPreviewMouse(*view, QEvent::MouseButtonRelease,
                 sourceOrigin + QPointF(123, 107) / dpr, Qt::LeftButton);
-            apply->click();
+            checkEdges({ 31, 28, 123, 107 });
+            const auto inspected = view->inspectionRenderCount();
+            tabTo(precision[0]);
+            key(Qt::Key_Up);
+            tabTo(precision[1]);
+            key(Qt::Key_Down);
+            tabTo(precision[2]);
+            key(Qt::Key_Up);
+            tabTo(precision[3]);
+            key(Qt::Key_Down);
+            checkEdges({ 32, 27, 124, 106 });
+            check(view->nativeZoom() && view->inspectionRenderCount() == inspected,
+                "Numerical changes at 100% requested a new inspection render.");
+            activate(apply);
             waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.crop; },
                 "The panned crop was not saved.");
-            check(library->variant(id).recipe.crop->edges() == CropEdges { 31, 28, 123, 107 }
+            check(library->variant(id).recipe.crop->edges() == CropEdges { 32, 27, 124, 106 }
                     && !view->nativeZoom(), "Apply saved the wrong panned pixel edges or kept 100%.");
+            const auto originalVariant = library->variant(id).recipe;
             nativeZoom->click();
             check(view->nativeZoom(), "Could not inspect the committed crop before switching variants.");
             button("createVirtualCopy")->click();
@@ -5325,11 +5468,62 @@ namespace {
                 "The copied crop did not become authoritative.");
             check(!view->nativeZoom() && readFixture(uiPath) == original,
                 "A Variant change kept zoom or navigation changed the original.");
+            const auto copyId = library->variantsForPhoto(*uiPhoto).back().key.id;
+            activate(begin);
+            waitFor([&] { return apply->isEnabled(); }, "The virtual copy precision editor did not open.");
+            checkEdges({ 32, 27, 124, 106 });
+            enterEdge(0, 33);
+            checkEdges({ 33, 27, 124, 106 });
+            check(library->variant(copyId).recipe == originalVariant
+                    && library->variant(id).recipe == originalVariant,
+                "The precision draft changed a committed Variant.");
+            activate(apply);
+            waitFor([&] { return exportButton->isEnabled()
+                    && library->variant(copyId).recipe.crop
+                    && library->variant(copyId).recipe.crop->edges().left == 33; },
+                "The virtual copy precision crop did not save.");
+            check(library->variant(id).recipe == originalVariant,
+                "Precision editing a virtual copy changed the default Variant.");
+            activate(reset);
+            waitFor([&] { return exportButton->isEnabled() && !library->variant(copyId).recipe.crop; },
+                "Keyboard Reset did not remove the virtual copy crop.");
+            check(library->variant(id).recipe == originalVariant,
+                "Keyboard Reset changed the default Variant.");
         }
         else
             cancel->click();
         view->setMinimumSize(minimum);
         view->setMaximumSize(maximum);
+        select(*rotatedPhoto);
+        waitFor([&] { return begin->isEnabled() && view->image().size() == QSize(251, 401); },
+            "The rotated JPEG precision fixture did not load.");
+        const auto rotatedOriginal = readFixture(rotatedPath);
+        const auto rotatedId = library->variantsForPhoto(*rotatedPhoto).front().key.id;
+        activate(begin);
+        checkEdges({ 0, 0, 251, 401 });
+        enterEdge(0, 17);
+        enterEdge(1, 23);
+        enterEdge(2, 77);
+        enterEdge(3, 84);
+        checkEdges({ 17, 23, 77, 84 });
+        activate(apply);
+        waitFor([&] { return exportButton->isEnabled() && library->variant(rotatedId).recipe.crop; },
+            "Keyboard-only crop creation did not save the rotated JPEG.");
+        const auto rotatedRecipe = library->variant(rotatedId).recipe;
+        const auto rotatedAssets = library->assetsForPhoto(*rotatedPhoto);
+        const auto rotatedSource = readPhotoForExport(rotatedAssets, rotatedRecipe);
+        const auto rotatedOutput = root.filePath(QStringLiteral("crop-precision-rotated.jpg"));
+        check(rotatedRecipe.crop->edges() == CropEdges { 17, 23, 77, 84 }
+                && histogram->histogram().totalPixels == 60 * 61
+                && rotatedSource.source
+                && exportPhotoJpeg(rotatedAssets, rotatedRecipe, *rotatedSource.source,
+                       nativePath(rotatedOutput)) == JpegExportResult::Published
+                && QImage(rotatedOutput).size() == QSize(60, 61),
+            "The keyboard crop did not export the exact upright JPEG dimensions.");
+        activate(reset);
+        waitFor([&] { return exportButton->isEnabled() && !library->variant(rotatedId).recipe.crop; },
+            "Keyboard Reset did not restore the rotated JPEG.");
+        check(readFixture(rotatedPath) == rotatedOriginal, "Precision cropping changed the original JPEG.");
         select(rawPhoto);
         waitFor([&] { return begin->isEnabled() && histogram->histogram().totalPixels
                     == static_cast<std::uint64_t>(rawWidth) * rawHeight; },
@@ -5337,26 +5531,66 @@ namespace {
         const auto beforeRawCropPeak = peakWorkingSetMiB();
         const auto parked = root.filePath(QStringLiteral("crop-native-parked.dng"));
         check(QFile::rename(rawPath, parked), "Could not temporarily hide the synthetic RAW.");
-        begin->click();
-        drag(false);
+        activate(begin);
+        checkEdges({ 0, 0, rawHeight, rawWidth });
+        activate(nativeZoom);
+        waitFor([&] { return view->inspectionReady(); }, "The native RAW precision editor did not zoom.");
+        const auto draftWorking = view->workingPreview();
+        const auto rawInspection = view->inspectionRenderCount();
+        const auto rawId = library->variantsForPhoto(rawPhoto).front().key.id;
+        const auto rawOriginalRecipe = library->variant(rawId).recipe;
+        enterEdge(0, rawEdges.left);
+        enterEdge(1, rawEdges.top);
+        enterEdge(2, rawEdges.right);
+        enterEdge(3, rawEdges.bottom);
+        checkEdges(rawEdges);
+        tabTo(precision[0]);
+        QElapsedTimer precisionTimer;
+        const auto beforePrecisionPeak = peakWorkingSetMiB();
+        precisionTimer.start();
+        for (int nudge = 0; nudge < 100; ++nudge) {
+            key(Qt::Key_Up);
+            view->repaint();
+            key(Qt::Key_Down);
+            view->repaint();
+        }
+        const auto precisionMs = precisionTimer.nsecsElapsed() / 1e6;
+        const auto afterPrecisionPeak = peakWorkingSetMiB();
+        checkEdges(rawEdges);
+        check(view->workingPreview() == draftWorking && view->inspectionRenderCount() == rawInspection
+                && library->variant(rawId).recipe == rawOriginalRecipe
+                && histogram->histogram().totalPixels == static_cast<std::uint64_t>(rawWidth) * rawHeight
+                && !exportButton->isEnabled(),
+            "RAW precision adjustments requested rendering or changed the committed composition.");
         timer.restart();
-        apply->click();
+        activate(apply);
         waitFor([&] {
             return exportButton->isEnabled() && library->variantsForPhoto(rawPhoto).front().recipe.crop;
         }, "A crop-only edit tried to redevelop the hidden RAW.");
         const auto rawApplyMs = timer.nsecsElapsed() / 1e6;
         timer.restart();
-        begin->click();
+        activate(begin);
         waitFor([&] { return apply->isEnabled(); }, "Reopening the native draft tried to redevelop the hidden RAW.");
         const auto reopenMs = timer.nsecsElapsed() / 1e6;
-        cancel->click();
+        checkEdges(rawEdges);
+        activate(cancel);
         check(QFile::rename(parked, rawPath) && readFixture(rawPath) == rawBytes,
             "The native crop interaction did not preserve RAW bytes.");
+        const auto rawPrecisionOutput = root.filePath(QStringLiteral("crop-precision-raw.jpg"));
+        check(library->variant(rawId).recipe.crop->edges() == rawEdges
+                && exportPhotoJpeg(rawAssets, library->variant(rawId).recipe, *raw.source,
+                       nativePath(rawPrecisionOutput), {}, raw.rawRaster) == JpegExportResult::Published
+                && QImage(rawPrecisionOutput).size() == QSize(68, 127),
+            "The keyboard RAW crop did not export the exact upright dimensions.");
         std::cout << "Crop overlay 80 moves and paints: " << dragMs
                   << " ms, JPEG apply through preview ready: " << applyMs
                   << " ms, native RAW apply through preview ready: " << rawApplyMs
                   << " ms, RAW draft reopen: " << reopenMs << " ms, process peak before/after RAW crop: "
                   << beforeRawCropPeak << "/" << peakWorkingSetMiB() << " MiB\n";
+        std::cout << "200 keyboard nudges and paints: " << precisionMs
+                  << " ms, inspection jobs during adjustments: "
+                  << "0, process peak before/after nudges: " << beforePrecisionPeak << "/"
+                  << afterPrecisionPeak << " MiB\n";
         window.closeCatalog();
     }
 

@@ -295,6 +295,7 @@ namespace darkroom::frontend {
         assetLayout->addWidget(photoPreview_, 2);
         auto* cropControls = new QHBoxLayout;
         auto* fit = new QPushButton(tr("Fit"), assetPane);
+        fitPreviewButton_ = fit;
         auto* native = new QPushButton(tr("100%"), assetPane);
         fit->setObjectName(QStringLiteral("previewFit"));
         native->setObjectName(QStringLiteral("previewNative"));
@@ -341,6 +342,59 @@ namespace darkroom::frontend {
         connect(applyCropButton_, &QPushButton::clicked, this, [this] { finishCrop(true); });
         connect(cancelCropButton_, &QPushButton::clicked, this, [this] { finishCrop(false); });
         connect(resetCropButton_, &QPushButton::clicked, this, &MainWindow::resetCrop);
+
+        cropPrecisionControls_ = new QWidget(assetPane);
+        auto* precision = new QHBoxLayout(cropPrecisionControls_);
+        precision->setContentsMargins(0, 0, 0, 0);
+        const std::array<QString, 4> edgeLabels { tr("Left"), tr("Top"), tr("Right"), tr("Bottom") };
+        const std::array<QString, 4> edgeNames { QStringLiteral("cropLeft"),
+            QStringLiteral("cropTop"), QStringLiteral("cropRight"), QStringLiteral("cropBottom") };
+        const std::array<int CropEdges::*, 4> members { &CropEdges::left, &CropEdges::top,
+            &CropEdges::right, &CropEdges::bottom };
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            auto* label = new QLabel(edgeLabels[i], cropPrecisionControls_);
+            auto* input = new QSpinBox(cropPrecisionControls_);
+            cropEdgeInputs_[i] = input;
+            label->setBuddy(input);
+            input->setObjectName(edgeNames[i]);
+            input->setAccessibleName(tr("%1 crop edge in source pixels").arg(edgeLabels[i]));
+            input->setToolTip(i < 2 ? tr("Inclusive source pixel edge")
+                                    : tr("Exclusive source pixel edge"));
+            input->setSingleStep(1);
+            input->setKeyboardTracking(false);
+            input->setCorrectionMode(QAbstractSpinBox::CorrectToPreviousValue);
+            precision->addWidget(label);
+            precision->addWidget(input);
+            connect(input, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [this, member = members[i]](int value) {
+                    if (auto draft = photoPreview_->draftCrop()) {
+                        (*draft).*member = value;
+                        photoPreview_->setDraftCrop(*draft);
+                    }
+                });
+        }
+        cropDimensions_ = new QLabel(cropPrecisionControls_);
+        cropDimensions_->setObjectName(QStringLiteral("cropDimensions"));
+        precision->addWidget(cropDimensions_);
+        fullFrameCropButton_ = new QPushButton(tr("Full Frame"), cropPrecisionControls_);
+        fullFrameCropButton_->setObjectName(QStringLiteral("cropFullFrame"));
+        fullFrameCropButton_->setToolTip(tr("Reset the draft to the whole source"));
+        precision->addWidget(fullFrameCropButton_);
+        precision->addStretch(1);
+        assetLayout->addWidget(cropPrecisionControls_);
+        cropPrecisionControls_->hide();
+        connect(fullFrameCropButton_, &QPushButton::clicked, this, [this] {
+            const auto size = photoPreview_->cropReferenceSize();
+            photoPreview_->setDraftCrop({ 0, 0, size.width(), size.height() });
+        });
+        photoPreview_->setCropChanged([this] { syncCropControls(); });
+        QWidget::setTabOrder(cropButton_, cropEdgeInputs_.front());
+        for (std::size_t i = 1; i < cropEdgeInputs_.size(); ++i)
+            QWidget::setTabOrder(cropEdgeInputs_[i - 1], cropEdgeInputs_[i]);
+        QWidget::setTabOrder(cropEdgeInputs_.back(), fullFrameCropButton_);
+        QWidget::setTabOrder(fullFrameCropButton_, applyCropButton_);
+        QWidget::setTabOrder(applyCropButton_, cancelCropButton_);
+        QWidget::setTabOrder(cancelCropButton_, resetCropButton_);
         assetLayout->addWidget(photoHistogram_);
         rawMetadata_->setObjectName(QStringLiteral("rawMetadata"));
         rawMetadata_->setAccessibleName(tr("Selected photo RAW metadata"));
@@ -1862,6 +1916,8 @@ namespace darkroom::frontend {
             if (!preview_->fullGeometry)
                 cropSourcePreview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
             updateEditControls();
+            if (cancelCropButton_->hasFocus())
+                cropEdgeInputs_.front()->setFocus(Qt::OtherFocusReason);
             return;
         }
         if (result.rawMetadata) {
@@ -2069,9 +2125,35 @@ namespace darkroom::frontend {
         relinkAssetButton_->setVisible(!cropDraftActive_);
         if (cropDraftActive_) {
             cropStatus_->setText(photoPreview_->draftCrop()
-                    ? tr("Drag to draw a crop, move it, or resize from its edges. Histogram shows the committed composition.")
+                    ? tr("Drag the crop or edit its pixel edges. Histogram shows the committed composition.")
                     : tr("Preparing the full image. Histogram shows the committed composition."));
         }
+    }
+
+    void MainWindow::syncCropControls()
+    {
+        const auto draft = photoPreview_->draftCrop();
+        cropPrecisionControls_->setVisible(cropDraftActive_ && draft.has_value());
+        if (!cropDraftActive_ || !draft)
+            return;
+
+        const auto size = photoPreview_->cropReferenceSize();
+        const std::array<int, 4> values { draft->left, draft->top, draft->right, draft->bottom };
+        const std::array<int, 4> minimum { 0, 0, draft->left + 1, draft->top + 1 };
+        const std::array<int, 4> maximum { draft->right - 1, draft->bottom - 1,
+            size.width(), size.height() };
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            const QSignalBlocker block(cropEdgeInputs_[i]);
+            cropEdgeInputs_[i]->setRange(minimum[i], maximum[i]);
+            cropEdgeInputs_[i]->setValue(values[i]);
+        }
+        const auto width = draft->right - draft->left;
+        const auto height = draft->bottom - draft->top;
+        cropDimensions_->setMinimumWidth(cropDimensions_->fontMetrics().horizontalAdvance(
+            tr("%1 x %2 px").arg(size.width()).arg(size.height())));
+        cropDimensions_->setText(tr("%1 x %2 px").arg(width).arg(height));
+        cropDimensions_->setAccessibleName(
+            tr("Cropped width %1 pixels, height %2 pixels").arg(width).arg(height));
     }
 
     void MainWindow::beginCrop()
@@ -2096,6 +2178,10 @@ namespace darkroom::frontend {
             photoPreview_->showCrop(size, { 0, 0, size.width(), size.height() });
         }
         updateEditControls();
+        if (photoPreview_->draftCrop())
+            cropEdgeInputs_.front()->setFocus(Qt::OtherFocusReason);
+        else
+            cancelCropButton_->setFocus(Qt::OtherFocusReason);
     }
 
     void MainWindow::clearCropDraft()
@@ -2109,6 +2195,12 @@ namespace darkroom::frontend {
     {
         if (!cropDraftActive_ || !preview_ || !selectedRecipe_)
             return;
+        if (apply) {
+            for (auto* edge : cropEdgeInputs_) {
+                if (edge->hasFocus())
+                    edge->interpretText();
+            }
+        }
         const auto draft = photoPreview_->draftCrop();
         if (apply && !draft)
             return;
@@ -2131,6 +2223,10 @@ namespace darkroom::frontend {
             }
         }
         updateEditControls();
+        if (cropButton_->isEnabled())
+            cropButton_->setFocus(Qt::OtherFocusReason);
+        else
+            fitPreviewButton_->setFocus(Qt::OtherFocusReason);
     }
 
     void MainWindow::resetCrop()
@@ -2140,6 +2236,7 @@ namespace darkroom::frontend {
         auto recipe = *selectedRecipe_;
         recipe.crop.reset();
         applyRecipe(std::move(recipe));
+        fitPreviewButton_->setFocus(Qt::OtherFocusReason);
     }
 
     void MainWindow::changeExposure(double stops)
