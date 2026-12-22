@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -942,14 +942,14 @@ namespace darkroom {
             const auto version = header.columnInt(1);
             if (version < 0 || (version == 0 && !allowEmpty)) {
                 throw std::runtime_error(
-                    "The selected file has no supported Darkroom catalog schema.");
+                    "The selected file has no supported Afterimage catalog schema.");
             }
             if (version > CATALOG_SCHEMA_VERSION) {
-                throw std::runtime_error("Catalog was created by a newer version of Darkroom.");
+                throw std::runtime_error("Catalog was created by a newer version of Afterimage.");
             }
             if (version >= 4 && id != CATALOG_APPLICATION_ID) {
                 throw std::runtime_error(
-                    "The catalog is missing its Darkroom application identifier.");
+                    "The catalog is missing its Afterimage application identifier.");
             }
             return version;
         }
@@ -972,7 +972,7 @@ namespace darkroom {
             const int version = checkedCatalogVersion(database, allowEmpty);
             if (version == 0) {
                 if (hasUserSchemaObjects(database)) {
-                    throw std::runtime_error("Database is not an empty Darkroom catalog.");
+                    throw std::runtime_error("Database is not an empty Afterimage catalog.");
                 }
                 migrateVersion0To1(database);
             }
@@ -1101,4 +1101,4 @@ namespace darkroom {
         }
     }
 
-} // namespace darkroom
+} // namespace afterimage

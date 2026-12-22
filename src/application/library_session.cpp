@@ -3,7 +3,7 @@
 
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
         void requireMissingPath(const std::filesystem::path& path)
@@ -284,4 +284,4 @@ namespace darkroom {
         importer_.acknowledgeManagedImportRecovery(id);
     }
 
-} // namespace darkroom
+} // namespace afterimage

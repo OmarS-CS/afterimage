@@ -5,7 +5,7 @@
 
 #include <filesystem>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     inline std::filesystem::path nativePath(const QString& path)
     {
@@ -25,4 +25,4 @@ namespace darkroom::frontend {
 #endif
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

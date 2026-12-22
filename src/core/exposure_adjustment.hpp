@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace darkroom {
+namespace afterimage {
 
     class ExposureAdjustment final {
     public:
@@ -21,4 +21,4 @@ namespace darkroom {
         int tenths_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

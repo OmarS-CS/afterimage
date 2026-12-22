@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     struct ImportResult final {
         PhotoId photoId;
@@ -117,4 +117,4 @@ namespace darkroom {
     [[nodiscard]] ImportBatchPlan planImportPlacement(
         ImportBatchPlan plan, const ImportStorageOptions& options);
 
-} // namespace darkroom
+} // namespace afterimage

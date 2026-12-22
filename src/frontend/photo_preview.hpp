@@ -18,7 +18,7 @@
 
 class QThread;
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     struct WorkingPreview;
     struct SourceThumbnailTiming;
     class MonitorProfileProvider;
@@ -198,4 +198,4 @@ namespace darkroom::frontend {
         QImage image_;
     };
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

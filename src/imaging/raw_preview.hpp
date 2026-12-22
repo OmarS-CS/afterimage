@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     enum class RawStatus { Ready, Unavailable, Unsupported, TooLarge, Unreadable, Cancelled };
     enum class RawRequest { Metadata, Preview };
@@ -40,4 +40,4 @@ namespace darkroom::imaging {
     [[nodiscard]] RawInspection inspectRaw(const std::filesystem::path& path, RawRequest request,
         std::function<bool()> cancelled = {}, RawRendition rendition = RawRendition::LinearRgb);
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

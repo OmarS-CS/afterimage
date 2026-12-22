@@ -17,7 +17,7 @@
 
 #endif
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -169,4 +169,4 @@ namespace darkroom {
 
     const Uuid::Bytes& Uuid::bytes() const noexcept { return bytes_; }
 
-} // namespace darkroom
+} // namespace afterimage

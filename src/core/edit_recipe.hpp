@@ -5,7 +5,7 @@
 #include "master_tone_curve.hpp"
 #include "rendered_rgb_gains.hpp"
 
-namespace darkroom {
+namespace afterimage {
 
     enum class RecipeVersion {
         Legacy = 1, LinearRgb = 2, RenderedRgbWhiteBalance = 3, MasterPointCurve = 4
@@ -31,4 +31,4 @@ namespace darkroom {
         }
     };
 
-} // namespace darkroom
+} // namespace afterimage

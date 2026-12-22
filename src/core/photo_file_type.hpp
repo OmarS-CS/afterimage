@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 
-namespace darkroom {
+namespace afterimage {
 
     enum class PhotoFileType : std::uint8_t { Raw, Jpeg, Thumbnail, Other };
 
@@ -12,4 +12,4 @@ namespace darkroom {
     [[nodiscard]] bool isRawCompanionPair(
         const std::filesystem::path& rawPath, const std::filesystem::path& companionPath);
 
-} // namespace darkroom
+} // namespace afterimage

@@ -2,7 +2,7 @@
 
 #include "application/import_batch_planner.hpp"
 
-using namespace darkroom;
+using namespace afterimage;
 
 TEST(ImportBatchPlannerTests, PairsRawWithJpeg)
 {

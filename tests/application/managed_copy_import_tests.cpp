@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -24,7 +24,7 @@ namespace {
         TemporaryDirectory()
         {
             path_ = std::filesystem::temp_directory_path()
-                / ("darkroom-managed-import-" + Uuid::generate().toString());
+                / ("afterimage-managed-import-" + Uuid::generate().toString());
 
             std::filesystem::create_directories(path_);
         }

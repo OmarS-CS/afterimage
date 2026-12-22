@@ -8,7 +8,7 @@
 #include <system_error>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -35,7 +35,7 @@ namespace darkroom {
     {
         const auto catalogPath = catalogFilePath(path);
         const ScopedStagedFile staging { catalogPath.parent_path()
-            / (".darkroom-catalog-" + Uuid::generate().toString()) / "catalog.db" };
+            / (".afterimage-catalog-" + Uuid::generate().toString()) / "catalog.db" };
         // Finish schema creation and close SQLite before publishing the catalog filename.
         {
             SqliteDatabase database { staging.file() };
@@ -45,4 +45,4 @@ namespace darkroom {
         return open(catalogPath);
     }
 
-} // namespace darkroom
+} // namespace afterimage

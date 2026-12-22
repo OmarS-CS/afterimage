@@ -5,7 +5,7 @@
 
 #include <functional>
 
-namespace darkroom {
+namespace afterimage {
     class LibrarySession;
     struct SidecarMetadataObservation final {
         SidecarStatus status { SidecarStatus::Missing };

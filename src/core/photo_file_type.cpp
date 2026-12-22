@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -132,4 +132,4 @@ namespace darkroom {
             && normalizedRaw.stem() == normalizedCompanion.stem();
     }
 
-} // namespace darkroom
+} // namespace afterimage

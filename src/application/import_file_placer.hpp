@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     struct ManagedImportRecoveryRecord;
 
@@ -60,4 +60,4 @@ namespace darkroom {
             const ImportStorageOptions& options, const ManagedImportRecoveryRecord* journal) const;
     };
 
-} // namespace darkroom
+} // namespace afterimage

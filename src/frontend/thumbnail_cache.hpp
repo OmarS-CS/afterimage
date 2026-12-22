@@ -10,7 +10,7 @@
 #include <QImage>
 #include <filesystem>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     inline constexpr int sourceThumbnailEdge = 128;
 
     struct SourceThumbnailSpec final {

@@ -55,7 +55,7 @@
 #include <system_error>
 #include <utility>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     struct MetadataBatchUiState final {
         std::size_t total {};
@@ -702,7 +702,7 @@ namespace darkroom::frontend {
     {
         const auto initialDirectory
             = library_ ? QFileInfo(catalogPath()).absolutePath() : QString { };
-        const auto filter = tr("Darkroom catalogs (*.db);;All files (*)");
+        const auto filter = tr("Afterimage catalogs (*.db);;All files (*)");
         const bool creating = operation == CatalogOperation::Create;
         QString path;
         if (creating) {
@@ -1636,7 +1636,7 @@ namespace darkroom::frontend {
         heading_->setText(library_ ? name : tr("Open a catalog"));
         pathLabel_->setText(path);
         pathLabel_->setVisible(static_cast<bool>(library_));
-        setWindowTitle(library_ ? tr("%1 - Digital Darkroom").arg(name) : tr("Digital Darkroom"));
+        setWindowTitle(library_ ? tr("%1 - Afterimage").arg(name) : tr("Afterimage"));
         updatePageControls();
     }
 
@@ -2565,4 +2565,4 @@ namespace darkroom::frontend {
         worker->start();
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

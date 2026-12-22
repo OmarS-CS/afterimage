@@ -19,7 +19,7 @@
 #include <limits>
 #include <memory>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     namespace {
         static_assert(LIBRAW_VERSION == LIBRAW_MAKE_VERSION(0, 22, 3),
@@ -742,4 +742,4 @@ namespace darkroom::imaging {
             rows, checkpoint);
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

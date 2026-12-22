@@ -10,7 +10,7 @@
 #include <memory>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -218,7 +218,7 @@ namespace darkroom {
             throwSqliteError(database, timeout, "Failed to set SQLite lock wait");
 
         // Foreign keys are intentionally enabled for every
-        // Darkroom database connection.
+        // Afterimage database connection.
         //
         // SQLite does not guarantee that FK enforcement is
         // enabled by default.
@@ -530,4 +530,4 @@ namespace darkroom {
         active_ = false;
     }
 
-} // namespace darkroom
+} // namespace afterimage

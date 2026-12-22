@@ -11,7 +11,7 @@
 #include <fstream>
 #include <set>
 
-namespace darkroom {
+namespace afterimage {
     namespace {
         namespace fs = std::filesystem;
 

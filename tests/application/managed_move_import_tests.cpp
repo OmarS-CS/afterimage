@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -27,7 +27,7 @@ namespace {
         TemporaryDirectory()
         {
             path_ = std::filesystem::temp_directory_path()
-                / ("darkroom-move-import-" + Uuid::generate().toString());
+                / ("afterimage-move-import-" + Uuid::generate().toString());
 
             std::filesystem::create_directories(path_);
         }
@@ -639,9 +639,9 @@ TEST(ManagedMoveImportTests, RecoveryReportsInterruptedPlacementAfterReopeningCa
     const auto library = root.path() / "library";
     const auto source = writeFile(root.path() / "source", "capture.JPG", "original");
     const auto id = PhotoId::generate();
-    const auto staging = library / (".darkroom-import-" + id.toString()) / "copy";
+    const auto staging = library / (".afterimage-import-" + id.toString()) / "copy";
     const auto destination = library / source.filename();
-    const auto rollback = library / ".darkroom-rollback" / source.filename();
+    const auto rollback = library / ".afterimage-rollback" / source.filename();
 
     {
         SqliteCatalogRepository repository { SqliteDatabase { databasePath } };

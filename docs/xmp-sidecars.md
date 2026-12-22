@@ -12,7 +12,7 @@ Discovery searches the image’s directory. It matches the prefix before the fin
 - A RAW can fall back to `<stem>.xmp` when it is the only eligible RAW of that stem in the directory. A same-stem JPEG uses its own full-filename form. Another RAW with the same stem, or multiple spelling variants of the chosen sidecar extension on a case-sensitive filesystem, makes the association ambiguous.
 - A spelling that explicitly names another supported image takes precedence over a coinciding RAW stem. An unavailable RAW retains an already observed stem association while there is no competing RAW. Extension-qualified association can be identified by its Asset path while the image is unavailable. The sidecar must be a regular file. Symlinks, directories, and unavailable file paths are diagnosed.
 
-The stem association follows Adobe’s side-by-side Camera Raw convention. The extension-qualified form is Darkroom’s explicit association for RAW and JPEG. [Adobe Camera Raw settings](https://helpx.adobe.com/camera-raw/desktop/get-started/overview-and-setup/camera-raw-settings.html)
+The stem association follows Adobe’s side-by-side Camera Raw convention. The extension-qualified form is Afterimage’s explicit association for RAW and JPEG. [Adobe Camera Raw settings](https://helpx.adobe.com/camera-raw/desktop/get-started/overview-and-setup/camera-raw-settings.html)
 
 ## Descriptive precedence
 
@@ -26,7 +26,7 @@ The stem association follows Adobe’s side-by-side Camera Raw convention. The e
 | Label | `xmp:Label` | Authored text |
 | Flat keywords | `dc:subject` | Entire authored set, retaining first spelling for each canonical Unicode case-folded key |
 
-For each supported property, a valid present value wins. An explicit empty scalar or array claims the field and clears its embedded value. An absent property inherits the existing embedded value. An explicit subject property replaces the embedded keyword set as a whole, including when its set is empty. Sidecar rating and label are independent of Darkroom culling and workflow ratings.
+For each supported property, a valid present value wins. An explicit empty scalar or array claims the field and clears its embedded value. An absent property inherits the existing embedded value. An explicit subject property replaces the embedded keyword set as a whole, including when its set is empty. Sidecar rating and label are independent of Afterimage culling and workflow ratings.
 
 For a RAW Photo, the primary RAW sidecar overlays descriptive values from the existing representative JPEG, when available. The companion’s sidecar is visible when inspecting that companion Asset. JPEG-primary Details overlays the primary JPEG’s own embedded values. The resolver keeps embedded candidates with their original values and origins. Details displays one resolved value per field and identifies sidecar origin or conflict in its tooltip. Technical and Adobe development properties stay outside this overlay.
 

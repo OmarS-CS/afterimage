@@ -7,7 +7,7 @@
 #include <optional>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
     class LibrarySession;
 
     enum class MetadataDiscoveryIssue {

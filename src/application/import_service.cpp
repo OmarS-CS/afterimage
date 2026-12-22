@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -47,7 +47,7 @@ namespace darkroom {
             const auto library = normalizeImportPath(options.destinationDirectory);
             const auto id = photoId.toString();
             ManagedImportRecoveryRecord record { photoId,
-                library / (".darkroom-import-" + id) / "copy",
+                library / (".afterimage-import-" + id) / "copy",
                 options.mode == ImportStorageMode::MoveIntoLibrary, false, { } };
             record.files.reserve(sources.size());
             for (std::size_t index = 0; index < sources.size(); ++index) {
@@ -61,10 +61,10 @@ namespace darkroom {
                 const auto suffix = id + "-" + std::to_string(record.files.size());
                 if (record.moveSources) {
                     file.sourceRecovery
-                        = source.parent_path() / (".darkroom-move-" + suffix) / name;
+                        = source.parent_path() / (".afterimage-move-" + suffix) / name;
                 }
                 file.destinationRecovery
-                    = library / (".darkroom-rollback-" + suffix) / file.destination.filename();
+                    = library / (".afterimage-rollback-" + suffix) / file.destination.filename();
 #endif
                 record.files.push_back(std::move(file));
             }
@@ -689,4 +689,4 @@ namespace darkroom {
         repository_.acknowledgeManagedImportRecovery(photoId);
     }
 
-} // namespace darkroom
+} // namespace afterimage

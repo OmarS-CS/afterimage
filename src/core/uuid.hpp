@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace darkroom {
+namespace afterimage {
 
     class Uuid final {
     public:
@@ -31,4 +31,4 @@ namespace darkroom {
         Bytes bytes_ { };
     };
 
-} // namespace darkroom
+} // namespace afterimage

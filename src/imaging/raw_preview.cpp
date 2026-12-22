@@ -3,7 +3,7 @@
 
 #ifdef _MSC_VER
 // The shared LibRaw header exposes datastream members which this adapter does
-// not use. Keep the DLL-interface diagnostic enabled for Darkroom code.
+// not use. Keep the DLL-interface diagnostic enabled for Afterimage code.
 #pragma warning(push)
 #pragma warning(disable : 4251)
 #endif
@@ -19,7 +19,7 @@
 #include <new>
 #include <utility>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     namespace {
         constexpr std::uint64_t maxEncodedBytes = 128 * 1024 * 1024;
@@ -204,4 +204,4 @@ namespace darkroom::imaging {
         }
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

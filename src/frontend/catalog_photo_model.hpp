@@ -4,11 +4,11 @@
 
 #include <QAbstractListModel>
 
-namespace darkroom {
+namespace afterimage {
     struct BatchImportedPhoto;
 }
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     class CatalogPhotoModel final : public QAbstractListModel {
     public:
@@ -44,4 +44,4 @@ namespace darkroom::frontend {
         std::vector<Row> photos_;
     };
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     int CatalogPhotoModel::rowCount(const QModelIndex& parent) const
     {
@@ -182,4 +182,4 @@ namespace darkroom::frontend {
         endInsertRows();
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

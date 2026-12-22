@@ -2,7 +2,7 @@
 
 #include "sqlite_database.hpp"
 
-namespace darkroom {
+namespace afterimage {
 
     inline constexpr int CATALOG_SCHEMA_VERSION = 21;
     inline constexpr int CATALOG_APPLICATION_ID = 0x4444524d; // DDRM
@@ -15,4 +15,4 @@ namespace darkroom {
     void rebuildDescriptiveSearchIndex(SqliteDatabase& database);
     void verifyDescriptiveSearchIndex(SqliteDatabase& database);
 
-} // namespace darkroom
+} // namespace afterimage

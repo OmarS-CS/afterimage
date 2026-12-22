@@ -11,7 +11,7 @@ class QPushButton;
 class QThread;
 class QTreeWidget;
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     class AssetMetadataView final : public QWidget {
     public:
         AssetMetadataView(QWidget* parent, std::function<void()> discoveryFinished);

@@ -377,7 +377,7 @@ function Open-MainMenu {
     while ($true) {
         Write-Host @'
 
-Untitled Digital Darkroom developer tools
+Afterimage developer tools
 
 --- Develop ---
   [G] Git                Status, diffs, fetch, pull, and push.
@@ -410,7 +410,7 @@ try {
     if (-not $RepositoryRoot) { $RepositoryRoot = Split-Path -Parent $PSScriptRoot }
     $repoRoot = (Get-Item -LiteralPath $RepositoryRoot).FullName.TrimEnd('\')
     $stateRoot = Join-Path $repoRoot 'out/dev-tools'
-    $settingsPath = Join-Path $repoRoot '.darkroom-dev.cfg'
+    $settingsPath = Join-Path $repoRoot '.afterimage-dev.cfg'
     foreach ($helper in 'DevTools.Common.ps1','DevTools.Build.ps1','DevTools.Remote.ps1','DevTools.Dependencies.ps1','DevTools.Package.ps1','DevTools.Setup.ps1') {
         . ([scriptblock]::Create((Read-Helper $helper)))
     }

@@ -7,7 +7,7 @@
 
 #include <QImage>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     struct WorkingPreview final {
         QSize size;
         std::vector<imaging::LinearRgb> pixels;

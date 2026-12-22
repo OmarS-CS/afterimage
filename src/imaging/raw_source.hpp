@@ -5,7 +5,7 @@
 
 #include <array>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     enum class RawCfa { Unknown, Bayer, XTrans };
     enum class RawCameraBalance { AsShot, Daylight };
@@ -85,4 +85,4 @@ namespace darkroom::imaging {
     [[nodiscard]] std::optional<std::uint64_t> halfSizeQualificationEstimate(unsigned rawWidth,
         unsigned rawHeight, unsigned width, unsigned height, std::uint64_t fileBytes) noexcept;
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

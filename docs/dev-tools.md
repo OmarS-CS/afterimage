@@ -4,7 +4,9 @@ Open `DevTools.bat` on Windows 11. The launcher uses the system Windows PowerShe
 
 The first run offers to configure Git, the MSVC toolchain, CMake, Ninja, parallel job count, and both Windows Qt SDKs. Setup verifies existing installations and asks before using them. For missing dependencies, it offers installation through WinGet for Git, CMake with CTest, and Ninja. It can also install the signed Visual Studio 2022 Build Tools with MSVC v142 and the Windows 10 19041 SDK, then download and build each Qt SDK. Windows may ask for administrator approval during installation. Decline an automatic option to see how to select or install that dependency yourself.
 
-The root `.darkroom-dev.cfg` stores machine-local settings and is ignored by Git. Choose **Configuration → Windows tools and SDKs** to rerun setup.
+The root `.afterimage-dev.cfg` stores machine-local settings and is ignored by Git. Choose **Configuration → Windows tools and SDKs** to rerun setup.
+
+When upgrading a checkout with the former project name, rename its existing developer settings file to `.afterimage-dev.cfg` to retain its SDK and SSH configuration. Use **Configure** for previously built configurations before building or testing the renamed targets. The tool retains the existing ownership markers and remote workspace directory so recovery and installed SDKs remain available.
 
 Press a menu letter once to open that action. The console clears as you enter or leave a submenu. When an action ends, press any key to clear its output and return to the menu. In a target list, press a number to toggle it, then press **G** to run the selected targets or **A** to run all. **E** backs out or exits. Enter completes text fields such as paths and host names, and numbered recovery selections.
 
@@ -12,7 +14,7 @@ Press a menu letter once to open that action. The console clears as you enter or
 
 1. Check Git status or fetch. A source-only download needs a local Git repository before it can use Git actions or sync changes to Linux. Pull requires a clean working tree and an upstream branch. The tool records a pre-pull recovery ref and allows only a fast-forward. It loads the running scripts into memory so the pull can replace them. Reopen the menu after pulling. Push targets only the current branch's configured upstream and asks for confirmation.
 2. Configure or build. Choose a single configuration, a comma-separated list, or `all`. DevTools keeps each Windows configuration in `out/build/<configuration>`, such as `out/build/Windows-x64-Debug`. The executable, CMake files, and tests are in that directory. Run **Build** to generate a fresh tree at the new path if you previously built under `out/dev-tools/build`. **Build**, **Build and test**, and **Test** stop at the first failure and summarize which configurations passed, failed, or were skipped. **Build** reports build results without running the tests.
-3. Create Release ZIPs. Confirm that each selected shared SDK corresponds to the official QtBase source archive. The tool downloads that archive when needed. Windows packages also require the v142 Release redistributable files in the selected toolchain. The tool runs the selected tests before publishing the app ZIPs to `out/packages`. The ZIPs contain the app, runtime libraries, and corresponding Qt and LibRaw source and notices. Extract and run `darkroom.exe` on Windows or `./darkroom` on Linux.
+3. Create Release ZIPs. Confirm that each selected shared SDK corresponds to the official QtBase source archive. The tool downloads that archive when needed. Windows packages also require the v142 Release redistributable files in the selected toolchain. The tool runs the selected tests before publishing the app ZIPs to `out/packages`. The ZIPs contain the app, runtime libraries, and corresponding Qt and LibRaw source and notices. Extract and run `afterimage.exe` on Windows or `./afterimage` on Linux.
 4. Clear a build tree or CMake cache from the Recovery menu. The action reports each path it moved or found missing. A failed reconfiguration restores the previous tree when possible.
 
 ## Optional SSH targets
@@ -35,7 +37,7 @@ The Windows 7 SP1 x64 target needs an SSH server and the Visual C++ and Universa
 
 Open **Configuration → QtBase dependencies → Build QtBase SDKs**. The tools download and verify the pinned source once, then reuse the archive for other SDKs and app ZIPs. You can also select a local copy of the same archive.
 
-Windows builds both Debug and Release for each selected architecture. The installer uses Jom from PATH when available or the toolchain's NMake. It needs one temporary drive letter for short Qt build paths. For Linux, a blank SDK path opens first-time setup after SSH is verified. Setup offers a verified SDK if one is found at the usual location, an automatic build, or an existing prefix you enter. You can defer Qt and keep the SSH settings. The Linux target builds a shared Release SDK used by both Darkroom configurations. See [Qt build requirements](compatibility.md#qt-sdk) for packages needed on the VM.
+Windows builds both Debug and Release for each selected architecture. The installer uses Jom from PATH when available or the toolchain's NMake. It needs one temporary drive letter for short Qt build paths. For Linux, a blank SDK path opens first-time setup after SSH is verified. Setup offers a verified SDK if one is found at the usual location, an automatic build, or an existing prefix you enter. You can defer Qt and keep the SSH settings. The Linux target builds a shared Release SDK used by both Afterimage configurations. See [Qt build requirements](compatibility.md#qt-sdk) for packages needed on the VM.
 
 The tool keeps existing SDKs and changes the saved prefix after verifying the new installation. Build time and disk usage depend on the selected targets.
 
@@ -49,14 +51,14 @@ Local recovery copies are stored in `out/dev-tools/recovery`. **Restore a Window
 
 For automation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/DevTools.ps1 -Action Check` from the repository root after setup. It exits with code 2 for incomplete Windows settings or an enabled SSH target that fails verification. `-Action Build`, `Test`, and `BuildTest` accept `-Configuration Windows-x64-Release` or `all`.
 
-DevTools configurations build and test the desktop. For a backend-only build, use a separate CMake build directory with `-DDARKROOM_BUILD_DESKTOP=OFF`. See [testing](testing.md).
+DevTools configurations build and test the desktop. For a backend-only build, use a separate CMake build directory with `-DAFTERIMAGE_BUILD_DESKTOP=OFF`. See [testing](testing.md).
 
-The desktop lifecycle suite includes generated RAW fixtures. For camera qualification, run the tested `darkroom-qt-shell-test` with the configured Qt runtime and the corpus arguments described in [RAW support](raw-support.md). Keep the sample inputs and comparison output in an ignored or external directory.
+The desktop lifecycle suite includes generated RAW fixtures. For camera qualification, run the tested `afterimage-qt-shell-test` with the configured Qt runtime and the corpus arguments described in [RAW support](raw-support.md). Keep the sample inputs and comparison output in an ignored or external directory.
 
 Use `--verify-raw-metadata <corpus-directory>` with the same runtime to qualify read-only camera identity, capture time, capture settings, lens identity and evidence, their provenance, and the Photo resolvers. This command checks the supplied files without writing render output. [RAW metadata qualification](raw-metadata.md#qualification-and-next-phase)
 
 Desktop and backend tests include LittleCMS reference patches and profile validation. Windows and Linux packages ship the MIT notice in `lcms-notices/LICENSE`, while the executable embeds the pinned sRGB destination profile. See [color management](color-management.md) for the optional Linux monitor providers and the profile fingerprints.
 
-The Qt catalog lifecycle test exercises the thumbnail cache in a temporary root. To see the fixture's source-generation and disk-hit times, run `ctest -V -R DarkroomQt.CatalogLifecycle` in a tested build environment. [Library thumbnail cache](library-thumbnail-cache.md)
+The Qt catalog lifecycle test exercises the thumbnail cache in a temporary root. To see the fixture's source-generation and disk-hit times, run `ctest -V -R AfterimageQt.CatalogLifecycle` in a tested build environment. [Library thumbnail cache](library-thumbnail-cache.md)
 
 Metadata discovery and filtering tests run in desktop and backend-only builds. CMake 3.17 or later is required by the pinned Expat build. Release packages include the Adobe, Expat, zlib, utf8proc, and RSA Data Security, Inc. MD5 Message-Digest Algorithm notices in `metadata-notices`. [Asset metadata](metadata.md) · [Metadata filtering](metadata-filtering.md)

@@ -14,7 +14,7 @@
 
 #include <exception>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     namespace {
         QString tr(const char* text)
@@ -157,4 +157,4 @@ namespace darkroom::frontend {
         dialog.exec();
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

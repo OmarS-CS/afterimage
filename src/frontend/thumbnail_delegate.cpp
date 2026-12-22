@@ -28,7 +28,7 @@
 #include <utility>
 #include <vector>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     namespace {
         constexpr int thumbnailEdge = sourceThumbnailEdge;
@@ -786,4 +786,4 @@ namespace darkroom::frontend {
         worker->start();
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

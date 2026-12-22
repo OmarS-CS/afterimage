@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace darkroom {
+namespace afterimage {
 
     struct FileFingerprint final {
         // File size at the time the fingerprint was recorded.
@@ -29,4 +29,4 @@ namespace darkroom {
         }
     };
 
-} // namespace darkroom
+} // namespace afterimage

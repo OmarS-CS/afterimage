@@ -4,7 +4,7 @@
 #include <exception>
 #include <utility>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     ImportWorker::ImportWorker(const LibrarySession& session, ImportBatchPlan plan,
         ImportStorageOptions storage, QObject* parent)
@@ -36,4 +36,4 @@ namespace darkroom::frontend {
         }
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

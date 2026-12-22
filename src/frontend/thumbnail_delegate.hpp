@@ -10,7 +10,7 @@
 
 class QListView;
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     class CatalogPhotoModel;
     class MonitorProfileProvider;
@@ -73,4 +73,4 @@ namespace darkroom::frontend {
         std::unique_ptr<State> state_;
     };
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

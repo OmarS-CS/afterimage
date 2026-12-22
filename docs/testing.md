@@ -1,15 +1,17 @@
 # Testing
 
-Build with `DARKROOM_BUILD_TESTS=ON` and run CTest from the build tree:
+The project-name change to Afterimage updates build and test identifiers. The qualification results below record the previously tested code and platform configurations. The renamed build has not been compiled or tested.
+
+Build with `AFTERIMAGE_BUILD_TESTS=ON` and run CTest from the build tree:
 
 ```sh
 cd out/build/your-configuration
 ctest --output-on-failure
 ```
 
-The suite includes GoogleTest cases for the backend and CPU exposure renderer, plus two Qt offscreen tests. `DarkroomQt.OffscreenSmoke` checks the loaded Qt runtime. `DarkroomQt.CatalogLifecycle` runs catalog and image workflows using temporary files. It checks a fixed legacy RAW render, preview updates during a blocked SQLite write, source revisions, export orientation and ICC, and staged publication failures. A 32-million-pixel JPEG exercises native-size export at the supported pixel limit on both Windows architectures.
+The suite includes GoogleTest cases for the backend and CPU exposure renderer, plus two Qt offscreen tests. `AfterimageQt.OffscreenSmoke` checks the loaded Qt runtime. `AfterimageQt.CatalogLifecycle` runs catalog and image workflows using temporary files. It checks a fixed legacy RAW render, preview updates during a blocked SQLite write, source revisions, export orientation and ICC, and staged publication failures. A 32-million-pixel JPEG exercises native-size export at the supported pixel limit on both Windows architectures.
 
-To test the backend without a Qt SDK, configure a separate Ninja build directory with `-DDARKROOM_BUILD_DESKTOP=OFF`. The CPU exposure tests run in this configuration. Use the default desktop configuration for the Qt and LibRaw checks below.
+To test the backend without a Qt SDK, configure a separate Ninja build directory with `-DAFTERIMAGE_BUILD_DESKTOP=OFF`. The CPU exposure tests run in this configuration. Use the default desktop configuration for the Qt and LibRaw checks below.
 
 The histogram tests cover bin boundaries, separate range and non-finite counts, per-channel totals, and deterministic exposure measurements. The offscreen lifecycle checks histogram updates and reset, clears stale results on catalog switches, and verifies that legacy analysis preserves the encoded image.
 
@@ -147,7 +149,7 @@ Validation started from commit `8265e97`. The separate parser qualification chec
 
 The filter suite covers canonical Unicode equivalence, full case folding in Latin, Greek and Cyrillic, accent distinctions, date bounds with known and unknown offsets, and timezone-independent membership. It checks primary and deterministic companion selection, metadata conflicts and flat keyword provenance, catalog reopen and migration, revision invalidation, and matching at Photo granularity after a virtual copy is edited.
 
-The offscreen lifecycle checks exact filter entry, incomplete counts with zero and nonzero matches, original display spelling, original bytes, and preservation of an already authorized preview for a surviving selection. The 10,000-Photo in-memory benchmark measures the first page of 100 results and complete counts separately after populating the fixture. Run `darkroom-tests --gtest_filter=MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos` to reproduce it. [Filter semantics](metadata-filtering.md)
+The offscreen lifecycle checks exact filter entry, incomplete counts with zero and nonzero matches, original display spelling, original bytes, and preservation of an already authorized preview for a surviving selection. The 10,000-Photo in-memory benchmark measures the first page of 100 results and complete counts separately after populating the fixture. Run `afterimage-tests --gtest_filter=MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos` to reproduce it. [Filter semantics](metadata-filtering.md)
 
 Windows x86 Release measured 7.2 ms for the first page and 73.9 ms for complete counts. Ubuntu GCC x64 Release measured 8.2 ms and 74.9 ms respectively. The fixture returned 1,333 matches, 7,667 known non-matches, and 1,000 unevaluated Photos. The timings cover SQLite queries and construction of the returned page, with no source I/O.
 
@@ -353,7 +355,7 @@ Validation started from commit `788f88c`.
 
 The Qt lifecycle fixture checks default versus virtual-copy display, recipe-version and identity rules, fixed fingerprint serialization, cache-key fields, independent area averaging for JPEG, native RAW output versus a different companion, source safety, disk reuse, corrupt PNG recovery, independent eviction, unavailable RAW fallback, stale recipe rejection, collection reuse, monitor-only remapping, and rapid viewport changes.
 
-Run `darkroom-qt-shell-test -platform offscreen --measure-edited-thumbnail <source>` in the corresponding Release Qt runtime to measure a fresh catalog and cache. The optional benchmark reads the supplied source, measures working-set high water in that process, and checks the original hash. [Design and measurements](edited-thumbnail-pilot.md#measurements)
+Run `afterimage-qt-shell-test -platform offscreen --measure-edited-thumbnail <source>` in the corresponding Release Qt runtime to measure a fresh catalog and cache. The optional benchmark reads the supplied source, measures working-set high water in that process, and checks the original hash. [Design and measurements](edited-thumbnail-pilot.md#measurements)
 
 An earlier Windows 7 Qt fixture run reported a temporary-directory cleanup warning after its checks. The established staging cleanup completed, and a follow-up existence check confirmed removal of the staging directory.
 
@@ -371,7 +373,7 @@ Validation started from commit `154db79`. The unchanged backend suites were reta
 
 The Qt lifecycle suite checks the isolated half-size candidate using a rotated Bayer fixture. It covers repeated output, orientation, camera balance, source digest, cancellation and checked memory admission. The existing edited-thumbnail tests continue to exercise source fallback, rapid scrolling, stale completion, independent caches and authoritative preview/export behavior.
 
-Run `darkroom-qt-shell-test -platform offscreen --qualify-half-size <source-or-synthetic> <existing-output-directory> <full|half>` in separate processes, then use `--compare-half-size <full.png> <half.png>` on each matching recipe. The runner reports development stage timings, process peak, dimensions, and PNG size. `--measure-fallback-latency` measures the first usable visible paint on the rapid-scroll fixture for cold generation and warm disk hits. [Algorithm, gates, and measurements](reduced-raw-thumbnail-qualification.md)
+Run `afterimage-qt-shell-test -platform offscreen --qualify-half-size <source-or-synthetic> <existing-output-directory> <full|half>` in separate processes, then use `--compare-half-size <full.png> <half.png>` on each matching recipe. The runner reports development stage timings, process peak, dimensions, and PNG size. `--measure-fallback-latency` measures the first usable visible paint on the rapid-scroll fixture for cold generation and warm disk hits. [Algorithm, gates, and measurements](reduced-raw-thumbnail-qualification.md)
 
 Validation started from commit `5d9d9be`. The compatibility tests exercise the existing production renderer and the synthetic qualification case. The camera-corpus measurements are separate from the compatibility suite.
 
@@ -435,7 +437,7 @@ The backend suite checks schema 20 migration, geometry validation, the full-fram
 
 ## Preview Navigation v1
 
-The lifecycle check compares actual 100% paints with a full-render reference and checks native pan bounds, resize, monitor changes, proxy rejection, and exact crop edges at 100%. It also saves a panned crop through the Darkroom controls and checks navigation reset on a Variant change. `--navigation-geometry` runs the pixel comparison independently at a chosen `QT_SCALE_FACTOR`. [Navigation usage and qualification](preview-navigation.md)
+The lifecycle check compares actual 100% paints with a full-render reference and checks native pan bounds, resize, monitor changes, proxy rejection, and exact crop edges at 100%. It also saves a panned crop through the Afterimage controls and checks navigation reset on a Variant change. `--navigation-geometry` runs the pixel comparison independently at a chosen `QT_SCALE_FACTOR`. [Navigation usage and qualification](preview-navigation.md)
 
 | Configuration | Result |
 | --- | --- |

@@ -7,7 +7,7 @@
 #include <limits>
 #include <numeric>
 
-namespace darkroom {
+namespace afterimage {
     namespace {
         std::optional<std::pair<std::uint64_t, std::uint64_t>> metadataRatio(std::string_view text)
         {

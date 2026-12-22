@@ -4,7 +4,7 @@
 
 #include <QWidget>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     class PhotoHistogramView final : public QWidget {
     public:
@@ -20,4 +20,4 @@ namespace darkroom::frontend {
         imaging::RgbHistogram histogram_;
     };
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

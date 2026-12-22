@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
-namespace darkroom {
+namespace afterimage {
     namespace {
         using UnicodeBuffer = std::unique_ptr<utf8proc_uint8_t, decltype(&utf8proc_free)>;
 

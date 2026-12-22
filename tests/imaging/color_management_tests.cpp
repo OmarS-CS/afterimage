@@ -10,7 +10,7 @@
 #include <cmath>
 #include <limits>
 
-using namespace darkroom::imaging;
+using namespace afterimage::imaging;
 
 namespace {
     IccBytes copyProfile(cmsHPROFILE profile)

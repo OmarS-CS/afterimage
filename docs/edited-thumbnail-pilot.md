@@ -1,6 +1,6 @@
 # On-demand edited-Variant thumbnails
 
-The pilot runs for visible Grid cells in All Photos and Manual Collections, including their search and facet results. The tile resolves the saved default Variant, identified by copy number zero. Choosing or editing a virtual copy leaves the tile on the default Variant. Library List, import review and results, Details, Darkroom previews, and export use their existing paths.
+The pilot runs for visible Grid cells in All Photos and Manual Collections, including their search and facet results. The tile resolves the saved default Variant, identified by copy number zero. Choosing or editing a virtual copy leaves the tile on the default Variant. Library List, import review and results, Details, Afterimage previews, and export use their existing paths.
 
 An identity default keeps Source Thumbnail v1. Exposure applies in all recipe versions. Recipes 3 and 4 can also become non-identity through rendered RGB gains. Recipe 4 adds the master curve. A curve with every point on the diagonal is identity. Recipe versions 1 and 2 ignore stored gains, and versions 1 through 3 ignore stored curves.
 

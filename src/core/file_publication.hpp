@@ -2,7 +2,7 @@
 
 #include <filesystem>
 
-namespace darkroom {
+namespace afterimage {
 
     // Owns a staging file and the newly created directory containing it.
     class ScopedStagedFile final {
@@ -23,4 +23,4 @@ namespace darkroom {
     void publishFileNoReplace(
         const std::filesystem::path& staged, const std::filesystem::path& destination);
 
-} // namespace darkroom
+} // namespace afterimage

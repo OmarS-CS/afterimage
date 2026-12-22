@@ -9,7 +9,7 @@
 #include <system_error>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -146,4 +146,4 @@ namespace darkroom {
         return prepared;
     }
 
-} // namespace darkroom
+} // namespace afterimage

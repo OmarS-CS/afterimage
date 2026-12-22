@@ -19,7 +19,7 @@
 #include <system_error>
 #include <utility>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     namespace {
         const QColorSpace srgb { QColorSpace::SRgb };
@@ -339,4 +339,4 @@ namespace darkroom::frontend {
         return JpegExportResult::Published;
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

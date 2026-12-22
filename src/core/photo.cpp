@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     Photo::Photo(PhotoId id) : id_(std::move(id)) { }
 
@@ -27,4 +27,4 @@ namespace darkroom {
 
     void Photo::setPickState(PickState state) noexcept { pickState_ = state; }
 
-} // namespace darkroom
+} // namespace afterimage

@@ -6,7 +6,7 @@
 #include <fstream>
 #include <string>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -37,7 +37,7 @@ namespace {
 
 TEST(Sha256FileHasherTests, HashesEmptyFile)
 {
-    TemporaryFile file { "darkroom-empty-hash-test.bin", "" };
+    TemporaryFile file { "afterimage-empty-hash-test.bin", "" };
 
     Sha256FileHasher hasher;
 
@@ -50,7 +50,7 @@ TEST(Sha256FileHasherTests, HashesEmptyFile)
 
 TEST(Sha256FileHasherTests, HashesKnownContents)
 {
-    TemporaryFile file { "darkroom-known-hash-test.bin", "Hello World" };
+    TemporaryFile file { "afterimage-known-hash-test.bin", "Hello World" };
 
     Sha256FileHasher hasher;
 
@@ -68,7 +68,7 @@ TEST(Sha256FileHasherTests, HashesLargeFileIncrementally)
     contents.resize(3 * 1024 * 1024, 'A');
     contents += 'z';
 
-    TemporaryFile file { "darkroom-large-hash-test.bin", contents };
+    TemporaryFile file { "afterimage-large-hash-test.bin", contents };
 
     Sha256FileHasher hasher;
 

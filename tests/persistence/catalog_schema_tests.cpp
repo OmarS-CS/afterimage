@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 TEST(CatalogSchemaTests, NewDatabaseStartsAtVersionZero)
 {
@@ -249,7 +249,7 @@ TEST(CatalogSchemaTests, FailedVariantMigrationRollsBackRowsSchemaAndVersion)
     EXPECT_FALSE(migrated.step());
 }
 
-TEST(CatalogSchemaTests, RejectsCatalogFromNewerDarkroomVersion)
+TEST(CatalogSchemaTests, RejectsCatalogFromNewerAfterimageVersion)
 {
     SqliteDatabase database = SqliteDatabase::inMemory();
 

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -289,7 +289,7 @@ TEST(SqliteCatalogRepositoryTests, ImportDuplicateCheckPreservesExistingRepeated
 TEST(SqliteCatalogRepositoryTests, CatalogSurvivesDatabaseReopen)
 {
     const std::filesystem::path path = std::filesystem::temp_directory_path()
-        / ("darkroom-catalog-" + Uuid::generate().toString() + ".db");
+        / ("afterimage-catalog-" + Uuid::generate().toString() + ".db");
 
     const PhotoId photoId = PhotoId::generate();
 

@@ -4,7 +4,7 @@
 
 #include <utility>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     struct JpegColorMetadata final {
         ProfileInput profile;
@@ -18,4 +18,4 @@ namespace darkroom::imaging {
     // with unusable framing returns present=true with an empty profile.
     [[nodiscard]] ProfileInput jpegIccProfile(const void* data, std::size_t size);
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

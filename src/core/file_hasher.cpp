@@ -8,7 +8,7 @@
 #include <fstream>
 #include <stdexcept>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
         FileHash finishHash(SHA256& hasher)
@@ -97,4 +97,4 @@ namespace darkroom {
         return digest;
     }
 
-} // namespace darkroom
+} // namespace afterimage

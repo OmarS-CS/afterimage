@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
     CollectionName collectionNameV1(std::string_view input)
     {
         if (input.size() > maxCollectionNameBytes)

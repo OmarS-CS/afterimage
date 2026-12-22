@@ -19,16 +19,16 @@
 #include <QStandardPaths>
 #endif
 
-#ifdef DARKROOM_X11_PROFILE
+#ifdef AFTERIMAGE_X11_PROFILE
 #include <X11/Xlib.h>
-#ifdef DARKROOM_XRANDR_PROFILE
+#ifdef AFTERIMAGE_XRANDR_PROFILE
 #include <X11/extensions/Xrandr.h>
 #endif
 #endif
 
 #include <vector>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     namespace {
         imaging::ProfileInput readProfile(const QString& path)
         {
@@ -208,7 +208,7 @@ namespace darkroom::frontend {
         }
 #endif
 
-#ifdef DARKROOM_X11_PROFILE
+#ifdef AFTERIMAGE_X11_PROFILE
         imaging::ProfileInput x11Profile(const QScreen& screen)
         {
             if (QGuiApplication::platformName() != QStringLiteral("xcb")) {
@@ -230,7 +230,7 @@ namespace darkroom::frontend {
             unsigned long after = 0;
             unsigned char* bytes = nullptr;
             constexpr auto limit = static_cast<long>((imaging::maxIccBytes + 3) / 4);
-#ifdef DARKROOM_XRANDR_PROFILE
+#ifdef AFTERIMAGE_XRANDR_PROFILE
             const std::unique_ptr<XRRScreenResources, decltype(&XRRFreeScreenResources)> resources(
                 XRRGetScreenResourcesCurrent(display.get(), root), XRRFreeScreenResources);
             if (resources) {
@@ -284,7 +284,7 @@ namespace darkroom::frontend {
                     return profile;
                 }
 #endif
-#ifdef DARKROOM_X11_PROFILE
+#ifdef AFTERIMAGE_X11_PROFILE
                 return x11Profile(screen);
 #else
                 (void)screen;

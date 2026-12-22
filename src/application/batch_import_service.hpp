@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     struct BatchImportedPhoto final {
         PlannedImport plannedImport;
@@ -63,4 +63,4 @@ namespace darkroom {
         const ImportService& importer_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

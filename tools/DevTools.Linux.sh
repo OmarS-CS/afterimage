@@ -221,7 +221,7 @@ configure() {
     fi
     verify_build || return
     cmake -S "$source" -B "$build" -G Ninja "-DCMAKE_BUILD_TYPE:STRING=$mode" \
-        "-DQt5_DIR:PATH=$qt/lib/cmake/Qt5" -DDARKROOM_BUILD_DESKTOP:BOOL=ON -DDARKROOM_BUILD_TESTS:BOOL=ON
+        "-DQt5_DIR:PATH=$qt/lib/cmake/Qt5" -DAFTERIMAGE_BUILD_DESKTOP:BOOL=ON -DAFTERIMAGE_BUILD_TESTS:BOOL=ON
 }
 
 verify_cache() {
@@ -230,13 +230,13 @@ verify_cache() {
         printf 'Build files missing. Reconfigure Linux-x64-%s.\n' "$mode" >&2
         return 1
     fi
-    if grep -Fxq 'DARKROOM_BUILD_DESKTOP:BOOL=OFF' "$build/CMakeCache.txt"; then
+    if grep -Fxq 'AFTERIMAGE_BUILD_DESKTOP:BOOL=OFF' "$build/CMakeCache.txt"; then
         printf 'Linux-x64-%s requires a desktop build. Reconfigure it.\n' "$mode" >&2
         return 1
     fi
     local setting
     for setting in "CMAKE_BUILD_TYPE:STRING=$mode" "Qt5_DIR:PATH=$qt/lib/cmake/Qt5" \
-        "CMAKE_HOME_DIRECTORY:INTERNAL=$source" 'CMAKE_GENERATOR:INTERNAL=Ninja' 'CMAKE_PROJECT_NAME:STATIC=Darkroom'; do
+        "CMAKE_HOME_DIRECTORY:INTERNAL=$source" 'CMAKE_GENERATOR:INTERNAL=Ninja' 'CMAKE_PROJECT_NAME:STATIC=Afterimage'; do
         if ! grep -Fxq "$setting" "$build/CMakeCache.txt"; then
             printf 'CMake settings changed. Reconfigure Linux-x64-%s. Expected %s\n' "$mode" "$setting" >&2
             return 1
@@ -247,13 +247,13 @@ verify_cache() {
 run_tests() {
     verify_cache
     test -f "$build/.darkroom-ready"
-    grep -Fq DarkroomQt.OffscreenSmoke "$build/CTestTestfile.cmake"
-    grep -Fq DarkroomQt.CatalogLifecycle "$build/CTestTestfile.cmake"
+    grep -Fq AfterimageQt.OffscreenSmoke "$build/CTestTestfile.cmake"
+    grep -Fq AfterimageQt.CatalogLifecycle "$build/CTestTestfile.cmake"
     (cd -- "$build" && ctest --output-on-failure)
 }
 
 export_binaries() {
-    local -a files=(darkroom darkroom-tests darkroom-qt-probe darkroom-qt-shell-test libdarkroom-libraw.so)
+    local -a files=(afterimage afterimage-tests afterimage-qt-probe afterimage-qt-shell-test libafterimage-libraw.so)
     mkdir -- "$temporary/binaries"
     for file in "${files[@]}"; do
         test -f "$build/$file"
@@ -274,8 +274,8 @@ package_app() {
     mkdir -p -- "$bundle/bin" "$bundle/lib" "$bundle/plugins/platforms" \
         "$bundle/plugins/imageformats" "$bundle/libraw-notices" "$bundle/lcms-notices" \
         "$bundle/metadata-notices" "$bundle/sources"
-    cp -p -- "$build/darkroom" "$bundle/bin/"
-    cp -p -- "$build/libdarkroom-libraw.so" "$bundle/lib/"
+    cp -p -- "$build/afterimage" "$bundle/bin/"
+    cp -p -- "$build/libafterimage-libraw.so" "$bundle/lib/"
     cp -- "$attachment" "$bundle/sources/Corresponding-source.zip"
     for file in COPYRIGHT LICENSE.CDDL; do cp -- "$build/libraw-notices/$file" "$bundle/libraw-notices/"; done
     cp -- "$build/lcms-notices/LICENSE" "$bundle/lcms-notices/"
@@ -286,7 +286,7 @@ package_app() {
     cp -L -- "$qt/plugins/platforms/libqxcb.so" "$bundle/plugins/platforms/"
     cp -L -- "$qt/plugins/platforms/libqoffscreen.so" "$bundle/plugins/platforms/"
     cp -L -- "$qt/plugins/imageformats/libqjpeg.so" "$bundle/plugins/imageformats/"
-    local -a scan=("$bundle/bin/darkroom" "$bundle/plugins/platforms/libqxcb.so"
+    local -a scan=("$bundle/bin/afterimage" "$bundle/plugins/platforms/libqxcb.so"
         "$bundle/plugins/platforms/libqoffscreen.so" "$bundle/plugins/imageformats/libqjpeg.so")
     local -a entry_points=("${scan[@]}")
     local dependency entry links needed
@@ -308,16 +308,16 @@ package_app() {
         fi
     done
     printf '[Paths]\nPrefix=..\nPlugins=plugins\n' > "$bundle/bin/qt.conf"
-    cat > "$bundle/darkroom" <<'LAUNCHER'
+    cat > "$bundle/afterimage" <<'LAUNCHER'
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
-exec "$root/bin/darkroom" "$@"
+exec "$root/bin/afterimage" "$@"
 LAUNCHER
-    chmod +x "$bundle/darkroom"
-    printf '%s\n' 'Extract on Linux and start ./darkroom. Host X11 and system libraries are required.' \
+    chmod +x "$bundle/afterimage"
+    printf '%s\n' 'Extract on Linux and start ./afterimage. Host X11 and system libraries are required.' \
         'See sources/Corresponding-source.zip for source and license notices.' > "$bundle/README.txt"
     (cd -- "$bundle" && zip -q -r "$temporary/package.zip" .)
     zip -T "$temporary/package.zip"
@@ -340,10 +340,10 @@ case "$action" in
         require_tools
         sync_sources
         if [[ ! -f $build/CMakeCache.txt ]]; then configure; else verify_cache; fi
-        if [[ -f $build/darkroom ]]; then
+        if [[ -f $build/afterimage ]]; then
             backup=$(recovery_name binaries)
             mkdir -- "$backup"
-            for file in darkroom darkroom-tests darkroom-qt-probe darkroom-qt-shell-test libdarkroom-libraw.so; do
+            for file in afterimage afterimage-tests afterimage-qt-probe afterimage-qt-shell-test libafterimage-libraw.so; do
                 if [[ -f $build/$file ]]; then cp -p -- "$build/$file" "$backup/"; fi
             done
             printf 'Previous binaries: %s\n' "$backup"
@@ -352,8 +352,8 @@ case "$action" in
             mv -T -- "$build/.darkroom-ready" "$(recovery_name ready)"
         fi
         cmake --build "$build" --parallel "$jobs"
-        for file in darkroom darkroom-tests darkroom-qt-probe darkroom-qt-shell-test; do test -x "$build/$file"; done
-        test -f "$build/libdarkroom-libraw.so"
+        for file in afterimage afterimage-tests afterimage-qt-probe afterimage-qt-shell-test; do test -x "$build/$file"; done
+        test -f "$build/libafterimage-libraw.so"
         (set -o noclobber; printf 'built\n' > "$build/.darkroom-ready")
         if [[ $action == buildtest ]]; then run_tests; fi
         export_binaries

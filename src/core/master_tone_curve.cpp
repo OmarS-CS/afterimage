@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
         std::string_view trim(std::string_view text)
@@ -99,4 +99,4 @@ namespace darkroom {
         return text;
     }
 
-} // namespace darkroom
+} // namespace afterimage

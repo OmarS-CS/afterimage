@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
     inline constexpr int metadataDiscoveryVersion = 1;
     inline constexpr int rawMetadataDiscoveryVersion = 3;
 

@@ -6,11 +6,11 @@
 class QFile;
 class QString;
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     // Close and validate a same-directory staging file before publishing without replacement.
     void publishExportFile(const std::filesystem::path& destination,
         const std::function<void(QFile&)>& encode,
         const std::function<void(const QString&)>& validate);
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

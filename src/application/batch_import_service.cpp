@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     BatchImportService::BatchImportService(
         const ImportBatchPlanner& planner, const ImportService& importer) noexcept
@@ -113,4 +113,4 @@ namespace darkroom {
         return result;
     }
 
-} // namespace darkroom
+} // namespace afterimage

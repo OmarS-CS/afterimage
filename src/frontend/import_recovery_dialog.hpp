@@ -2,10 +2,10 @@
 
 class QWidget;
 
-namespace darkroom {
+namespace afterimage {
     class LibrarySession;
 }
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     void showImportRecovery(const LibrarySession& session, QWidget* parent);
 }

@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -22,7 +22,7 @@ namespace {
             const std::string& stem = Uuid::generate().toString())
         {
             path_
-                = std::filesystem::temp_directory_path() / ("darkroom-import-" + stem + extension);
+                = std::filesystem::temp_directory_path() / ("afterimage-import-" + stem + extension);
 
             std::ofstream file { path_, std::ios::binary };
 
@@ -156,7 +156,7 @@ TEST(ImportServiceTests, MissingFileDoesNotTouchRepository)
     ImportService importer { inspector, repository };
 
     const std::filesystem::path missing = std::filesystem::temp_directory_path()
-        / ("darkroom-missing-" + Uuid::generate().toString() + ".bin");
+        / ("afterimage-missing-" + Uuid::generate().toString() + ".bin");
 
     EXPECT_THROW(static_cast<void>(importer.importFile(missing)), std::system_error);
 
@@ -180,7 +180,7 @@ TEST(ImportServiceTests, EmptyPathIsRejected)
 
 TEST(ImportServiceTests, GeneratedAssetBelongsToGeneratedPhoto)
 {
-    TemporaryFile file { "Darkroom" };
+    TemporaryFile file { "Afterimage" };
 
     Sha256FileHasher hasher;
 

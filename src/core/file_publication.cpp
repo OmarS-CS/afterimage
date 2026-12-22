@@ -16,7 +16,7 @@
 #error Unsupported platform for file publication.
 #endif
 
-namespace darkroom {
+namespace afterimage {
 
     ScopedStagedFile::ScopedStagedFile(const std::filesystem::path& file)
         : directory_ { file.parent_path() }, file_ { file }
@@ -67,4 +67,4 @@ namespace darkroom {
             error };
     }
 
-} // namespace darkroom
+} // namespace afterimage

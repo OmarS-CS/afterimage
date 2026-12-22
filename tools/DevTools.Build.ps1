@@ -47,7 +47,8 @@ function Get-PreviousBuildPath($Config) {
     if ($Config.Platform -eq 'Windows' -and (Test-Path -LiteralPath $cache)) {
         Assert-PlainPath $cache
         $entries = Get-Content -LiteralPath $cache
-        if ($entries -notcontains 'CMAKE_PROJECT_NAME:STATIC=Darkroom' -or
+        if (($entries -notcontains 'CMAKE_PROJECT_NAME:STATIC=Afterimage' -and
+             $entries -notcontains 'CMAKE_PROJECT_NAME:STATIC=Darkroom') -or
             $entries -notcontains "CMAKE_BUILD_TYPE:STRING=$($Config.Mode)" -or
             $entries -notcontains ('CMAKE_HOME_DIRECTORY:INTERNAL=' + $repoRoot.Replace('\','/')) -or
             $entries -notcontains ('CMAKE_CACHEFILE_DIR:INTERNAL=' + $path.Replace('\','/'))) {
@@ -213,7 +214,7 @@ function Initialize-WindowsBuild($Config, [string]$Build, [string]$Qt) {
     }
     Invoke-Tool $cmake @('-S',$repoRoot,'-B',$Build,'-G','Ninja',"-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninja",
         "-DCMAKE_BUILD_TYPE:STRING=$($Config.Mode)","-DQt5_DIR:PATH=$Qt/lib/cmake/Qt5",
-        '-DDARKROOM_BUILD_DESKTOP:BOOL=ON','-DDARKROOM_BUILD_TESTS:BOOL=ON')
+        '-DAFTERIMAGE_BUILD_DESKTOP:BOOL=ON','-DAFTERIMAGE_BUILD_TESTS:BOOL=ON')
     Assert-WindowsCache $Config $Build $Qt
 }
 
@@ -221,11 +222,11 @@ function Assert-WindowsCache($Config, [string]$Build, [string]$Qt) {
     $cacheFile = Require-File (Join-Path $Build 'CMakeCache.txt') 'Configured build'
     Assert-PlainPath $cacheFile
     $cache = Get-Content -LiteralPath $cacheFile
-    if ($cache -contains 'DARKROOM_BUILD_DESKTOP:BOOL=OFF') {
+    if ($cache -contains 'AFTERIMAGE_BUILD_DESKTOP:BOOL=OFF') {
         throw "A backend-only build cannot use the desktop configuration $($Config.Name). Reconfigure it."
     }
     foreach ($value in "CMAKE_BUILD_TYPE:STRING=$($Config.Mode)",'CMAKE_GENERATOR:INTERNAL=Ninja',
-        'DARKROOM_BUILD_TESTS:BOOL=ON','CMAKE_PROJECT_NAME:STATIC=Darkroom') {
+        'AFTERIMAGE_BUILD_TESTS:BOOL=ON','CMAKE_PROJECT_NAME:STATIC=Afterimage') {
         if ($cache -notcontains $value) { throw "Build settings differ. Reconfigure $($Config.Name)." }
     }
     # Ninja's MSVC generator can store an 8.3 alias for an otherwise identical path.
@@ -252,7 +253,7 @@ function Assert-WindowsCache($Config, [string]$Build, [string]$Qt) {
 }
 
 function Save-WindowsBinaries($Config, [string]$Build) {
-    $files = @('darkroom.exe','darkroom-libraw.dll','darkroom-tests.exe','darkroom-qt-probe.exe','darkroom-qt-shell-test.exe') |
+    $files = @('afterimage.exe','afterimage-libraw.dll','afterimage-tests.exe','afterimage-qt-probe.exe','afterimage-qt-shell-test.exe') |
         Where-Object { Test-Path -LiteralPath (Join-Path $Build $_) -PathType Leaf }
     if (-not $files) { return }
     $backup = Join-Path $stateRoot ('recovery/' + $Config.Name + '-binaries-' + [guid]::NewGuid().ToString('N'))
@@ -281,7 +282,7 @@ function Build-Windows($Config) {
         $ready = Join-Path $build '.darkroom-ready'
         if (Test-Path -LiteralPath $ready) { [void](Move-ToRecovery $ready ($Config.Name + '-ready')) }
         Invoke-Tool $cmake @('--build',$build,'--parallel',[string]$settings.Jobs)
-        foreach ($name in 'darkroom.exe','darkroom-libraw.dll','darkroom-tests.exe','darkroom-qt-probe.exe','darkroom-qt-shell-test.exe') {
+        foreach ($name in 'afterimage.exe','afterimage-libraw.dll','afterimage-tests.exe','afterimage-qt-probe.exe','afterimage-qt-shell-test.exe') {
             if ((Get-ExecutableArchitecture (Join-Path $build $name)) -ne $Config.Architecture) {
                 throw "Architecture mismatch in $name"
             }
@@ -324,7 +325,7 @@ function Test-Windows($Config) {
         Push-Location -LiteralPath $build
         try {
             $listing = Read-Tool $ctest @('-N')
-            if ($listing -notmatch 'DarkroomQt\.OffscreenSmoke' -or $listing -notmatch 'DarkroomQt\.CatalogLifecycle') {
+            if ($listing -notmatch 'AfterimageQt\.OffscreenSmoke' -or $listing -notmatch 'AfterimageQt\.CatalogLifecycle') {
                 throw 'CTest did not discover the Qt tests.'
             }
             Invoke-Tool $ctest @('--output-on-failure')

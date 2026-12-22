@@ -33,7 +33,7 @@
 #include <bcrypt.h>
 #endif
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     namespace {
         class ThumbnailHashProviderError final : public std::runtime_error {
         public:

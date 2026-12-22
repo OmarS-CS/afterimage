@@ -4,7 +4,7 @@
 
 #include <stdexcept>
 
-using namespace darkroom;
+using namespace afterimage;
 
 TEST(PhotoTests, StoresIdentity)
 {

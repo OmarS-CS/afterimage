@@ -9,14 +9,14 @@
 #include <stdexcept>
 #include <system_error>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     void publishExportFile(const std::filesystem::path& destination,
         const std::function<void(QFile&)>& encode,
         const std::function<void(const QString&)>& validate)
     {
         const auto temporary = destination.parent_path()
-            / (".darkroom-export-" + Uuid::generate().toString() + ".tmp");
+            / (".afterimage-export-" + Uuid::generate().toString() + ".tmp");
         QFile file { displayPath(temporary) };
         if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             throw std::runtime_error(file.errorString().toUtf8().constData());
@@ -52,4 +52,4 @@ namespace darkroom::frontend {
         }
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

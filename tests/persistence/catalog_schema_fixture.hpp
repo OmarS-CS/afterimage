@@ -4,7 +4,7 @@
 
 #include <vector>
 
-namespace darkroom::test {
+namespace afterimage::test {
 
     inline void dropCaptureOrderStorage(SqliteDatabase& database)
     {
@@ -159,4 +159,4 @@ namespace darkroom::test {
         )sql");
     }
 
-} // namespace darkroom::test
+} // namespace afterimage::test

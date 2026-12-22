@@ -19,7 +19,7 @@
 #include <algorithm>
 #include <map>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     namespace {
         constexpr int keepPlanResult = QDialog::Accepted + 1;
@@ -293,4 +293,4 @@ namespace darkroom::frontend {
         message.exec();
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

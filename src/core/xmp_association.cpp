@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-namespace darkroom {
+namespace afterimage {
     namespace {
         namespace fs = std::filesystem;
 

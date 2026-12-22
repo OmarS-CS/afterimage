@@ -3,7 +3,7 @@
 #include "core/file_fingerprint.hpp"
 #include "core/file_hash.hpp"
 
-using namespace darkroom;
+using namespace afterimage;
 
 TEST(FileHashTests, ValidSha256CanBeParsed)
 {

@@ -6,7 +6,7 @@
 #include <memory>
 #include <string_view>
 
-namespace darkroom {
+namespace afterimage {
     inline constexpr std::size_t maxMetadataHeaderBytes = 4 * 1024 * 1024;
     class MetadataReader {
     public:

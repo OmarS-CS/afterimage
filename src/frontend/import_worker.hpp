@@ -7,11 +7,11 @@
 
 #include <atomic>
 
-namespace darkroom {
+namespace afterimage {
     class LibrarySession;
 }
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     class ImportWorker final : public QThread {
     public:
@@ -35,4 +35,4 @@ namespace darkroom::frontend {
         QString error_;
     };
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

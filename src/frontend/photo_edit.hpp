@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <vector>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     struct JpegExportOptions final {
         static constexpr int maxEdge = 16'384;
@@ -32,4 +32,4 @@ namespace darkroom::frontend {
         JpegExportOptions options = {},
         const std::shared_ptr<const imaging::RawLinearImage>& approvedRaw = {});
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

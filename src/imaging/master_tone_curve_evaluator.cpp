@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     namespace {
         double endpointTangent(double width, double nextWidth, double slope, double nextSlope)
@@ -96,4 +96,4 @@ namespace darkroom::imaging {
         }
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

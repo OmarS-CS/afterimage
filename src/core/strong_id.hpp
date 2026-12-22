@@ -7,7 +7,7 @@
 #include <string_view>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     template <typename Tag> class StrongId final {
     public:
@@ -58,4 +58,4 @@ namespace darkroom {
     using VariantId = StrongId<VariantIdTag>;
     using CollectionId = StrongId<CollectionIdTag>;
 
-} // namespace darkroom
+} // namespace afterimage

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     namespace {
         double toLinear(double encoded)
@@ -62,4 +62,4 @@ namespace darkroom::imaging {
         return levels;
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

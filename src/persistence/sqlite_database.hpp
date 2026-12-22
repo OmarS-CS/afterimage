@@ -11,7 +11,7 @@
 struct sqlite3;
 struct sqlite3_stmt;
 
-namespace darkroom {
+namespace afterimage {
 
     class SqliteError final : public std::runtime_error {
 
@@ -125,4 +125,4 @@ namespace darkroom {
         bool active_ { true };
     };
 
-} // namespace darkroom
+} // namespace afterimage

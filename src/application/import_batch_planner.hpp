@@ -7,7 +7,7 @@
 #include <optional>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
     struct ReviewedImportSource final {
         std::optional<FileFingerprint> image;
         XmpAssociation sidecar;
@@ -45,4 +45,4 @@ namespace darkroom {
         [[nodiscard]] ImportBatchPlan plan(const std::vector<std::filesystem::path>& paths) const;
     };
 
-} // namespace darkroom
+} // namespace afterimage

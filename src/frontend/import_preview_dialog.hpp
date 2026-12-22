@@ -7,7 +7,7 @@
 
 class QWidget;
 
-namespace darkroom {
+namespace afterimage {
 
     struct ImportBatchPlan;
     struct BatchImportResult;
@@ -25,4 +25,4 @@ namespace darkroom {
         void showImportResults(const BatchImportResult& result, QWidget* parent);
 
     } // namespace frontend
-} // namespace darkroom
+} // namespace afterimage

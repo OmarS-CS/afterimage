@@ -5,7 +5,7 @@
 
 #include <algorithm>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     PhotoHistogramView::PhotoHistogramView(QWidget* parent)
         : QWidget { parent }
@@ -71,4 +71,4 @@ namespace darkroom::frontend {
         }
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

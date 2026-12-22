@@ -10,7 +10,9 @@ The filename is the SHA-256 of a tagged, colon-delimited record. In order, its f
 
 ## Storage and recovery
 
-The root is `library-thumbnails` under Qt's per-user `CacheLocation`. Typical paths are `%LOCALAPPDATA%/Digital Darkroom/cache/library-thumbnails` on Windows and `~/.cache/Digital Darkroom/library-thumbnails` on Linux. A catalog namespace is the SHA-256 of the UTF-8 canonical catalog path, with the absolute path as fallback. The layout is `<root>/<catalog-sha256>/<thumbnail-sha256>.png`. Moving the catalog to a different canonical path gives it a new disposable namespace. Source paths are absent from entry names. [Qt standard paths](https://doc.qt.io/qt-6/qstandardpaths.html#standardLocations)
+The root is `library-thumbnails` under Qt's per-user `CacheLocation`. Typical paths are `%LOCALAPPDATA%/Afterimage/cache/library-thumbnails` on Windows and `~/.cache/Afterimage/library-thumbnails` on Linux. A catalog namespace is the SHA-256 of the UTF-8 canonical catalog path, with the absolute path as fallback. The layout is `<root>/<catalog-sha256>/<thumbnail-sha256>.png`. Moving the catalog to a different canonical path gives it a new disposable namespace. Source paths are absent from entry names. [Qt standard paths](https://doc.qt.io/qt-6/qstandardpaths.html#standardLocations)
+
+The application rename gives Qt a new application cache location. The existing versioned PNG metadata stamp and thumbnail key encoding are retained for compatibility.
 
 The visible-row worker checks its existing 128-entry memory cache and revalidates filesystem stamps periodically. When a row misses in memory or its source changes, the worker hashes the current source before trying disk. A disk hit skips source decoding and repopulates memory. A miss uses a digest computed from the exact bytes handed to the decoder. The worker rechecks source identity and metadata before displaying the result. A changed source gets a new key and the older entry ages out normally.
 
@@ -20,7 +22,7 @@ One cache-local lock coordinates eviction and publication across writers. A busy
 
 For a verified cold miss, the source worker posts usable pixels to the Library before it publishes the PNG. The current request must still be active when the Library accepts the handoff. The worker retains its slot until publication returns. A failed publication leaves the accepted pixels available in memory, and a later cache miss can regenerate the PNG. [Early delivery qualification](source-thumbnail-early-delivery.md)
 
-Catalog opening and editing work independently of the cache. Deleting the cache directory discards rebuildable thumbnails. The cache has no access to catalog writes, source writes, or Darkroom preview and export authorization.
+Catalog opening and editing work independently of the cache. Deleting the cache directory discards rebuildable thumbnails. The cache has no access to catalog writes, source writes, or Afterimage preview and export authorization.
 
 The Grid's edited-thumbnail pilot uses a separate root and budget. Source Thumbnail v1 still supplies its fallbacks and identity-Variant tiles. [Edited thumbnail pilot](edited-thumbnail-pilot.md)
 

@@ -387,7 +387,7 @@ function Update-Checkout {
         throw 'Commit or otherwise preserve working tree changes before pulling.'
     }
     $tracking = Get-TrackingBranch
-    $backup = 'refs/darkroom-dev/pre-pull/' + [guid]::NewGuid().ToString('N')
+    $backup = 'refs/afterimage-dev/pre-pull/' + [guid]::NewGuid().ToString('N')
     Invoke-Git @('update-ref',$backup,'HEAD')
     Write-Host "Pre-pull recovery ref: $backup"
     Invoke-Git @('pull','--ff-only','--no-rebase','--no-autostash',$tracking.Remote,$tracking.Target)

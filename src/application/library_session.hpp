@@ -8,7 +8,7 @@
 #include <optional>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     // Owns one catalog connection and its Qt-free application services.
     // Use the session on one thread at a time.
@@ -93,4 +93,4 @@ namespace darkroom {
         BatchImportService batch_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

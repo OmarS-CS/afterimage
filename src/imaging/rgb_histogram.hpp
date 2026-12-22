@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     struct ChannelHistogram final {
         static constexpr std::size_t binCount = 256;
@@ -30,4 +30,4 @@ namespace darkroom::imaging {
         void add(double redValue, double greenValue, double blueValue);
     };
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

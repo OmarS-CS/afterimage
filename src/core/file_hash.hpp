@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace darkroom {
+namespace afterimage {
 
     enum class HashAlgorithm : std::uint8_t { Sha256 };
 
@@ -37,4 +37,4 @@ namespace darkroom {
         Digest digest_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

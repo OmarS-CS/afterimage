@@ -24,7 +24,7 @@
 
 #endif
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -181,4 +181,4 @@ namespace darkroom {
         return FileFingerprint { after.sizeBytes, after.modifiedTimeUtcNs, hash };
     }
 
-} // namespace darkroom
+} // namespace afterimage

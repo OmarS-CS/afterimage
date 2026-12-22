@@ -50,10 +50,10 @@ function Publish-Zip($Config, [string]$File) {
     try {
         $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\','/') -replace '^\./','' })
         $files = if ($Config.Platform -eq 'Windows') {
-            @('darkroom.exe','darkroom-libraw.dll','Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll','vcruntime140.dll',
+            @('afterimage.exe','afterimage-libraw.dll','Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll','vcruntime140.dll',
                 'plugins/platforms/qwindows.dll','plugins/platforms/qoffscreen.dll','plugins/imageformats/qjpeg.dll')
         } else {
-            @('darkroom','bin/darkroom','lib/libdarkroom-libraw.so','lib/libQt5Core.so.5',
+            @('afterimage','bin/afterimage','lib/libafterimage-libraw.so','lib/libQt5Core.so.5',
                 'plugins/platforms/libqxcb.so','plugins/platforms/libqoffscreen.so','plugins/imageformats/libqjpeg.so')
         }
         foreach ($expected in ($files + @('libraw-notices/LICENSE.CDDL','lcms-notices/LICENSE',
@@ -61,13 +61,13 @@ function Publish-Zip($Config, [string]$File) {
             'metadata-notices/zlib.txt','metadata-notices/utf8proc.txt','sources/Corresponding-source.zip'))) {
             if ($entries -notcontains $expected) { throw "Package is missing $expected." }
         }
-        if ($entries -match '(^|/)darkroom-(tests|qt-probe|qt-shell-test)(\.exe)?$') {
+        if ($entries -match '(^|/)afterimage-(tests|qt-probe|qt-shell-test)(\.exe)?$') {
             throw 'An end-user package contains a test executable.'
         }
     } finally { $archive.Dispose() }
     $output = Join-Path $repoRoot 'out/packages'
     New-Directory $output
-    $filename = 'darkroom-' + $Config.Name + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' +
+    $filename = 'afterimage-' + $Config.Name + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' +
         [guid]::NewGuid().ToString('N').Substring(0,8) + '.zip'
     $destination = Join-Path $output $filename
     [IO.File]::Move($File,$destination)
@@ -96,7 +96,7 @@ function Package-Windows($Config, [string]$Job, [string]$Sources) {
     foreach ($folder in 'sources','libraw-notices','lcms-notices','metadata-notices','plugins/platforms','plugins/imageformats') {
         New-Directory (Join-Path $stage $folder)
     }
-    foreach ($file in 'darkroom.exe','darkroom-libraw.dll','libraw-notices/COPYRIGHT','libraw-notices/LICENSE.CDDL',
+    foreach ($file in 'afterimage.exe','afterimage-libraw.dll','libraw-notices/COPYRIGHT','libraw-notices/LICENSE.CDDL',
         'lcms-notices/LICENSE','metadata-notices/Adobe-XMP.txt','metadata-notices/RSA-MD5.txt',
         'metadata-notices/Expat.txt','metadata-notices/zlib.txt','metadata-notices/utf8proc.txt') {
         [IO.File]::Copy((Require-File (Join-Path $build $file) $file),(Join-Path $stage $file))
@@ -115,7 +115,7 @@ function Package-Windows($Config, [string]$Job, [string]$Sources) {
     }
     Set-Content -LiteralPath (Join-Path $stage 'qt.conf') -Encoding ASCII -Value @('[Paths]','Prefix=.','Plugins=plugins')
     Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding ASCII -Value @(
-        'Extract the ZIP and run darkroom.exe.',
+        'Extract the ZIP and run afterimage.exe.',
         'Windows 7 SP1 requires its installed Universal CRT.',
         'Sources and third-party license notices are in the sources directory.')
     $zip = Join-Path $Job 'package.zip'

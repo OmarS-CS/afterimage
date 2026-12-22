@@ -3,7 +3,7 @@
 #include <charconv>
 #include <stdexcept>
 
-namespace darkroom {
+namespace afterimage {
     Crop::Crop(CropEdges edges, int width, int height, AssetId asset, FileHash digest,
         SourceInterpretation interpretation)
         : edges_(edges), width_(width), height_(height), asset_(asset), digest_(digest),

@@ -7,7 +7,7 @@
 #include <filesystem>
 #include <optional>
 
-namespace darkroom {
+namespace afterimage {
 
     // Ephemeral filesystem state. It is never stored in the catalog.
     struct MoveSourceState final {
@@ -48,4 +48,4 @@ namespace darkroom {
         const std::filesystem::path& recovery, const std::optional<MoveSourceState>& original,
         const FileFingerprint& fingerprint, const FileInspector& inspector) noexcept;
 
-} // namespace darkroom
+} // namespace afterimage

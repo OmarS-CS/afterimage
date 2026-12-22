@@ -2,7 +2,7 @@
 
 #include "core/strong_id.hpp"
 
-using namespace darkroom;
+using namespace afterimage;
 
 TEST(StrongIdTests, GeneratedIdsAreUnique)
 {

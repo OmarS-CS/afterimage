@@ -3,7 +3,7 @@
 #include "catalog/catalog_repository.hpp"
 #include "sqlite_database.hpp"
 
-namespace darkroom {
+namespace afterimage {
 
     class SqliteCatalogRepository final : public CatalogRepository {
 
@@ -89,4 +89,4 @@ namespace darkroom {
         SqliteDatabase database_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

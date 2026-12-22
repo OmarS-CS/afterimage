@@ -10,9 +10,9 @@ The visible region and margin together are capped at 2,097,152 pixels on x86 and
 
 ## Qualification
 
-`darkroom-qt-shell-test -platform offscreen --navigation-geometry` compares pixels from actual widget paint against the full render. Set `QT_SCALE_FACTOR` before starting the executable to vary display scale. The fixture also checks pan bounds, resize, same-geometry tonal edits, monitor conversion, a small cropped composition, temporary proxies and exact crop edges while zoomed and panned.
+`afterimage-qt-shell-test -platform offscreen --navigation-geometry` compares pixels from actual widget paint against the full render. Set `QT_SCALE_FACTOR` before starting the executable to vary display scale. The fixture also checks pan bounds, resize, same-geometry tonal edits, monitor conversion, a small cropped composition, temporary proxies and exact crop edges while zoomed and panned.
 
-`darkroom-qt-shell-test -platform offscreen --navigation-study <source> [existing-screenshot-directory]` measures initial file preparation through the Fit result, first 100% paint, 120 timed middle-button pan steps, region job counts and process working-set high water. Preparation runs on the existing preview loader. The study takes no samples from ingestion or thumbnail workers.
+`afterimage-qt-shell-test -platform offscreen --navigation-study <source> [existing-screenshot-directory]` measures initial file preparation through the Fit result, first 100% paint, 120 timed middle-button pan steps, region job counts and process working-set high water. Preparation runs on the existing preview loader. The study takes no samples from ingestion or thumbnail workers.
 
 The first experiment redrew the whole bounded region when a pan left its margin. The retained-overlap path reduced cold 100% latency on each admitted fixture. The first covered region could then appear while subsequent pans still produced short uncovered intervals. Fast alternating pans on the large JPEG remain the hardest case. The final renderer labels incomplete display regions and always draws the available pixels at native scale.
 

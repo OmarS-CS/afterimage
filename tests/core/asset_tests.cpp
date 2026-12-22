@@ -2,7 +2,7 @@
 
 #include "core/asset.hpp"
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 

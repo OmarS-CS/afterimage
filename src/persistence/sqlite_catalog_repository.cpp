@@ -15,7 +15,7 @@
 #include <string>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
         int serializePickState(PickState state)
@@ -213,7 +213,7 @@ namespace darkroom {
             if (!filter.descriptive.tokens().empty()) {
                 std::string expression;
                 for (const auto& token : filter.descriptive.tokens()) {
-                    // Only tokens from Darkroom's letter/mark/number tokenizer reach MATCH.
+                    // Only tokens from Afterimage's letter/mark/number tokenizer reach MATCH.
                     if (!expression.empty())
                         expression += " AND ";
                     expression += '"' + token + '"';
@@ -1647,4 +1647,4 @@ namespace darkroom {
         return lookupDuplicate(statement, hash);
     }
 
-} // namespace darkroom
+} // namespace afterimage

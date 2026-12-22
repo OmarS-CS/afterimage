@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     struct LinearRgb final {
         float red;
@@ -30,4 +30,4 @@ namespace darkroom::imaging {
     [[nodiscard]] std::array<LegacyExposureLevel, 256> legacyExposureLevels(
         ExposureAdjustment exposure);
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

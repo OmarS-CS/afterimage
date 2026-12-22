@@ -16,7 +16,7 @@
 #include <array>
 #include <memory>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     AssetMetadataView::AssetMetadataView(QWidget* parent, std::function<void()> discoveryFinished)
         : QWidget(parent), status_(new QLabel(this)), values_(new QTreeWidget(this)),
           retryButton_(new QPushButton(tr("Refresh metadata"), this)),

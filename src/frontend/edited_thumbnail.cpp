@@ -12,7 +12,7 @@
 
 #include <algorithm>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     namespace {
         bool usesGains(const EditRecipe& recipe) noexcept
         {

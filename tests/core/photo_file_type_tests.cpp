@@ -2,7 +2,7 @@
 
 #include "core/photo_file_type.hpp"
 
-using namespace darkroom;
+using namespace afterimage;
 
 TEST(PhotoFileTypeTests, RecognizesCommonRawExtensions)
 {

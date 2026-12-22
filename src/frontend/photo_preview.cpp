@@ -30,7 +30,7 @@
 #include <memory>
 #include <utility>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     namespace {
         constexpr int maxPreviewEdge = 1024;
@@ -1288,4 +1288,4 @@ namespace darkroom::frontend {
         }
     }
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

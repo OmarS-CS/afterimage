@@ -10,7 +10,7 @@ Use C++17, CMake 3.17 or later, Ninja, and shared QtBase 5.15.19. Expat 2.11.0 r
 
 The color adapter statically links the base LittleCMS 2.19 engine. On Linux, colord discovery uses the optional `gdbus` runtime client. X11 and XRandR development files optionally enable the XCB session profile reader, which uses the host's X11 runtime libraries. The sRGB fallback is built in. [Color management](color-management.md)
 
-The pinned SQLite 3.54.1 amalgamation builds with `SQLITE_ENABLE_FTS5`. Darkroom registers its tokenizer in the Qt-free adapter. [Descriptive search](descriptive-search.md)
+The pinned SQLite 3.54.1 amalgamation builds with `SQLITE_ENABLE_FTS5`. Afterimage registers its tokenizer in the Qt-free adapter. [Descriptive search](descriptive-search.md)
 
 ## Windows toolchain
 
@@ -24,7 +24,7 @@ Install or build the following into a dedicated prefix for each architecture:
 - The JPEG image format plugin
 - The native QPA platform plugin and the offscreen plugin for tests
 
-On Windows, build Qt with MSVC v142 for the same architecture as Darkroom. Enable both Qt Debug and Release if you plan to build both configurations. On Linux, the normal desktop platform plugin is XCB. Use a fresh CMake tree after changing compiler, SDK, or architecture.
+On Windows, build Qt with MSVC v142 for the same architecture as Afterimage. Enable both Qt Debug and Release if you plan to build both configurations. On Linux, the normal desktop platform plugin is XCB. Use a fresh CMake tree after changing compiler, SDK, or architecture.
 
 The developer tool can download and build these SDKs. On Ubuntu, it needs GCC and Make, Perl, `pkg-config`, and the XCB, XKB, X11, and font development libraries. Use Qt's [X11 build requirements](https://wiki.qt.io/Building_Qt_5_from_Git#Linux) to select the development packages for your distribution. On Ubuntu 24.04, the XCB libraries include `libxcb1-dev`, `libxcb-image0-dev`, `libxcb-keysyms1-dev`, `libxcb-icccm4-dev`, `libxcb-render-util0-dev`, `libxcb-xinerama0-dev`, and `libxcb-xkb-dev`. Install `libx11-xcb-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, and `libfontconfig1-dev` as well. The configure step reports any missing headers or libraries.
 

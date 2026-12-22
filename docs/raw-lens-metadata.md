@@ -24,7 +24,7 @@ Schema 16 adds `asset_lens_evidence`, a cascading child of the rebuildable Asset
 
 ## Corpus
 
-The eight established files have no separate JPEG companions. The comparison used the pinned LibRaw 0.22.3 probe and independent read-only ExifTool 13.64 output. The qualified x64 and x86 Windows Release runs produced identical results. Run the existing `darkroom-qt-shell-test -platform offscreen --verify-raw-metadata <corpus-directory>` mode to verify current stored output and original SHA-256. An em dash marks an absent field. Mount and format pairs are the pinned LibRaw body/lens ordinals. [RAW corpus hashes](raw-support.md#reproducible-camera-corpus)
+The eight established files have no separate JPEG companions. The comparison used the pinned LibRaw 0.22.3 probe and independent read-only ExifTool 13.64 output. The qualified x64 and x86 Windows Release runs produced identical results. Run the existing `afterimage-qt-shell-test -platform offscreen --verify-raw-metadata <corpus-directory>` mode to verify current stored output and original SHA-256. An em dash marks an absent field. Mount and format pairs are the pinned LibRaw body/lens ordinals. [RAW corpus hashes](raw-support.md#reproducible-camera-corpus)
 
 | Camera | EXIF make | EXIF model | LibRaw maker-note string | ID / body ID (hex) | Mounts / formats | EXIF specification | Selected result |
 | --- | --- | --- | --- | --- | --- | --- | --- |

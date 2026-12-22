@@ -1,6 +1,6 @@
 #include "file_hash.hpp"
 
-namespace darkroom {
+namespace afterimage {
 
     namespace {
 
@@ -79,4 +79,4 @@ namespace darkroom {
         return result;
     }
 
-} // namespace darkroom
+} // namespace afterimage

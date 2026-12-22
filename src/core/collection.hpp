@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace darkroom {
+namespace afterimage {
     inline constexpr std::size_t maxCollectionNameBytes = 256;
 
     struct CollectionName final {

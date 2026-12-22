@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
     namespace {
         static_assert(LCMS_VERSION == 2190,
             "Qualify a new color-transform version before updating LittleCMS");
@@ -258,6 +258,6 @@ namespace darkroom::imaging {
         const bool managed = version == OutputTransformVersion::IccV1;
         return { version, canonicalSrgbFingerprint(), RenderingIntent::MediaRelativeColorimetric,
             managed, true,
-            managed ? qualifiedCmm : std::string_view { "Darkroom sRGB compatibility" } };
+            managed ? qualifiedCmm : std::string_view { "Afterimage sRGB compatibility" } };
     }
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

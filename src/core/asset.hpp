@@ -5,7 +5,7 @@
 
 #include <filesystem>
 
-namespace darkroom {
+namespace afterimage {
 
     enum class AssetRole : std::uint8_t { Primary, Companion };
 
@@ -41,4 +41,4 @@ namespace darkroom {
         FileFingerprint fingerprint_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

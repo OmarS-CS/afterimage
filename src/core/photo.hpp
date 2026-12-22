@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 
-namespace darkroom {
+namespace afterimage {
 
     enum class PickState : std::uint8_t { None, Picked, Rejected };
 
@@ -31,4 +31,4 @@ namespace darkroom {
         PickState pickState_ { PickState::None };
     };
 
-} // namespace darkroom
+} // namespace afterimage

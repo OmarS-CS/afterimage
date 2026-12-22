@@ -178,7 +178,7 @@ function Add-SshAgentIdentity([string]$Path) {
 function Choose-Identity([string]$Platform) {
     if (-not (Confirm-Task "Select or create the $Platform SSH identity?")) { return $settings.($Platform + 'Key') }
     $default = if ($settings.($Platform + 'Key')) { $settings.($Platform + 'Key') }
-        else { Join-Path $env:USERPROFILE ".ssh/darkroom-$($Platform.ToLowerInvariant())-ed25519" }
+        else { Join-Path $env:USERPROFILE ".ssh/afterimage-$($Platform.ToLowerInvariant())-ed25519" }
     $path = Read-InputLine "Identity path [$default]"
     if (-not $path) { $path = $default }
     $path = Convert-ToAbsolutePath $path
@@ -433,7 +433,7 @@ function Copy-LinuxBinaries($Config, [string]$Job, [string]$Id) {
     $archive = Join-Path $Job 'binaries.tar'
     Use-Scp $settings.LinuxHost $settings.LinuxKey @((Get-LinuxRemotePath "jobs/job-$Id/binaries.tar"),$archive)
     $tar = Require-File (Find-Program 'tar.exe') 'Windows tar'
-    $files = @('darkroom','darkroom-tests','darkroom-qt-probe','darkroom-qt-shell-test','libdarkroom-libraw.so','SHA256SUMS')
+    $files = @('afterimage','afterimage-tests','afterimage-qt-probe','afterimage-qt-shell-test','libafterimage-libraw.so','SHA256SUMS')
     $entries = @(Invoke-Tool $tar @('-tf',$archive))
     if ($entries.Count -ne $files.Count -or ($files | Where-Object { $entries -cnotcontains $_ })) {
         throw 'The Linux build archive does not contain the expected binaries.'
@@ -491,14 +491,14 @@ function Test-Windows7 {
     $qt = Get-QtPrefix $config
     $build = Get-BuildPath $config
     $job = New-JobDirectory
-    $folder = 'darkroom-test-' + [guid]::NewGuid().ToString('N')
+    $folder = 'afterimage-test-' + [guid]::NewGuid().ToString('N')
     $stage = Join-Path $job $folder
     $remoteCreated = $false
     try {
         New-Directory $stage
         New-Directory (Join-Path $stage 'plugins/platforms')
         New-Directory (Join-Path $stage 'plugins/imageformats')
-        foreach ($file in 'darkroom-tests.exe','darkroom-qt-probe.exe','darkroom-qt-shell-test.exe','darkroom-libraw.dll') {
+        foreach ($file in 'afterimage-tests.exe','afterimage-qt-probe.exe','afterimage-qt-shell-test.exe','afterimage-libraw.dll') {
             [IO.File]::Copy((Require-File (Join-Path $build $file) $file),(Join-Path $stage $file))
         }
         foreach ($file in 'Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll') {

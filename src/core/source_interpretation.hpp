@@ -1,6 +1,6 @@
 #pragma once
 
-namespace darkroom {
+namespace afterimage {
 
     enum class SourceInterpretationVersion { LegacyEightBit = 1, LegacyLinearRgb = 2, RawNativeV1 = 3 };
     enum class RawSourceMode { Canonical = 0, Companion = 1, Embedded = 2 };
@@ -29,4 +29,4 @@ namespace darkroom {
         }
     };
 
-} // namespace darkroom
+} // namespace afterimage

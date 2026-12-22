@@ -4,7 +4,7 @@
 
 class QScreen;
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     class MonitorProfileProvider {
     public:
         virtual ~MonitorProfileProvider() = default;

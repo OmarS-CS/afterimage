@@ -32,7 +32,7 @@ A non-identity crop makes the default Variant eligible for the edited Grid thumb
 
 The crop study uses an asymmetric gradient fixture with a mirrored landscape JPEG and a rotated portrait JPEG. A separately oriented reference supplies the expected working pixels. It checks edge-aligned and single-pixel bounds, a rotated Bayer DNG, combined edits, committed histogram counts, native export dimensions and ICC, and source hashes. The UI study covers drawing, moving, resizing, cancellation, failed persistence, reset, source replacement, and catalog switches. It temporarily hides a synthetic RAW during crop Apply and draft reopen to establish that these operations reuse developed pixels.
 
-Run `darkroom-qt-shell-test -platform offscreen --crop-study [existing-screenshot-directory]` for the isolated interaction measurement. The larger study develops a 1,602 × 960 synthetic Bayer RAW. Process working-set high-water readings include the reference renders and fixture setup. They are not allocation measurements for crop alone. [Compatibility results](testing.md#crop-v1)
+Run `afterimage-qt-shell-test -platform offscreen --crop-study [existing-screenshot-directory]` for the isolated interaction measurement. The larger study develops a 1,602 × 960 synthetic Bayer RAW. Process working-set high-water readings include the reference renders and fixture setup. They are not allocation measurements for crop alone. [Compatibility results](testing.md#crop-v1)
 
 Three isolated runs per Windows 11 Release build produced the following medians. Apply includes the catalog save and return to an export-ready preview.
 

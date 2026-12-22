@@ -3,8 +3,8 @@
 
 #include <gtest/gtest.h>
 
-using namespace darkroom;
-using namespace darkroom::imaging;
+using namespace afterimage;
+using namespace afterimage::imaging;
 
 TEST(LinearRgbTests, BradfordRommConversionPreservesNeutralAndSignedHeadroom)
 {

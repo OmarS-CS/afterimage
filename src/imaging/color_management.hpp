@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     using IccBytes = std::vector<std::uint8_t>;
     inline constexpr std::size_t maxIccBytes = 32 * 1024 * 1024;
@@ -84,4 +84,4 @@ namespace darkroom::imaging {
     [[nodiscard]] MonitorColorConversion monitorColorConversion(const ProfileInput& associated);
     [[nodiscard]] OutputColorConfiguration jpegOutputColor(OutputTransformVersion version);
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

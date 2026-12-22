@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -19,7 +19,7 @@ namespace {
         TemporaryDatabasePath()
         {
             path_ = std::filesystem::temp_directory_path()
-                / ("darkroom-sqlite-" + Uuid::generate().toString() + ".db");
+                / ("afterimage-sqlite-" + Uuid::generate().toString() + ".db");
         }
 
         ~TemporaryDatabasePath()
@@ -56,7 +56,7 @@ TEST(SqliteDatabaseTests, CanInsertAndReadValues)
                                    "VALUES(?1, ?2);");
 
     insert.bindInt64(1, 42);
-    insert.bindText(2, "Darkroom");
+    insert.bindText(2, "Afterimage");
 
     EXPECT_FALSE(insert.step());
 
@@ -67,7 +67,7 @@ TEST(SqliteDatabaseTests, CanInsertAndReadValues)
 
     EXPECT_EQ(query.columnInt64(0), 42);
 
-    EXPECT_EQ(query.columnText(1), "Darkroom");
+    EXPECT_EQ(query.columnText(1), "Afterimage");
 
     EXPECT_FALSE(query.step());
 }

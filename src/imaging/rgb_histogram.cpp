@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     namespace {
         void countSample(ChannelHistogram& channel, double value, bool& under, bool& over)
@@ -46,4 +46,4 @@ namespace darkroom::imaging {
         pixelsWithAnyChannelOverRange += over;
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

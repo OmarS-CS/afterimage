@@ -5,7 +5,7 @@
 
 #include <filesystem>
 
-namespace darkroom {
+namespace afterimage {
 
     class FileInspector final {
     public:
@@ -17,4 +17,4 @@ namespace darkroom {
         const FileHasher& hasher_;
     };
 
-} // namespace darkroom
+} // namespace afterimage

@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     struct ToneCurvePoint final {
         int x;
@@ -41,4 +41,4 @@ namespace darkroom {
         std::vector<ToneCurvePoint> points_ { { 0, 0 }, { scale, scale } };
     };
 
-} // namespace darkroom
+} // namespace afterimage

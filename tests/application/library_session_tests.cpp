@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <string_view>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -19,7 +19,7 @@ namespace {
     public:
         TemporaryLibraryDirectory()
             : path { std::filesystem::temp_directory_path()
-                  / ("darkroom-library-" + Uuid::generate().toString()) }
+                  / ("afterimage-library-" + Uuid::generate().toString()) }
         {
             std::filesystem::create_directory(path);
         }

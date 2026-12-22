@@ -4,6 +4,8 @@
 ## Get latest from https://github.com/github/gitignore/blob/master/VisualStudio.gitignore
 
 # Per-machine developer settings and temporary settings writes
+/.afterimage-dev.cfg
+/.afterimage-dev.cfg.*.tmp
 /.darkroom-dev.cfg
 /.darkroom-dev.cfg.*.tmp
 /CMakeSettings.json

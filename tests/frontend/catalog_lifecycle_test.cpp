@@ -114,16 +114,16 @@ namespace {
         return file.readAll();
     }
 
-    darkroom::imaging::ProfileInput readJpegProfile(const QString& path)
+    afterimage::imaging::ProfileInput readJpegProfile(const QString& path)
     {
         const auto bytes = readFixture(path);
-        return darkroom::imaging::jpegIccProfile(bytes.constData(), bytes.size());
+        return afterimage::imaging::jpegIccProfile(bytes.constData(), bytes.size());
     }
 
     void makeSchemaTenFixture(const QString& catalog)
     {
-        darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
-        darkroom::test::removeAssetMetadataStorage(legacy);
+        afterimage::SqliteDatabase legacy { afterimage::frontend::nativePath(catalog) };
+        afterimage::test::removeAssetMetadataStorage(legacy);
         legacy.execute("ALTER TABLE photo_variants DROP COLUMN encoded_color_version;"
                        "PRAGMA user_version = 10;");
     }
@@ -147,18 +147,18 @@ namespace {
 
     void makeSchemaNineFixture(const QString& catalog)
     {
-        darkroom::SqliteDatabase legacy { darkroom::frontend::nativePath(catalog) };
-        darkroom::test::removeAssetMetadataStorage(legacy);
+        afterimage::SqliteDatabase legacy { afterimage::frontend::nativePath(catalog) };
+        afterimage::test::removeAssetMetadataStorage(legacy);
         legacy.execute("ALTER TABLE photo_variants DROP COLUMN encoded_color_version;"
                        "ALTER TABLE photo_variants DROP COLUMN raw_source_mode;"
                        "ALTER TABLE photo_variants DROP COLUMN source_version;"
                        "PRAGMA user_version = 9;");
     }
 
-    void checkAssetMetadata(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkAssetMetadata(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using afterimage::frontend::nativePath;
         const auto path = root.filePath(QStringLiteral("metadata.jpg"));
         const auto catalog = root.filePath(QStringLiteral("metadata.db"));
         QImage image(8, 8, QImage::Format_RGB32);
@@ -288,10 +288,10 @@ namespace {
         window.closeCatalog();
     }
 
-    void checkManualCollections(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkManualCollections(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto catalog = root.filePath(QStringLiteral("collections.db"));
         auto library = LibrarySession::create(nativePath(catalog));
         std::vector<std::filesystem::path> paths;
@@ -437,10 +437,10 @@ namespace {
         window.closeCatalog();
     }
 
-    void checkBatchMetadata(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkBatchMetadata(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto catalog = root.filePath(QStringLiteral("batch-metadata.db"));
         auto library = LibrarySession::create(nativePath(catalog));
         SqliteCatalogRepository repo(nativePath(catalog));
@@ -512,11 +512,11 @@ namespace {
         window.closeCatalog();
     }
 
-    void checkBrowser(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+    void checkBrowser(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
         const QString& emptyCatalog)
     {
-        using namespace darkroom;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using afterimage::frontend::nativePath;
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* load = window.findChild<QPushButton*>(QStringLiteral("loadMorePhotos"));
         auto* assets = window.findChild<QTreeWidget*>(QStringLiteral("photoAssets"));
@@ -689,10 +689,10 @@ namespace {
     }
 
     void checkImportExecution(
-        darkroom::frontend::MainWindow& window, const QTemporaryDir& root, const QString& catalog)
+        afterimage::frontend::MainWindow& window, const QTemporaryDir& root, const QString& catalog)
     {
-        using darkroom::LibrarySession;
-        using darkroom::frontend::nativePath;
+        using afterimage::LibrarySession;
+        using afterimage::frontend::nativePath;
         auto selectedCatalog = catalog;
 #ifdef __linux__
         const auto replacement = root.filePath(QStringLiteral("redirected.db"));
@@ -776,11 +776,11 @@ namespace {
         }
     }
 
-    void checkManagedCopy(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkManagedCopy(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using darkroom::LibrarySession;
-        using darkroom::frontend::displayPath;
-        using darkroom::frontend::nativePath;
+        using afterimage::LibrarySession;
+        using afterimage::frontend::displayPath;
+        using afterimage::frontend::nativePath;
         const auto catalog = root.filePath(QStringLiteral("copy.db"));
         const auto destination = root.filePath(QString::fromUtf8(u8"copies-caf\u00e9"));
         const auto retryDestination = root.filePath(QStringLiteral("retry-copies"));
@@ -932,11 +932,11 @@ namespace {
         check(confirmed, "Acknowledgement did not offer a confirmation with a safe default.");
     }
 
-    void checkImportRecovery(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+    void checkImportRecovery(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
         const QString& otherCatalog)
     {
-        using namespace darkroom;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using afterimage::frontend::nativePath;
         const auto catalog = root.filePath(QStringLiteral("recovery.db"));
         checkSuccess(window.createCatalog(catalog), "Creating the recovery catalog");
         auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportRecoveryAction"));
@@ -1063,11 +1063,11 @@ namespace {
             "Recovery controls survived catalog close.");
     }
 
-    void checkImportPreview(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+    void checkImportPreview(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
         const QString& replacement)
     {
-        using darkroom::LibrarySession;
-        using darkroom::frontend::nativePath;
+        using afterimage::LibrarySession;
+        using afterimage::frontend::nativePath;
         auto* preview = window.findChild<QAction*>(QStringLiteral("previewImportAction"));
         auto* previewButton = window.findChild<QPushButton*>(QStringLiteral("previewImportButton"));
         auto* review = window.findChild<QAction*>(QStringLiteral("reviewImportAction"));
@@ -1225,10 +1225,10 @@ namespace {
         check(selected, "The relink action did not open a file chooser.");
     }
 
-    void checkAssetRelink(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkAssetRelink(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using darkroom::LibrarySession;
-        using darkroom::frontend::nativePath;
+        using afterimage::LibrarySession;
+        using afterimage::frontend::nativePath;
         const auto catalog = root.filePath(QStringLiteral("relink.db"));
         const auto original = root.filePath(QStringLiteral("old-photo.jpg"));
         const auto replacement = root.filePath(QString::fromUtf8(u8"relocated-caf\u00e9.jpg"));
@@ -1306,11 +1306,11 @@ namespace {
             "Relink did not preserve the asset or refresh its browser and details paths.");
     }
 
-    void checkJpegPreviews(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+    void checkJpegPreviews(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
         const QString& emptyCatalog)
     {
-        using namespace darkroom;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using afterimage::frontend::nativePath;
         const auto catalog = root.filePath(QStringLiteral("jpeg-preview.db"));
         const auto primary = root.filePath(QString::fromUtf8(u8"preview-caf\u00e9.jpg"));
         const auto companion = root.filePath(QStringLiteral("preview-companion.jpeg"));
@@ -1503,7 +1503,7 @@ namespace {
     QByteArray makeRawPreviewFixture(bool calibrated = false, quint32 cfa = 0x02010100,
         quint16 orientation = 1, const std::function<quint16(int, int)>& sample = { },
         quint32 white = 4095, const QByteArray& embedded = { },
-        const std::vector<RawExifFixtureTag>& exif = { }, const QByteArray& cameraMake = "Darkroom",
+        const std::vector<RawExifFixtureTag>& exif = { }, const QByteArray& cameraMake = "Afterimage",
         const QByteArray& cameraModel = "Synthetic", quint16 width = 162, quint16 height = 96)
     {
         const quint32 sensorBytes = static_cast<quint32>(width) * height * 2;
@@ -1638,7 +1638,7 @@ namespace {
 
     void checkRawMetadataTimestamps()
     {
-        using namespace darkroom;
+        using namespace afterimage;
         const auto originalZone = qgetenv("TZ");
         const auto zone = [](const QByteArray& value) {
             if (value.isNull())
@@ -1699,7 +1699,7 @@ namespace {
 
     void checkRawMetadataBranding()
     {
-        using namespace darkroom;
+        using namespace afterimage;
         auto alias
             = makeRawPreviewFixture(false, 0x02010100, 1, { }, 4095, { }, { }, "FUJIFILM", "S9500");
         const auto identity
@@ -1713,7 +1713,7 @@ namespace {
 
     void checkRawCaptureSettings()
     {
-        using namespace darkroom;
+        using namespace afterimage;
         using Field = MetadataField;
         const auto discover = [](const std::vector<RawExifFixtureTag>& tags) {
             auto bytes = makeRawPreviewFixture(true, 0x02010100, 1, { }, 4095, { }, tags);
@@ -1788,11 +1788,11 @@ namespace {
 
     void checkRawLensMetadata()
     {
-        using namespace darkroom;
+        using namespace afterimage;
         using Field = MetadataField;
         const auto discover = [](const std::vector<RawExifFixtureTag>& tags, bool canon = false) {
             auto bytes = makeRawPreviewFixture(true, 0x02010100, 1, { }, 4095, { }, tags,
-                canon ? "Canon" : "Darkroom", canon ? "EOS M50" : "Synthetic");
+                canon ? "Canon" : "Afterimage", canon ? "EOS M50" : "Synthetic");
             auto result = imaging::readRawAssetMetadata(
                 bytes.data(), static_cast<std::size_t>(bytes.size()));
             check(result.lens.has_value(), "Lens evidence was not collected.");
@@ -1850,11 +1850,11 @@ namespace {
     }
 
     void checkRawMetadataPersistence(
-        darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+        afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::imaging;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using namespace afterimage::imaging;
+        using afterimage::frontend::nativePath;
         const auto path = root.filePath(QStringLiteral("metadata-camera.DNG"));
         const auto catalogPath = root.filePath(QStringLiteral("raw-camera-metadata.db"));
         const auto fixture = [](const char* date, quint32 shutter) {
@@ -2005,7 +2005,7 @@ namespace {
         const auto exposure = [&](const char* expected) {
             const auto fields = session->resolvedCaptureMetadata(photo);
             const auto found = std::find_if(fields.begin(), fields.end(), [](const auto& field) {
-                return field.selected.value.field == darkroom::MetadataField::ExposureTime;
+                return field.selected.value.field == afterimage::MetadataField::ExposureTime;
             });
             return found != fields.end() && found->selected.value.value == expected;
         };
@@ -2031,7 +2031,7 @@ namespace {
             "The RAW exposure setting did not refresh with its source revision.");
     }
 
-    void exportWithDialog(darkroom::frontend::MainWindow& window, const QString& path,
+    void exportWithDialog(afterimage::frontend::MainWindow& window, const QString& path,
         const QString& expectedMessage, const std::function<void()>& beforeAccept = {})
     {
         auto* button = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
@@ -2062,10 +2062,10 @@ namespace {
             "The JPEG export did not report the expected result.");
     }
 
-    void checkRawPreviews(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+    void checkRawPreviews(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
         const QString& nextCatalog)
     {
-        using namespace darkroom;
+        using namespace afterimage;
         using frontend::nativePath;
         const auto file
             = [&](const char* name) { return root.filePath(QString::fromLatin1(name)); };
@@ -2229,9 +2229,9 @@ namespace {
     }
 
     void checkExposureAndJpegExport(
-        darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+        afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
+        using namespace afterimage;
         using frontend::nativePath;
         const auto catalog = root.filePath(QStringLiteral("exposure.db"));
         const auto original = root.filePath(QStringLiteral("exposure-original.jpg"));
@@ -2377,7 +2377,7 @@ namespace {
         exportWithDialog(window, failed, QStringLiteral("Could not decode"));
         check(!QFile::exists(failed) && readFixture(unavailable) == changedBytes
                 && QDir { root.path() }
-                       .entryList({ QStringLiteral(".darkroom-export-*") },
+                       .entryList({ QStringLiteral(".afterimage-export-*") },
                            QDir::Files | QDir::Dirs | QDir::Hidden)
                        .isEmpty(),
             "A failed export left an incomplete output, staging directory, or changed source.");
@@ -2396,10 +2396,10 @@ namespace {
     }
 
     void checkRenderedWhiteBalance(
-        darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+        afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto catalog = root.filePath(QStringLiteral("rendered-white-balance.db"));
         const auto original = root.filePath(QStringLiteral("rendered-white-balance.jpg"));
         const auto exported = root.filePath(QStringLiteral("white-balanced.jpg"));
@@ -2503,10 +2503,10 @@ namespace {
         window.closeCatalog();
     }
 
-    void checkMasterToneCurve(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkMasterToneCurve(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto catalog = root.filePath(QStringLiteral("master-tone-curve.db"));
         const auto original = root.filePath(QStringLiteral("master-tone-curve.jpg"));
         const auto exported = root.filePath(QStringLiteral("curved.jpg"));
@@ -2607,10 +2607,10 @@ namespace {
         window.closeCatalog();
     }
 
-    void checkEditVariants(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkEditVariants(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto file = [&](const char* name) { return root.filePath(QString::fromLatin1(name)); };
         const auto catalog = file("edit-variants.db");
         const auto original = file("edit-variants-original.jpg");
@@ -2725,8 +2725,8 @@ namespace {
 
     int qualifyRawMetadata(const QString& corpus)
     {
-        using namespace darkroom;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using afterimage::frontend::nativePath;
         const QDir images(corpus);
         const auto files = images.entryInfoList(
             { "*.CR2", "*.CR3", "*.DNG", "*.NEF", "*.ARW", "*.RAF", "*.MRW" }, QDir::Files);
@@ -2875,7 +2875,7 @@ namespace {
             const auto& evidence = *lens.raw->metadata.lens;
             const auto lensModel
                 = std::find_if(lens.fields.begin(), lens.fields.end(), [](const auto& item) {
-                      return item.selected.value.field == darkroom::MetadataField::LensModel;
+                      return item.selected.value.field == afterimage::MetadataField::LensModel;
                   });
             if (lensName) {
                 check(lensModel != lens.fields.end() && lensModel->selected.value.value == lensName
@@ -2900,8 +2900,8 @@ namespace {
 
     int qualifyRaw(const QString& corpus, const QString& output, bool compare)
     {
-        using namespace darkroom::frontend;
-        using namespace darkroom::imaging;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
         const QDir images { corpus };
         const QDir results { output };
         check(images.exists() && results.exists(), "Qualification needs corpus and output folders.");
@@ -2986,11 +2986,11 @@ namespace {
         return 0;
     }
 
-    void checkNativeRaw(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkNativeRaw(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
-        using namespace darkroom::imaging;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
         const auto file = [&](const char* name) { return root.filePath(QString::fromLatin1(name)); };
         constexpr auto rggb = 0x02010100u;
         constexpr auto bggr = 0x00010102u;
@@ -3230,7 +3230,7 @@ namespace {
 
     void checkLegacyHistogram()
     {
-        using namespace darkroom;
+        using namespace afterimage;
         QImage source { 1, 1, QImage::Format_RGB32 };
         source.fill(QColor { 64, 128, 192 });
         const EditRecipe recipe { ExposureAdjustment { 10 }, RecipeVersion::Legacy };
@@ -3252,7 +3252,7 @@ namespace {
 
     void checkJpegExportPublication(const QTemporaryDir& root)
     {
-        using namespace darkroom::frontend;
+        using namespace afterimage::frontend;
         const auto output = root.filePath(QStringLiteral("export-publication.jpg"));
         const auto destination = nativePath(output);
         QString temporary;
@@ -3318,8 +3318,8 @@ namespace {
 
     void checkOrientedJpegExport(const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto original = root.filePath(QStringLiteral("oriented-source.jpg"));
         const auto output = root.filePath(QStringLiteral("oriented-export.jpg"));
         QImage fixture { 37, 23, QImage::Format_RGB32 };
@@ -3362,8 +3362,8 @@ namespace {
 
     void checkMaximumJpegExport(const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto original = root.filePath(QStringLiteral("maximum-size.jpg"));
         const auto output = root.filePath(QStringLiteral("maximum-size-export.jpg"));
         const QSize dimensions { 8000, 4000 };
@@ -3386,11 +3386,11 @@ namespace {
             "A maximum-size JPEG did not export at its full dimensions.");
     }
 
-    void checkColorManagement(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkColorManagement(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
-        using namespace darkroom::imaging;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
         class SimulatedMonitor final : public MonitorProfileProvider {
         public:
             ProfileInput selected;
@@ -3511,8 +3511,8 @@ namespace {
 
     void checkThumbnailCache(const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto source = root.filePath(QStringLiteral("thumbnail-source.jpg"));
         QImage fixture(2048, 1024, QImage::Format_RGB888);
         fixture.fill(QColor(34, 120, 198));
@@ -3692,10 +3692,10 @@ namespace {
             "The shared budget did not evict the least-recently-used entry.");
     }
 
-    void checkPhotoCulling(darkroom::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkPhotoCulling(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using darkroom::frontend::nativePath;
+        using namespace afterimage;
+        using afterimage::frontend::nativePath;
         const auto path = root.filePath(QStringLiteral("culling.db"));
         LibrarySession::create(nativePath(path)).reset();
         const auto id = [](int row) {
@@ -3811,9 +3811,9 @@ namespace {
 
     int runHalfSizeQualification(const QString& input, const QString& directory, const QString& mode)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
-        using namespace darkroom::imaging;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
         const QDir output(directory);
         check(output.exists(), "Create the RAW qualification output directory first.");
         auto path = nativePath(input);
@@ -3831,7 +3831,7 @@ namespace {
                         }
                         return calibratedSample(pattern, x, y, value);
                     },
-                    4095, { }, { }, "Darkroom", "Synthetic", 512, 384));
+                    4095, { }, { }, "Afterimage", "Synthetic", 512, 384));
             path = nativePath(filename);
         }
         const auto original = Sha256FileHasher { }.hashFile(path);
@@ -3986,8 +3986,8 @@ namespace {
 
     void measureEditedThumbnail(const QString& filename)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const QTemporaryDir root;
         check(root.isValid(), "Cannot create edited thumbnail measurement directory.");
         const auto catalog = root.filePath(QStringLiteral("measure.db"));
@@ -4056,18 +4056,18 @@ namespace {
             "Edited thumbnail measurement changed source bytes.");
     }
 
-    constexpr darkroom::frontend::SourceHashBackend thumbnailHashBackends[] {
-        darkroom::frontend::SourceHashBackend::Portable,
-        darkroom::frontend::SourceHashBackend::Qt,
+    constexpr afterimage::frontend::SourceHashBackend thumbnailHashBackends[] {
+        afterimage::frontend::SourceHashBackend::Portable,
+        afterimage::frontend::SourceHashBackend::Qt,
 #ifdef _WIN32
-        darkroom::frontend::SourceHashBackend::Windows,
+        afterimage::frontend::SourceHashBackend::Windows,
 #endif
     };
 
     void checkThumbnailVerification(const QTemporaryDir& root)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto path = nativePath(root.filePath(QStringLiteral("verification-vector.bin")));
         const auto checkVector = [&](const QByteArray& bytes, const char* expected) {
             writeFixture(displayPath(path), bytes);
@@ -4106,8 +4106,8 @@ namespace {
 
     void measureThumbnailVerification(const QString& input)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         QFile file(input);
         check(file.open(QIODevice::ReadOnly) && file.size() <= 128 * 1024 * 1024,
             "The verification benchmark needs a readable source up to 128 MiB.");
@@ -4165,12 +4165,12 @@ namespace {
         }
     }
 
-    void checkEditedThumbnails(darkroom::frontend::MainWindow& window, const QTemporaryDir& root,
+    void checkEditedThumbnails(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
         bool measureFallbacks = false, bool realisticFallbacks = false,
         const QString& study = {}, bool idle = false)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto catalog = root.filePath(QStringLiteral("edited-grid.db"));
         const auto nameSpace = ThumbnailCache::catalogNamespace(catalog);
         const auto cacheRoot = root.filePath(QStringLiteral("edited-cache"));
@@ -4761,8 +4761,8 @@ namespace {
 
     void checkNavigationView()
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         PhotoPreviewView view(nullptr);
         view.resize(253, 157);
         view.show();
@@ -4910,8 +4910,8 @@ namespace {
 
     void measureNavigation(const QString& path, const QString& screenshots)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         QTemporaryDir fixture;
         check(fixture.isValid(), "Could not make the navigation study catalog.");
         const auto catalog = fixture.filePath(QStringLiteral("Navigation study.db"));
@@ -5024,8 +5024,8 @@ namespace {
 
     void checkCrop(const QTemporaryDir& root, const QString& screenshots = {}, bool study = false)
     {
-        using namespace darkroom;
-        using namespace darkroom::frontend;
+        using namespace afterimage;
+        using namespace afterimage::frontend;
         const auto catalog = root.filePath(QStringLiteral("crop.db"));
         auto library = LibrarySession::create(nativePath(catalog));
         const auto plain = root.filePath(QStringLiteral("crop-plain.jpg"));
@@ -5125,7 +5125,7 @@ namespace {
         const quint16 rawHeight = study ? 960 : 96;
         const auto rawBytes = makeRawPreviewFixture(true, 0x02010100, 6, [](int x, int y) {
             return calibratedSample(0x02010100, x, y, 0.14 + (x % 141) * 0.003 + (y % 90) * 0.001);
-        }, 4095, {}, {}, "Darkroom", "Synthetic", rawWidth, rawHeight);
+        }, 4095, {}, {}, "Afterimage", "Synthetic", rawWidth, rawHeight);
         writeFixture(rawPath, rawBytes);
         const auto rawPhoto = import(rawPath);
         const auto rawAssets = library->assetsForPhoto(rawPhoto);
@@ -5656,7 +5656,7 @@ int main(int argc, char** argv)
             && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--measure-fallback-latency")) {
             QTemporaryDir fixtures;
             check(fixtures.isValid(), "Could not create the fallback fixture directory.");
-            darkroom::frontend::MainWindow window;
+            afterimage::frontend::MainWindow window;
             window.show();
             const bool realistic = argc >= 3 && QString::fromLocal8Bit(argv[2]) == "realistic";
             check(argc == 2 || realistic, "Unknown fallback workload.");
@@ -5691,17 +5691,17 @@ int main(int argc, char** argv)
         }
         QTemporaryDir root { QDir::tempPath() + QStringLiteral("/dd-shell-XXXXXX") };
         check(root.isValid(), "Cannot create the test directory.");
-        darkroom::frontend::MainWindow window;
+        afterimage::frontend::MainWindow window;
         auto* gridList = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* gridThumbnails = gridList
-            ? dynamic_cast<darkroom::frontend::ThumbnailDelegate*>(gridList->itemDelegate())
+            ? dynamic_cast<afterimage::frontend::ThumbnailDelegate*>(gridList->itemDelegate())
             : nullptr;
         check(gridThumbnails, "The lifecycle fixture needs the grid delegate.");
         gridThumbnails->setPersistentCache(
-            darkroom::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-cache"))));
+            afterimage::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-cache"))));
         gridThumbnails->setEditedPersistentCache(
-            darkroom::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-edited-cache")),
-                darkroom::frontend::editedThumbnailBudget));
+            afterimage::frontend::ThumbnailCache(root.filePath(QStringLiteral("grid-edited-cache")),
+                afterimage::frontend::editedThumbnailBudget));
         window.show();
         auto* close = window.findChild<QAction*>(QStringLiteral("closeCatalogAction"));
         check(close && !close->isEnabled(), "Close Catalog should be disabled at startup.");
@@ -5712,7 +5712,7 @@ int main(int argc, char** argv)
         const auto missing = root.filePath(QStringLiteral("missing.db"));
         checkSuccess(window.createCatalog(first), "Creating the Unicode catalog");
         const auto firstPath = window.catalogPath();
-        check(darkroom::frontend::nativePath(firstPath) == darkroom::frontend::nativePath(first),
+        check(afterimage::frontend::nativePath(firstPath) == afterimage::frontend::nativePath(first),
             "The created catalog path lost Unicode characters.");
         check(close->isEnabled(), "Close Catalog should be enabled for an open catalog.");
         check(window.windowTitle().contains(unicodeName),

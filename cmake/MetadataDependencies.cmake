@@ -19,7 +19,7 @@ FetchContent_Declare(metadata_zlib
 FetchContent_MakeAvailable(expat metadata_zlib)
 
 # Extract only the open-source build inputs. The release archive also contains
-# macOS frameworks, symlinks and prebuilt plug-ins unused by Darkroom.
+# macOS frameworks, symlinks and prebuilt plug-ins unused by Afterimage.
 set(adobe_release XMP-Toolkit-SDK-2025.03)
 set(adobe_archive_hash 17d641cb1d8b9aba810b229024ec3b181f551f301200264aa1a5c35e4eac9d6e)
 set(adobe_workspace "${CMAKE_CURRENT_BINARY_DIR}/_deps/xmp")
@@ -70,7 +70,7 @@ if(NOT updated STREQUAL original)
 endif()
 set(XMP_BUILD_STATIC ON)
 set(INCLUDE_CPP_DOM_SOURCE OFF)
-set(XMP_CMAKEFOLDER_NAME darkroom)
+set(XMP_CMAKEFOLDER_NAME afterimage)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(CMAKE_CL_64 ON)
 else()

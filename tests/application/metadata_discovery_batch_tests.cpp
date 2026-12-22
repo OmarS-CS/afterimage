@@ -13,8 +13,8 @@
 #include <fstream>
 #include <iostream>
 
-using namespace darkroom;
-using namespace darkroom::test;
+using namespace afterimage;
+using namespace afterimage::test;
 
 namespace {
     PhotoId photoId(int number)
@@ -24,7 +24,7 @@ namespace {
 
     struct BatchFixture final {
         const std::filesystem::path directory = std::filesystem::temp_directory_path()
-            / ("darkroom-batch-metadata-" + Uuid::generate().toString());
+            / ("afterimage-batch-metadata-" + Uuid::generate().toString());
         const std::filesystem::path catalog = directory / "catalog.db";
 
         BatchFixture() { std::filesystem::create_directory(directory); }
@@ -151,7 +151,7 @@ TEST(MetadataDiscoveryBatch, ReusesIndependentSnapshotsAndPublishesAllLibraryVie
     EXPECT_EQ(session->metadataFilterCounts(filter).matched, 1);
 }
 
-#ifdef DARKROOM_NATIVE_METADATA
+#ifdef AFTERIMAGE_NATIVE_METADATA
 TEST(MetadataDiscoveryBatch, UsesRawPrimaryRepresentativeJpegAndAuthoritativeSidecar)
 {
     BatchFixture fixture;

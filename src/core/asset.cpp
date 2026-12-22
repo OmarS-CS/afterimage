@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
 
     Asset::Asset(AssetId id, PhotoId photoId, std::filesystem::path path, AssetRole role,
         FileFingerprint fingerprint)
@@ -37,4 +37,4 @@ namespace darkroom {
         fingerprint_ = std::move(fingerprint);
     }
 
-} // namespace darkroom
+} // namespace afterimage

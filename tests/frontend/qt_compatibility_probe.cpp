@@ -13,7 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 
-using darkroom::frontend::nativePath;
+using afterimage::frontend::nativePath;
 
 int main(int argc, char** argv)
 {
@@ -30,7 +30,7 @@ int main(int argc, char** argv)
         const auto catalog = nativePath(temporary.filePath(QStringLiteral("catalog.db")));
         const auto sourceName = temporary.filePath(QStringLiteral("probe.jpg"));
         QFile source { sourceName };
-        const QByteArray sample { "Digital Darkroom import probe" };
+        const QByteArray sample { "Afterimage import probe" };
         if (!source.open(QIODevice::WriteOnly) || source.write(sample) != sample.size()
             || !source.flush()) {
             throw std::runtime_error("Cannot write the probe import file.");
@@ -38,7 +38,7 @@ int main(int argc, char** argv)
         source.close();
 
         {
-            const auto library = darkroom::LibrarySession::create(catalog);
+            const auto library = afterimage::LibrarySession::create(catalog);
             const auto result
                 = library->importPlan(library->previewImport({ nativePath(sourceName) }));
             if (result.imported.size() != 1 || !result.duplicates.empty()
@@ -46,7 +46,7 @@ int main(int argc, char** argv)
                 throw std::runtime_error("Qt-to-library import smoke failed.");
             }
         }
-        const auto library = darkroom::LibrarySession::open(catalog);
+        const auto library = afterimage::LibrarySession::open(catalog);
         const auto photos = library->listPhotos(2);
         if (photos.size() != 1 || !photos.front().primaryAsset
             || photos.front().primaryAsset->path() != nativePath(sourceName)) {
@@ -54,7 +54,7 @@ int main(int argc, char** argv)
         }
 
         QWidget window;
-        window.setWindowTitle(QStringLiteral("Digital Darkroom Qt compatibility probe"));
+        window.setWindowTitle(QStringLiteral("Afterimage Qt compatibility probe"));
         window.resize(320, 120);
         window.show();
         QTimer::singleShot(0, &application, [] { QCoreApplication::quit(); });

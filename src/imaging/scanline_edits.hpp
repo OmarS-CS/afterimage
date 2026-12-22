@@ -7,7 +7,7 @@
 
 #include <optional>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
     class ScanlineEdits final {
     public:
         explicit ScanlineEdits(const EditRecipe& recipe) : recipe_ { recipe }
@@ -36,4 +36,4 @@ namespace darkroom::imaging {
         EditRecipe recipe_;
         std::optional<MasterToneCurveEvaluator> curve_;
     };
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

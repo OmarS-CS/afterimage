@@ -21,7 +21,7 @@
 #include "XMPFiles/source/FormatSupport/TIFF_Support.hpp"
 #include "third-party/zuid/interfaces/MD5.h"
 
-namespace darkroom {
+namespace afterimage {
     namespace {
         using Field = MetadataField;
         using Standard = MetadataStandard;

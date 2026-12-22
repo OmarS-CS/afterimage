@@ -6,11 +6,11 @@
 #include "core/file_hasher.hpp"
 #include "core/photo_file_type.hpp"
 
-#ifdef DARKROOM_NATIVE_METADATA
+#ifdef AFTERIMAGE_NATIVE_METADATA
 #include "imaging/raw_asset_metadata.hpp"
 #endif
 
-namespace darkroom {
+namespace afterimage {
     namespace {
         using ObservedSource = std::pair<std::filesystem::path, MoveSourceState>;
 
@@ -34,7 +34,7 @@ namespace darkroom {
         const auto interrupted = [&] { return cancelled && cancelled(); };
         const auto kind = classifyPhotoFile(asset.path());
         const bool raw = kind == PhotoFileType::Raw;
-#ifndef DARKROOM_NATIVE_METADATA
+#ifndef AFTERIMAGE_NATIVE_METADATA
         if (raw) {
             observation.status = MetadataStatus::Unsupported;
             return observation;
@@ -58,7 +58,7 @@ namespace darkroom {
         const bool reusable
             = existing && existing->discoveryVersion == version && existing->container == container;
         auto bytesToKeep = maxMetadataHeaderBytes;
-#ifdef DARKROOM_NATIVE_METADATA
+#ifdef AFTERIMAGE_NATIVE_METADATA
         if (raw) {
             if (stamp.size > imaging::maxRawMetadataBytes)
                 return observation;
@@ -101,7 +101,7 @@ namespace darkroom {
         DiscoveredMetadata result;
         if (!raw)
             result = jpegMetadataReader()->read(data.data(), data.size());
-#ifdef DARKROOM_NATIVE_METADATA
+#ifdef AFTERIMAGE_NATIVE_METADATA
         else
             result = imaging::readRawAssetMetadata(data.data(), data.size());
 #endif

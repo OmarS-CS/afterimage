@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace darkroom {
+namespace afterimage {
 
     // User-edit multipliers on rendered linear RGB, stored in thousandths.
     class RenderedRgbGains final {
@@ -41,4 +41,4 @@ namespace darkroom {
         int blue_ { identity };
     };
 
-} // namespace darkroom
+} // namespace afterimage

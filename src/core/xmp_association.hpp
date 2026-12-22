@@ -4,7 +4,7 @@
 
 #include <functional>
 
-namespace darkroom {
+namespace afterimage {
     struct XmpAssociation final {
         SidecarStatus status { SidecarStatus::Missing };
         std::filesystem::path path { };

@@ -20,7 +20,7 @@
 #include <numeric>
 #include <string_view>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
     namespace {
         static_assert(LIBRAW_VERSION == LIBRAW_MAKE_VERSION(0, 22, 3));
         constexpr std::array captureTags { 0x9003, 0x9291, 0x9011 };

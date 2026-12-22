@@ -20,7 +20,7 @@ Any KnownNonMatch criterion excludes the Photo. Otherwise, every active criterio
 
 ## Catalog index
 
-Schema 18 uses SQLite 3.54.1, the existing pinned amalgamation, with `SQLITE_ENABLE_FTS5` enabled. The SQLite adapter registers `darkroom_descriptive_v1` on each connection. The custom tokenizer uses the Qt-free metadata normalization function and Darkroom token boundaries. FTS5 supplies inverted-index membership and column identity. V1 does not use source offsets or rank results.
+Schema 18 uses SQLite 3.54.1, the existing pinned amalgamation, with `SQLITE_ENABLE_FTS5` enabled. The SQLite adapter registers `darkroom_descriptive_v1` on each connection. The custom tokenizer uses the Qt-free metadata normalization function and Afterimage token boundaries. FTS5 supplies inverted-index membership and column identity. V1 does not use source offsets or rank results.
 
 `descriptive_documents` is a derived Photo projection and the external content table for `descriptive_fts`. The projection includes a completion flag and failure diagnostics. Schema 17 migration derives it from stored snapshots without source reads. Metadata, availability, and Asset changes refresh the affected Photo inside the same SQLite transaction. Queries retrieve FTS posting matches and combine them with existing indexed facets. Exact counts evaluate the culling-qualified Photo set in SQLite.
 

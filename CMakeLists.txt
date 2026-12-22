@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.17)
 
-project(Darkroom
+project(Afterimage
     VERSION 0.1.0
     LANGUAGES C CXX
 )
@@ -9,8 +9,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(DARKROOM_BUILD_TESTS "Build Darkroom tests" ON)
-option(DARKROOM_BUILD_DESKTOP "Build the Qt desktop application" ON)
+option(AFTERIMAGE_BUILD_TESTS "Build Afterimage tests" ON)
+option(AFTERIMAGE_BUILD_DESKTOP "Build the Qt desktop application" ON)
 
 include(FetchContent)
 if(POLICY CMP0135)
@@ -48,21 +48,21 @@ if(NOT sqlite_POPULATED)
     FetchContent_Populate(sqlite)
 endif()
 
-add_library(darkroom-sqlite STATIC
+add_library(afterimage-sqlite STATIC
     ${sqlite_SOURCE_DIR}/sqlite3.c
 )
-target_compile_definitions(darkroom-sqlite PRIVATE SQLITE_ENABLE_FTS5)
+target_compile_definitions(afterimage-sqlite PRIVATE SQLITE_ENABLE_FTS5)
 
-target_include_directories(darkroom-sqlite
+target_include_directories(afterimage-sqlite
     PUBLIC
         ${sqlite_SOURCE_DIR}
 )
 
-add_library(darkroom-sha256 STATIC
+add_library(afterimage-sha256 STATIC
     ${hash_library_SOURCE_DIR}/sha256.cpp
 )
 
-target_include_directories(darkroom-sha256
+target_include_directories(afterimage-sha256
     PUBLIC
         ${hash_library_SOURCE_DIR}
 )
@@ -78,12 +78,12 @@ FetchContent_GetProperties(utf8proc)
 if(NOT utf8proc_POPULATED)
     FetchContent_Populate(utf8proc)
 endif()
-add_library(darkroom-utf8proc STATIC "${utf8proc_SOURCE_DIR}/utf8proc.c")
-target_include_directories(darkroom-utf8proc SYSTEM PUBLIC "${utf8proc_SOURCE_DIR}")
-target_compile_definitions(darkroom-utf8proc PUBLIC UTF8PROC_STATIC)
+add_library(afterimage-utf8proc STATIC "${utf8proc_SOURCE_DIR}/utf8proc.c")
+target_include_directories(afterimage-utf8proc SYSTEM PUBLIC "${utf8proc_SOURCE_DIR}")
+target_compile_definitions(afterimage-utf8proc PUBLIC UTF8PROC_STATIC)
 configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "metadata-notices/utf8proc.txt" COPYONLY)
 
-add_library(darkroom-core
+add_library(afterimage-core
     src/core/crop.cpp
     src/core/uuid.cpp
     src/core/file_hash.cpp
@@ -112,25 +112,25 @@ add_library(darkroom-core
     src/persistence/sqlite_catalog_repository.cpp
 )
 
-target_include_directories(darkroom-core
+target_include_directories(afterimage-core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(darkroom-core
+target_link_libraries(afterimage-core
     PRIVATE
-        darkroom-sha256
-        darkroom-sqlite
-        darkroom-utf8proc
+        afterimage-sha256
+        afterimage-sqlite
+        afterimage-utf8proc
 )
 
 if(WIN32)
-    target_link_libraries(darkroom-core
+    target_link_libraries(afterimage-core
         PRIVATE
             ole32
     )
 elseif(UNIX)
-    target_link_libraries(darkroom-core
+    target_link_libraries(afterimage-core
         PRIVATE
             uuid
     )
@@ -138,14 +138,14 @@ endif()
 
 if(MSVC)
     target_compile_options(
-        darkroom-core
+        afterimage-core
         PRIVATE
             /W4
             /permissive-
     )
 else()
     target_compile_options(
-        darkroom-core
+        afterimage-core
         PRIVATE
             -Wall
             -Wextra
@@ -157,13 +157,13 @@ endif()
 # Qt desktop application
 # ---------------------------------------------------------
 
-add_library(darkroom-render STATIC
+add_library(afterimage-render STATIC
     src/imaging/linear_rgb.cpp
     src/imaging/master_tone_curve_evaluator.cpp
     src/imaging/rgb_histogram.cpp
     src/imaging/romm_rgb.cpp
 )
-target_include_directories(darkroom-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(afterimage-render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 # LittleCMS core only. Static linking makes the qualified CMM part of the executable.
 set(LCMS2_BUILD_SHARED OFF)
@@ -182,40 +182,40 @@ if(WIN32)
     target_compile_definitions(lcms2 PRIVATE WINVER=0x0601 _WIN32_WINNT=0x0601)
 endif()
 
-set(darkroom_srgb_profile "${CMAKE_CURRENT_SOURCE_DIR}/src/imaging/profiles/sRGB2014.icc")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${darkroom_srgb_profile}")
-file(SHA256 "${darkroom_srgb_profile}" darkroom_srgb_sha256)
-if(NOT darkroom_srgb_sha256 STREQUAL "384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a")
+set(afterimage_srgb_profile "${CMAKE_CURRENT_SOURCE_DIR}/src/imaging/profiles/sRGB2014.icc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${afterimage_srgb_profile}")
+file(SHA256 "${afterimage_srgb_profile}" afterimage_srgb_sha256)
+if(NOT afterimage_srgb_sha256 STREQUAL "384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a")
     message(FATAL_ERROR "The pinned sRGB output profile has changed")
 endif()
-file(READ "${darkroom_srgb_profile}" darkroom_srgb_hex HEX)
-string(REGEX REPLACE "(..)" "0x\\1," darkroom_srgb_array "${darkroom_srgb_hex}")
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/embedded_srgb.inc" CONTENT "${darkroom_srgb_array}\n")
+file(READ "${afterimage_srgb_profile}" afterimage_srgb_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," afterimage_srgb_array "${afterimage_srgb_hex}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/embedded_srgb.inc" CONTENT "${afterimage_srgb_array}\n")
 configure_file("${lcms_SOURCE_DIR}/LICENSE" "lcms-notices/LICENSE" COPYONLY)
 
-add_library(darkroom-color STATIC src/imaging/color_management.cpp src/imaging/jpeg_icc.cpp)
-target_include_directories(darkroom-color PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+add_library(afterimage-color STATIC src/imaging/color_management.cpp src/imaging/jpeg_icc.cpp)
+target_include_directories(afterimage-color PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(darkroom-color PRIVATE darkroom-core lcms2)
+target_link_libraries(afterimage-color PRIVATE afterimage-core lcms2)
 
 include(cmake/MetadataDependencies.cmake)
-add_library(darkroom-metadata STATIC
+add_library(afterimage-metadata STATIC
     src/application/asset_metadata_discovery.cpp
     src/application/metadata_discovery_batch.cpp
     src/application/xmp_sidecar_discovery.cpp
     src/application/jpeg_metadata_reader.cpp)
-target_include_directories(darkroom-metadata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_include_directories(darkroom-metadata SYSTEM PRIVATE
+target_include_directories(afterimage-metadata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(afterimage-metadata SYSTEM PRIVATE
     "${adobe_xmp_SOURCE_DIR}" "${adobe_xmp_SOURCE_DIR}/public/include")
-target_compile_definitions(darkroom-metadata PRIVATE XMP_StaticBuild=1
+target_compile_definitions(afterimage-metadata PRIVATE XMP_StaticBuild=1
     $<$<PLATFORM_ID:Windows>:WIN_ENV=1> $<$<PLATFORM_ID:Linux>:UNIX_ENV=1>)
-target_link_libraries(darkroom-metadata PRIVATE darkroom-core XMPFilesStatic XMPCoreStatic expat zlibstatic)
+target_link_libraries(afterimage-metadata PRIVATE afterimage-core XMPFilesStatic XMPCoreStatic expat zlibstatic)
 if(UNIX)
     find_package(Threads REQUIRED)
-    target_link_libraries(darkroom-metadata PRIVATE Threads::Threads "${CMAKE_DL_LIBS}")
+    target_link_libraries(afterimage-metadata PRIVATE Threads::Threads "${CMAKE_DL_LIBS}")
 endif()
 
-if(DARKROOM_BUILD_DESKTOP)
+if(AFTERIMAGE_BUILD_DESKTOP)
     find_package(Qt5 5.15.19 EXACT CONFIG REQUIRED COMPONENTS Widgets)
 
     FetchContent_Declare(
@@ -230,7 +230,7 @@ if(DARKROOM_BUILD_DESKTOP)
     endif()
 
     # Use the qualified upstream source list and built-in decoders. Keep the
-    # replaceable runtime separate from Darkroom and retain upstream notices.
+    # replaceable runtime separate from Afterimage and retain upstream notices.
     file(READ "${libraw_SOURCE_DIR}/Makefile.am" libraw_makefile)
     string(REGEX MATCH "lib_libraw_a_SOURCES = [^=]*lib_libraw_r_a_CXXFLAGS"
         libraw_source_block "${libraw_makefile}")
@@ -250,7 +250,7 @@ if(DARKROOM_BUILD_DESKTOP)
         endif()
         string(REPLACE "${before}" "${after}" contents "${contents}")
         file(GENERATE OUTPUT "${generated}" CONTENT
-            "// Modified by the Untitled Digital Darkroom project. See THIRD_PARTY_NOTICES.md.\n${contents}")
+            "// Modified by the Afterimage project. See THIRD_PARTY_NOTICES.md.\n${contents}")
         get_filename_component(original_dir "${original}" DIRECTORY)
         set_source_files_properties("${generated}" PROPERTIES INCLUDE_DIRECTORIES "${original_dir}")
         list(REMOVE_ITEM libraw_sources "${original}")
@@ -269,13 +269,13 @@ if(DARKROOM_BUILD_DESKTOP)
     th->date[0] = '\0';
 ]=])
 
-    add_library(darkroom-libraw SHARED ${libraw_sources})
-    target_include_directories(darkroom-libraw SYSTEM PUBLIC "${libraw_SOURCE_DIR}")
-    target_compile_definitions(darkroom-libraw PRIVATE LIBRAW_BUILDLIB LIBRAW_CALLOC_RAWSTORE)
+    add_library(afterimage-libraw SHARED ${libraw_sources})
+    target_include_directories(afterimage-libraw SYSTEM PUBLIC "${libraw_SOURCE_DIR}")
+    target_compile_definitions(afterimage-libraw PRIVATE LIBRAW_BUILDLIB LIBRAW_CALLOC_RAWSTORE)
     if(MSVC)
-        target_compile_definitions(darkroom-libraw
+        target_compile_definitions(afterimage-libraw
             PRIVATE WIN32 WINVER=0x0601 _WIN32_WINNT=0x0601 NOMINMAX _CRT_SECURE_NO_WARNINGS)
-        target_compile_options(darkroom-libraw PRIVATE /utf-8)
+        target_compile_options(afterimage-libraw PRIVATE /utf-8)
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         # Fuji serial strings deliberately use bounded snprintf and can be clipped.
         set_source_files_properties("${libraw_SOURCE_DIR}/src/metadata/fuji.cpp"
@@ -285,19 +285,19 @@ if(DARKROOM_BUILD_DESKTOP)
         configure_file("${libraw_SOURCE_DIR}/${notice}" "libraw-notices/${notice}" COPYONLY)
     endforeach()
 
-    add_library(darkroom-imaging STATIC src/imaging/raw_preview.cpp src/imaging/raw_source.cpp)
-    target_include_directories(darkroom-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(darkroom-imaging PRIVATE darkroom-libraw darkroom-core darkroom-render)
-    target_sources(darkroom-imaging PRIVATE src/imaging/raw_asset_metadata.cpp)
-    target_link_libraries(darkroom-metadata PRIVATE darkroom-imaging)
-    target_compile_definitions(darkroom-metadata PUBLIC DARKROOM_NATIVE_METADATA=1)
+    add_library(afterimage-imaging STATIC src/imaging/raw_preview.cpp src/imaging/raw_source.cpp)
+    target_include_directories(afterimage-imaging PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(afterimage-imaging PRIVATE afterimage-libraw afterimage-core afterimage-render)
+    target_sources(afterimage-imaging PRIVATE src/imaging/raw_asset_metadata.cpp)
+    target_link_libraries(afterimage-metadata PRIVATE afterimage-imaging)
+    target_compile_definitions(afterimage-metadata PUBLIC AFTERIMAGE_NATIVE_METADATA=1)
     if(MSVC)
-        target_compile_options(darkroom-imaging PRIVATE /W4 /permissive-)
+        target_compile_options(afterimage-imaging PRIVATE /W4 /permissive-)
     else()
-        target_compile_options(darkroom-imaging PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(afterimage-imaging PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
-    add_library(darkroom-qt-shell STATIC
+    add_library(afterimage-qt-shell STATIC
         src/frontend/catalog_photo_model.cpp
         src/frontend/asset_metadata_view.cpp
         src/frontend/export_file.cpp
@@ -314,31 +314,31 @@ if(DARKROOM_BUILD_DESKTOP)
         src/frontend/edited_thumbnail.cpp
         src/frontend/thumbnail_delegate.cpp
     )
-    target_link_libraries(darkroom-qt-shell PUBLIC darkroom-core Qt5::Widgets
-        PRIVATE darkroom-imaging darkroom-render darkroom-color darkroom-metadata)
+    target_link_libraries(afterimage-qt-shell PUBLIC afterimage-core Qt5::Widgets
+        PRIVATE afterimage-imaging afterimage-render afterimage-color afterimage-metadata)
     if(WIN32)
-        target_link_libraries(darkroom-qt-shell PRIVATE mscms gdi32 bcrypt)
+        target_link_libraries(afterimage-qt-shell PRIVATE mscms gdi32 bcrypt)
     elseif(UNIX)
         find_package(X11 QUIET)
         if(TARGET X11::X11)
-            target_compile_definitions(darkroom-qt-shell PRIVATE DARKROOM_X11_PROFILE)
-            target_link_libraries(darkroom-qt-shell PRIVATE X11::X11)
+            target_compile_definitions(afterimage-qt-shell PRIVATE AFTERIMAGE_X11_PROFILE)
+            target_link_libraries(afterimage-qt-shell PRIVATE X11::X11)
             if(TARGET X11::Xrandr)
-                target_compile_definitions(darkroom-qt-shell PRIVATE DARKROOM_XRANDR_PROFILE)
-                target_link_libraries(darkroom-qt-shell PRIVATE X11::Xrandr)
+                target_compile_definitions(afterimage-qt-shell PRIVATE AFTERIMAGE_XRANDR_PROFILE)
+                target_link_libraries(afterimage-qt-shell PRIVATE X11::Xrandr)
             endif()
         endif()
     endif()
 
-    add_executable(darkroom WIN32 src/frontend/main.cpp)
-    target_link_libraries(darkroom PRIVATE darkroom-qt-shell)
+    add_executable(afterimage WIN32 src/frontend/main.cpp)
+    target_link_libraries(afterimage PRIVATE afterimage-qt-shell)
 endif()
 
 # ---------------------------------------------------------
 # Tests
 # ---------------------------------------------------------
 
-if(DARKROOM_BUILD_TESTS)
+if(AFTERIMAGE_BUILD_TESTS)
 
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
@@ -353,7 +353,7 @@ if(DARKROOM_BUILD_TESTS)
 
     enable_testing()
 
-    add_executable(darkroom-tests
+    add_executable(afterimage-tests
         tests/core/strong_id_tests.cpp
         tests/core/file_hash_tests.cpp
         tests/core/file_hasher_tests.cpp
@@ -382,47 +382,47 @@ if(DARKROOM_BUILD_TESTS)
     )
 
     if(MSVC)
-        target_compile_options(darkroom-tests PRIVATE /W4 /permissive-)
+        target_compile_options(afterimage-tests PRIVATE /W4 /permissive-)
     else()
-        target_compile_options(darkroom-tests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(afterimage-tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
-    target_link_libraries(darkroom-tests
+    target_link_libraries(afterimage-tests
         PRIVATE
-            darkroom-core
-            darkroom-render
-            darkroom-color
-            darkroom-metadata
+            afterimage-core
+            afterimage-render
+            afterimage-color
+            afterimage-metadata
             lcms2
             GTest::gtest_main
     )
 
     include(GoogleTest)
-    gtest_discover_tests(darkroom-tests)
+    gtest_discover_tests(afterimage-tests)
 
-    if(DARKROOM_BUILD_DESKTOP)
-        add_executable(darkroom-qt-probe tests/frontend/qt_compatibility_probe.cpp)
-        target_link_libraries(darkroom-qt-probe PRIVATE darkroom-core Qt5::Widgets)
+    if(AFTERIMAGE_BUILD_DESKTOP)
+        add_executable(afterimage-qt-probe tests/frontend/qt_compatibility_probe.cpp)
+        target_link_libraries(afterimage-qt-probe PRIVATE afterimage-core Qt5::Widgets)
 
-        add_executable(darkroom-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
-        target_link_libraries(darkroom-qt-shell-test PRIVATE darkroom-qt-shell)
+        add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
+        target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell)
         if(WIN32)
-            target_link_libraries(darkroom-qt-shell-test PRIVATE Psapi)
+            target_link_libraries(afterimage-qt-shell-test PRIVATE Psapi)
         endif()
 
         set(qt_test_runner "${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend/run_offscreen_test.cmake")
-        add_test(NAME DarkroomQt.OffscreenSmoke COMMAND "${CMAKE_COMMAND}"
-            "-Dtest_executable=$<TARGET_FILE:darkroom-qt-probe>"
+        add_test(NAME AfterimageQt.OffscreenSmoke COMMAND "${CMAKE_COMMAND}"
+            "-Dtest_executable=$<TARGET_FILE:afterimage-qt-probe>"
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
             -Dtest_timeout=20
             -P "${qt_test_runner}")
-        add_test(NAME DarkroomQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
-            "-Dtest_executable=$<TARGET_FILE:darkroom-qt-shell-test>"
+        add_test(NAME AfterimageQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
+            "-Dtest_executable=$<TARGET_FILE:afterimage-qt-shell-test>"
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
             -Dtest_timeout=220
             -P "${qt_test_runner}")
         # Let the runner stop its child and report the error before CTest stops the runner.
-        set_tests_properties(DarkroomQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
-        set_tests_properties(DarkroomQt.CatalogLifecycle PROPERTIES TIMEOUT 255)
+        set_tests_properties(AfterimageQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
+        set_tests_properties(AfterimageQt.CatalogLifecycle PROPERTIES TIMEOUT 255)
     endif()
 endif()

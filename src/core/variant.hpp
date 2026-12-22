@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-namespace darkroom {
+namespace afterimage {
 
     struct VariantKey final {
         PhotoId photoId;
@@ -32,4 +32,4 @@ namespace darkroom {
         [[nodiscard]] bool isDefault() const noexcept { return copyNumber == 0; }
     };
 
-} // namespace darkroom
+} // namespace afterimage

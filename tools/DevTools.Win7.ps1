@@ -32,10 +32,10 @@ function Run-Test([string]$Name, [string[]]$Arguments, [switch]$QuietLifecycle) 
     }
     if ($code -ne 0) { throw "$Name failed with exit code $code." }
 }
-Run-Test 'darkroom-tests.exe' @('--gtest_brief=1')
-Run-Test 'darkroom-qt-probe.exe' @('-platform','offscreen')
-Run-Test 'darkroom-qt-shell-test.exe' @('-platform','offscreen') -QuietLifecycle
+Run-Test 'afterimage-tests.exe' @('--gtest_brief=1')
+Run-Test 'afterimage-qt-probe.exe' @('-platform','offscreen')
+Run-Test 'afterimage-qt-shell-test.exe' @('-platform','offscreen') -QuietLifecycle
 'Qt catalog lifecycle passed.'
 $env:QT_QPA_FONTDIR = ''
-Run-Test 'darkroom-qt-probe.exe' @('-platform','windows')
+Run-Test 'afterimage-qt-probe.exe' @('-platform','windows')
 'Windows 7 SP1 runtime checks passed.'

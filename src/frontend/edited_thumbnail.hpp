@@ -6,7 +6,7 @@
 
 #include <functional>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     struct SourceRevision;
     inline constexpr qint64 editedThumbnailBudget = qint64 { 256 } << 20;
     inline constexpr int editedThumbnailMemoryEntries = 128;

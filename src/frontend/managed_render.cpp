@@ -13,7 +13,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
     namespace {
         using imaging::LinearRgb;
         using Row = std::vector<LinearRgb>;

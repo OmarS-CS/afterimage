@@ -30,7 +30,7 @@ class QTreeWidget;
 class QVBoxLayout;
 class QWidget;
 
-namespace darkroom::frontend {
+namespace afterimage::frontend {
 
     class AssetMetadataView;
     class CatalogPhotoModel;
@@ -234,4 +234,4 @@ namespace darkroom::frontend {
         bool closeWhenIdle_ { false };
     };
 
-} // namespace darkroom::frontend
+} // namespace afterimage::frontend

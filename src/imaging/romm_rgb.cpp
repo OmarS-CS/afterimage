@@ -1,6 +1,6 @@
 #include "romm_rgb.hpp"
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     LinearRgb linearSrgbToRomm(LinearRgb c) noexcept
     {
@@ -16,4 +16,4 @@ namespace darkroom::imaging {
             static_cast<float>(-0.0085584243 * c.red - 0.1532682035 * c.green + 1.1618266279 * c.blue) };
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

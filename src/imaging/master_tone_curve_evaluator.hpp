@@ -6,7 +6,7 @@
 #include <array>
 #include <cstddef>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     // Recipe 4's master RGB curve. Changes to this geometry require a new recipe.
     class MasterToneCurveEvaluator final {
@@ -23,4 +23,4 @@ namespace darkroom::imaging {
         bool identity_ { true };
     };
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

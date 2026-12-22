@@ -21,8 +21,8 @@
 #include <fstream>
 #include <map>
 
-using namespace darkroom;
-using namespace darkroom::test;
+using namespace afterimage;
+using namespace afterimage::test;
 
 namespace {
     using Field = MetadataField;
@@ -45,7 +45,7 @@ namespace {
 
     struct TemporaryCatalog final {
         const std::filesystem::path directory = std::filesystem::temp_directory_path()
-            / ("darkroom-metadata-" + Uuid::generate().toString());
+            / ("afterimage-metadata-" + Uuid::generate().toString());
         const std::filesystem::path catalog = directory / "catalog.db";
         const std::filesystem::path jpeg = directory / "original.jpg";
 

@@ -8,8 +8,8 @@
 #include <limits>
 #include <numeric>
 
-using namespace darkroom;
-using namespace darkroom::imaging;
+using namespace afterimage;
+using namespace afterimage::imaging;
 
 namespace {
 

@@ -8,7 +8,7 @@
 #include <exception>
 #include <utility>
 
-namespace darkroom {
+namespace afterimage {
     std::vector<PhotoId> metadataBatchSelection(std::vector<PhotoId> selected)
     {
         std::sort(selected.begin(), selected.end(), [](const PhotoId& a, const PhotoId& b) {

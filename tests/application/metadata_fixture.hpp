@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-namespace darkroom::test {
+namespace afterimage::test {
     inline std::string integerBytes(std::uint32_t value, unsigned count, bool little = true)
     {
         std::string bytes;

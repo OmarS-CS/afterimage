@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -22,7 +22,7 @@ namespace {
         TemporaryFile(
             const std::string& contents, const std::string& extension, const std::string& stem)
         {
-            path_ = std::filesystem::temp_directory_path() / ("darkroom-batch-" + stem + extension);
+            path_ = std::filesystem::temp_directory_path() / ("afterimage-batch-" + stem + extension);
 
             std::ofstream file { path_, std::ios::binary };
 
@@ -258,7 +258,7 @@ TEST(BatchImportServiceTests, MissingFileDoesNotAbortRestOfBatch)
     TemporaryFile realFile { "existing jpeg", ".JPG", realStem };
 
     const std::filesystem::path missing = std::filesystem::temp_directory_path()
-        / ("darkroom-batch-missing-" + Uuid::generate().toString() + ".JPG");
+        / ("afterimage-batch-missing-" + Uuid::generate().toString() + ".JPG");
 
     Sha256FileHasher hasher;
 
@@ -292,13 +292,13 @@ TEST(BatchImportServiceTests, AmbiguousGroupIsReportedAndNotImported)
     // These paths intentionally do not need to exist:
     // the planner should refuse to execute this group.
     const std::filesystem::path firstRaw
-        = std::filesystem::temp_directory_path() / ("darkroom-batch-" + ambiguousStem + ".CR2");
+        = std::filesystem::temp_directory_path() / ("afterimage-batch-" + ambiguousStem + ".CR2");
 
     const std::filesystem::path secondRaw
-        = std::filesystem::temp_directory_path() / ("darkroom-batch-" + ambiguousStem + ".NEF");
+        = std::filesystem::temp_directory_path() / ("afterimage-batch-" + ambiguousStem + ".NEF");
 
     const std::filesystem::path companion
-        = std::filesystem::temp_directory_path() / ("darkroom-batch-" + ambiguousStem + ".JPG");
+        = std::filesystem::temp_directory_path() / ("afterimage-batch-" + ambiguousStem + ".JPG");
 
     TemporaryFile valid { "valid standalone jpeg", ".JPG", validStem };
 

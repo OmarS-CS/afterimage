@@ -3,7 +3,7 @@
 #include <array>
 #include <cstring>
 
-namespace darkroom::imaging {
+namespace afterimage::imaging {
 
     JpegColorMetadata inspectJpegColor(const void* data, std::size_t size)
     {
@@ -98,4 +98,4 @@ namespace darkroom::imaging {
         return inspectJpegColor(data, size).profile;
     }
 
-} // namespace darkroom::imaging
+} // namespace afterimage::imaging

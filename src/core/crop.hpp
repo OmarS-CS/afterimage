@@ -4,7 +4,7 @@
 #include "source_interpretation.hpp"
 #include "strong_id.hpp"
 
-namespace darkroom {
+namespace afterimage {
     struct CropEdges final {
         int left, top, right, bottom;
 

@@ -8,7 +8,7 @@ Discovery streams SHA-256 from the same read that retains up to 4 MiB of JPEG he
 
 ## Discovery version 1
 
-Darkroom records a winning origin with the embedded standard and tag or property identity. A differing valid recognized candidate marks a conflict. Other recognized origins are retained, including corroboration, while ordinary Details shows one normalized value per field. Equal fractional and decimal quantities compare numerically. Within one standard, the mappings below set the order. Repeated equal-priority candidates follow file and property order. For native IPTC records that the standard defines as single-valued, the adapter uses the SDK's last-record handling.
+Afterimage records a winning origin with the embedded standard and tag or property identity. A differing valid recognized candidate marks a conflict. Other recognized origins are retained, including corroboration, while ordinary Details shows one normalized value per field. Equal fractional and decimal quantities compare numerically. Within one standard, the mappings below set the order. Repeated equal-priority candidates follow file and property order. For native IPTC records that the standard defines as single-valued, the adapter uses the SDK's last-record handling.
 
 | Fields | Candidates in precedence order |
 | --- | --- |
@@ -32,11 +32,11 @@ Localized XMP text uses `x-default` when present, then the SDK's first-language 
 
 Capture time stores calendar and wall-clock components in ISO form, with up to 18 authored fractional digits. A valid offset is retained, and an explicit zero offset uses `Z`. A timestamp without a zone suffix has an unknown offset. A malformed offset is reported and leaves a valid wall-clock value with unknown offset. A date-only candidate keeps its date. An offset, time, or fraction comes only from the corresponding original-capture property or its standards-defined companion. Host timezone, GPS, filesystem timestamps, import time, metadata modification, and digitization are never used to fill gaps.
 
-Text uses UTF-8. EXIF ASCII fields accept valid UTF-8 bytes and remove terminal NULs. IPTC declared UTF-8 is validated. Undeclared IPTC uses valid UTF-8 first and falls back deterministically to ISO-8859-1. Empty and whitespace-only candidates are absent. Normalized numeric values are reduced ratios or decimal ASCII. GPS is signed decimal degrees and meters, with up to eight fractional digits. XMP rating and label have no effect on Darkroom's culling state.
+Text uses UTF-8. EXIF ASCII fields accept valid UTF-8 bytes and remove terminal NULs. IPTC declared UTF-8 is validated. Undeclared IPTC uses valid UTF-8 first and falls back deterministically to ISO-8859-1. Empty and whitespace-only candidates are absent. Normalized numeric values are reduced ratios or decimal ASCII. GPS is signed decimal degrees and meters, with up to eight fractional digits. XMP rating and label have no effect on Afterimage's culling state.
 
 ## Parser and limits
 
-The Qt-free `MetadataReader` exposes only Darkroom types. Adobe's JPEG reconciliation can merge legacy fields into XMP and conceal independent candidates. The adapter instead reads APP1 EXIF TIFF and APP13 Photoshop IPTC through the SDK's memory readers and parses XMP independently in XMPCore. It supports bounded Extended XMP referenced by the standard packet and validates the chunk lengths, contiguous offsets, and packet digest before Adobe merges the XMP packets.
+The Qt-free `MetadataReader` exposes only Afterimage types. Adobe's JPEG reconciliation can merge legacy fields into XMP and conceal independent candidates. The adapter instead reads APP1 EXIF TIFF and APP13 Photoshop IPTC through the SDK's memory readers and parses XMP independently in XMPCore. It supports bounded Extended XMP referenced by the standard packet and validates the chunk lengths, contiguous offsets, and packet digest before Adobe merges the XMP packets.
 
 The adapter reads at most 4,096 JPEG segments. It checks TIFF offsets and limits each TIFF block to eight linked directories with up to 512 entries each. IPTC resource and record lengths are checked, with up to 4,096 records per block. XMP XML is limited to 32 levels and 4,096 elements per packet. XML with a DTD is rejected before XMPCore runs. It retains at most 512 normalized candidates and 8,192 UTF-8 bytes per value. No locale conversion or XML external entity processing is enabled. Malformed files can be retried or refreshed without editing the original or affecting import, recipes, preview authorization, or export.
 
@@ -46,9 +46,9 @@ The adapter reads at most 4,096 JPEG segments. It checks TIFF offsets and limits
 | Expat | [2.11.0](https://github.com/libexpat/libexpat/releases/tag/R_2_11_0) | `e4fad0deffe151dbb4ba23226211a4c607765bebfbe02772db3644a928482777` |
 | zlib | [1.4](https://github.com/madler/zlib/releases/tag/v1.4) | `02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584` |
 
-The build uses XMPCore and XMPFiles with the optional C++ DOM and prebuilt plug-ins excluded. CMake supplies the pinned Expat and zlib libraries instead of Adobe's bundled C sources. Expat is static with DTD and general-entity support disabled. zlib is static. The adapter disables SDK locale-based legacy decoding. The Windows build sets the Windows 7 API target. The upstream Windows tooling requirements exceed Darkroom's target, and Expat warns that v142 is outside its official support. See [build and runtime validation](testing.md) and the [dependency notices](../THIRD_PARTY_NOTICES.md).
+The build uses XMPCore and XMPFiles with the optional C++ DOM and prebuilt plug-ins excluded. CMake supplies the pinned Expat and zlib libraries instead of Adobe's bundled C sources. Expat is static with DTD and general-entity support disabled. zlib is static. The adapter disables SDK locale-based legacy decoding. The Windows build sets the Windows 7 API target. The upstream Windows tooling requirements exceed Afterimage's target, and Expat warns that v142 is outside its official support. See [build and runtime validation](testing.md) and the [dependency notices](../THIRD_PARTY_NOTICES.md).
 
-Exiv2 covers the format set but is GPL-licensed and was not linked. libexif was evaluated as an EXIF-only component and does not cover IPTC or XMP. Adobe's static libraries give direct access to all three standards at a boundary where Darkroom can preserve provenance. Dependency changes require parser qualification and review of the discovery version.
+Exiv2 covers the format set but is GPL-licensed and was not linked. libexif was evaluated as an EXIF-only component and does not cover IPTC or XMP. Adobe's static libraries give direct access to all three standards at a boundary where Afterimage can preserve provenance. Dependency changes require parser qualification and review of the discovery version.
 
 ## Using discoveries in the Library
 

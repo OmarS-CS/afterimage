@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
 
     struct PhotoMetadataContributors final {
         std::optional<Asset> raw;
@@ -260,4 +260,4 @@ namespace darkroom {
         }
     };
 
-} // namespace darkroom
+} // namespace afterimage

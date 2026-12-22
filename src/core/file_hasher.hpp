@@ -7,7 +7,7 @@
 #include <functional>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
     struct FileHashTiming final {
         std::int64_t readNs {};
         std::int64_t shaNs {};
@@ -31,4 +31,4 @@ namespace darkroom {
 
     [[nodiscard]] FileHash hashBytes(const void* bytes, std::size_t count);
 
-} // namespace darkroom
+} // namespace afterimage

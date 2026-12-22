@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #endif
 
-using namespace darkroom;
+using namespace afterimage;
 
 namespace {
 
@@ -23,7 +23,7 @@ namespace {
         explicit TemporaryFile(const std::string& contents)
         {
             path_ = std::filesystem::temp_directory_path()
-                / ("darkroom-inspector-" + Uuid::generate().toString() + ".bin");
+                / ("afterimage-inspector-" + Uuid::generate().toString() + ".bin");
 
             std::ofstream file { path_, std::ios::binary };
 
@@ -97,7 +97,7 @@ TEST(FileInspectorTests, ProducesCompleteFingerprint)
 
 TEST(FileInspectorTests, RepeatedInspectionIsStable)
 {
-    TemporaryFile file { "Darkroom" };
+    TemporaryFile file { "Afterimage" };
 
     Sha256FileHasher hasher;
     FileInspector inspector { hasher };
@@ -134,7 +134,7 @@ TEST(FileInspectorTests, MissingFileThrows)
     Sha256FileHasher hasher;
     FileInspector inspector { hasher };
 
-    EXPECT_THROW(static_cast<void>(inspector.inspect("darkroom-file-that-does-not-exist.bin")),
+    EXPECT_THROW(static_cast<void>(inspector.inspect("afterimage-file-that-does-not-exist.bin")),
         std::system_error);
 }
 
@@ -160,7 +160,7 @@ TEST(FileInspectorTests, RejectsFileChangedDuringHashing)
 #ifdef __linux__
 TEST(FileInspectorTests, ChecksSubsecondOverflowAtUpperTimestampLimit)
 {
-    TemporaryFile file { "Darkroom" };
+    TemporaryFile file { "Afterimage" };
     constexpr auto latest = std::numeric_limits<std::int64_t>::max();
     constexpr auto nsPerSecond = 1'000'000'000;
     timespec times[] = { { 0, UTIME_OMIT }, { latest / nsPerSecond, latest % nsPerSecond } };

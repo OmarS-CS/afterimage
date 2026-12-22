@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace darkroom {
+namespace afterimage {
     // Offsets refer to normalized UTF-8. Descriptive Search v1 does not highlight source text.
     struct DescriptiveTokenV1 final {
         std::size_t begin;

@@ -18,7 +18,7 @@
 #error Unsupported platform for managed move cleanup.
 #endif
 
-namespace darkroom {
+namespace afterimage {
 
     bool MoveSourceState::sameFile(const MoveSourceState& other) const noexcept
     {
@@ -280,4 +280,4 @@ namespace darkroom {
 #endif
     }
 
-} // namespace darkroom
+} // namespace afterimage
