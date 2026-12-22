@@ -1,6 +1,6 @@
 # Testing
 
-The project-name change to Afterimage updates build and test identifiers. The qualification results below record the previously tested code and platform configurations. The renamed build has not been compiled or tested.
+The project-name change to Afterimage updates build and test identifiers. The project owner confirmed that all six builds passed their full test suites across the supported compatibility matrix: Windows 11 x86 and x64 Debug and Release, Ubuntu x64 Debug and Release, and Windows 7 SP1 runtime validation. The qualification results below record the earlier feature-specific measurements and configurations.
 
 Build with `AFTERIMAGE_BUILD_TESTS=ON` and run CTest from the build tree:
 
