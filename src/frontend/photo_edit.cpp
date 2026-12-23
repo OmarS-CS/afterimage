@@ -26,9 +26,9 @@ namespace afterimage::frontend {
 
         QImage legacyRender(
             QImage image, ExposureAdjustment exposure, imaging::RgbHistogram* histogram,
-            UserRotation rotation)
+            UserRotation rotation, HighlightsShadows controls)
         {
-            const bool preserveOriginal = exposure.tenths() == 0;
+            const bool preserveOriginal = exposure.tenths() == 0 && controls.neutral();
             const bool rotated = rotation != UserRotation::Identity;
             if (preserveOriginal && !histogram && !rotated) {
                 return image;
@@ -39,6 +39,27 @@ namespace afterimage::frontend {
             if (rgb.isNull()) {
                 return {};
             }
+            const auto editPixel = [&](const unsigned char* input, unsigned char* output) {
+                const auto& red = levels[input[0]];
+                const auto& green = levels[input[1]];
+                const auto& blue = levels[input[2]];
+                if (controls.neutral()) {
+                    if (histogram) histogram->add(red.linear, green.linear, blue.linear);
+                    if (output) {
+                        output[0] = red.encoded;
+                        output[1] = green.encoded;
+                        output[2] = blue.encoded;
+                    }
+                    return;
+                }
+                imaging::LinearRgb pixel { static_cast<float>(red.linear),
+                    static_cast<float>(green.linear), static_cast<float>(blue.linear) };
+                imaging::applyHighlightsShadows(&pixel, 1, controls, true);
+                if (histogram) histogram->add(pixel.red, pixel.green, pixel.blue);
+                output[0] = imaging::encodeSrgb8(pixel.red);
+                output[1] = imaging::encodeSrgb8(pixel.green);
+                output[2] = imaging::encodeSrgb8(pixel.blue);
+            };
             if (rotated) {
                 QImage output(swapsAxes(rotation) ? rgb.size().transposed() : rgb.size(), QImage::Format_RGB888);
                 if (output.isNull())
@@ -49,13 +70,9 @@ namespace afterimage::frontend {
                     for (int x = 0; x < output.width(); ++x) {
                         const auto pixel = rotationSourcePixel(x, y, rgb.width(), rgb.height(), rotation);
                         const auto* input = rgb.constScanLine(pixel.y) + pixel.x * 3;
-                        const auto& red = levels[input[0]];
-                        const auto& green = levels[input[1]];
-                        const auto& blue = levels[input[2]];
-                        if (histogram) histogram->add(red.linear, green.linear, blue.linear);
-                        *bytes++ = preserveOriginal ? input[0] : red.encoded;
-                        *bytes++ = preserveOriginal ? input[1] : green.encoded;
-                        *bytes++ = preserveOriginal ? input[2] : blue.encoded;
+                        editPixel(input, preserveOriginal ? nullptr : bytes);
+                        if (preserveOriginal) std::copy_n(input, 3, bytes);
+                        bytes += 3;
                     }
                 }
                 output.setColorSpace(rgb.colorSpace());
@@ -68,17 +85,7 @@ namespace afterimage::frontend {
                 auto* output = preserveOriginal ? nullptr : rgb.scanLine(y);
                 const auto* input = rgb.constScanLine(y);
                 for (int x = 0; x < rgb.width() * 3; x += 3) {
-                    const auto& red = levels[input[x]];
-                    const auto& green = levels[input[x + 1]];
-                    const auto& blue = levels[input[x + 2]];
-                    if (histogram) {
-                        histogram->add(red.linear, green.linear, blue.linear);
-                    }
-                    if (output) {
-                        output[x] = red.encoded;
-                        output[x + 1] = green.encoded;
-                        output[x + 2] = blue.encoded;
-                    }
+                    editPixel(input + x, output ? output + x : nullptr);
                 }
             }
             return preserveOriginal ? image : rgb;
@@ -136,7 +143,7 @@ namespace afterimage::frontend {
                             = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
                     }
                 }
-                edits.apply(row.data(), row.size(), histogram);
+                edits.apply(row.data(), row.size(), histogram, true);
                 auto* bytes = output.scanLine(y);
                 for (const auto& pixel : row) {
                     *bytes++ = imaging::encodeSrgb8(pixel.red);
@@ -254,7 +261,7 @@ namespace afterimage::frontend {
             image = image.convertedToColorSpace(srgb);
         }
         return recipe.version == RecipeVersion::Legacy
-            ? legacyRender(std::move(image), recipe.exposure, histogram, recipe.rotation)
+            ? legacyRender(std::move(image), recipe.exposure, histogram, recipe.rotation, recipe.highlightsShadows)
             : linearRender(std::move(image), linearInput, recipe, histogram);
     }
 

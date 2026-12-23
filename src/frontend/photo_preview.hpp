@@ -75,6 +75,7 @@ namespace afterimage::frontend {
         bool complete { true };
         bool cropDraft { false };
         bool straightenPreparation { false };
+        bool tonalDraft { false };
         bool fullGeometry { false };
         bool decodedAtNativeSize { false };
         bool incompatibleCrop { false };
@@ -134,7 +135,7 @@ namespace afterimage::frontend {
         void request(std::vector<Asset> assets, const Variant& variant, bool cropDraft = false,
             bool straightenPreparation = false);
         void render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft = false,
-            bool straightenPreparation = false);
+            bool straightenPreparation = false, bool tonalDraft = false);
         void clear();
         [[nodiscard]] bool loading() const noexcept { return active_ || pending_.has_value(); }
         [[nodiscard]] unsigned sourceLoadCount() const noexcept { return sourceLoadCount_; }
@@ -162,6 +163,7 @@ namespace afterimage::frontend {
             std::shared_ptr<const WorkingPreview> canonical = { },
             std::optional<imaging::InputProfileIdentity> input = { });
         void showPreview(const PhotoPreviewResult& result);
+        void showTonalDraft(const PhotoPreviewResult& result);
         void setNativeZoom(bool enabled);
         void resetNavigation();
         void setNavigationChanged(std::function<void()> callback);

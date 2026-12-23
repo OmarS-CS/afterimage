@@ -6,6 +6,7 @@
 #include "rendered_rgb_gains.hpp"
 #include "rotation.hpp"
 #include "straightening.hpp"
+#include "highlights_shadows.hpp"
 
 namespace afterimage {
 
@@ -21,13 +22,15 @@ namespace afterimage {
         std::optional<Crop> crop {};
         UserRotation rotation { UserRotation::Identity };
         StraighteningAngle straightening {};
+        HighlightsShadows highlightsShadows {};
 
         friend bool operator==(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
         {
             return lhs.version == rhs.version && lhs.exposure.tenths() == rhs.exposure.tenths()
                 && lhs.whiteBalance == rhs.whiteBalance && lhs.masterCurve == rhs.masterCurve
                 && lhs.crop == rhs.crop && lhs.rotation == rhs.rotation
-                && lhs.straightening == rhs.straightening;
+                && lhs.straightening == rhs.straightening
+                && lhs.highlightsShadows == rhs.highlightsShadows;
         }
 
         friend bool operator!=(const EditRecipe& lhs, const EditRecipe& rhs) noexcept

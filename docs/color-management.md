@@ -1,6 +1,6 @@
 # Color management
 
-An authoritative render interprets the source, applies rendered-RGB white balance, exposure and the master curve, and measures the histogram in edited linear values. The working space for RAW-native-v1 and newly managed encoded RGB is signed linear ROMM RGB. The display and export transforms are separate consumers of those edited values.
+An authoritative render interprets the source, applies rendered-RGB white balance, exposure, highlights and shadows, the master curve and committed geometry, and measures the histogram in retained edited linear values. The working space for RAW-native-v1 and newly managed encoded RGB is signed linear ROMM RGB. The display and export transforms are separate consumers of those edited values.
 
 ## Qualified engine and profiles
 

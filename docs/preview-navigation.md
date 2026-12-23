@@ -38,3 +38,5 @@ During crop editing the numerical edge fields operate at full source-pixel resol
 Quarter-turn user rotation resets navigation to Fit. Native inspection then uses the rotated composition dimensions and maps the requested physical-pixel region back to the upright retained source pixels. Crop editing uses the whole rotated source, and its numerical fields follow the rotated pixel edges. [Rotation v1](rotation.md)
 
 Straightening drafts show a bounded reduced preview scaled to the final composition framing, with native inspection disabled. Committed straightened inspection uses one actual resampled output pixel per physical display pixel. [Straightening v1](straightening.md)
+
+Highlights/shadows slider drags temporarily show a reduced fit preview. Native inspection is suspended during the drag, with its prior zoom and pan centre restored on the compatible committed render. Direct numerical changes use the normal asynchronous canonical preview. [Highlights and Shadows v1](highlights-shadows.md)

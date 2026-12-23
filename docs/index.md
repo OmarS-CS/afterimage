@@ -9,6 +9,7 @@
 | SQLite schema, migrations, and updates | [Catalog and persistence](catalog-and-persistence.md) |
 | File grouping, placement, and recovery | [Ingestion](ingestion.md) |
 | JPEG and RAW behavior | [Imaging](imaging.md) |
+| Variant-scoped highlights and shadows | [Highlights and Shadows v1](highlights-shadows.md) |
 | Variant-scoped crop and reference coordinates | [Crop v1](crop.md) |
 | Variant-scoped orthogonal rotation and crop coordinate mapping | [Rotation v1](rotation.md) |
 | Variant-scoped straightening, trim geometry and interpolation | [Straightening v1](straightening.md) |

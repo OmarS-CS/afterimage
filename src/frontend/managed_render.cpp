@@ -6,6 +6,7 @@
 #include "imaging/straightening.hpp"
 
 #include <QColorSpace>
+#include <QColorTransform>
 #include <QElapsedTimer>
 #include <QThread>
 #include <QRgba64>
@@ -325,8 +326,10 @@ namespace afterimage::frontend {
                                 return false;
                             }
                         }
-                        if (!legacyLevels)
-                            edits.apply(pixels, stride, nullptr);
+                        if (legacyLevels)
+                            imaging::applyHighlightsShadows(pixels, stride, recipe.highlightsShadows, true);
+                        else
+                            edits.apply(pixels, stride, nullptr, compatibilityLinearInput.has_value());
                         if (compatibilityLinearInput)
                             for (int i = 0; i < stride; ++i)
                                 pixels[i] = imaging::linearSrgbToRomm(pixels[i]);
@@ -598,6 +601,118 @@ namespace afterimage::frontend {
         }
         result.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
         result.canonical = std::move(working);
+        return result;
+    }
+
+    ManagedRenderResult renderTonalDraft(const PhotoPreviewResult& source)
+    {
+        if (!source.source || !source.hasRaster() || !source.cropMatches())
+            return {};
+        const auto& recipe = source.recipe;
+        const auto full = source.fullRasterSize();
+        const auto bounds
+            = recipe.crop ? recipe.crop->edges() : CropEdges { 0, 0, full.width(), full.height() };
+        const auto geometry = straighteningGeometry(
+            bounds.right - bounds.left, bounds.bottom - bounds.top, recipe.straightening);
+        if (!geometry)
+            return {};
+        const auto composition = source.compositionSize();
+        auto target = composition;
+        if (std::max(target.width(), target.height()) > 320)
+            target = target.scaled(320, 320, Qt::KeepAspectRatio).expandedTo({ 1, 1 });
+        ManagedRenderResult result;
+        result.image = QImage(target, QImage::Format_RGB888);
+        if (result.image.isNull())
+            return {};
+        auto preview = std::make_shared<WorkingPreview>();
+        preview->size = target;
+        preview->pixels.resize(static_cast<std::size_t>(target.width()) * target.height());
+        const bool compatibility = !source.hasManagedRgb();
+        const auto legacy = compatibility && recipe.version == RecipeVersion::Legacy
+            ? std::optional(imaging::legacyExposureLevels(recipe.exposure))
+            : std::nullopt;
+        const auto& encoded = source.raster;
+        const QColorSpace srgb { QColorSpace::SRgb };
+        const auto compatibilityTransform = compatibility && !source.linearInput
+                && encoded.colorSpace().isValid() && encoded.colorSpace() != srgb
+            ? std::optional(encoded.colorSpace().transformationToColorSpace(srgb)) : std::nullopt;
+        std::optional<imaging::SourceColorConversion> conversion;
+        if (!source.rawRaster && !compatibility) {
+            const bool fallback = source.source->inputProfile
+                && source.source->inputProfile->status
+                    == imaging::InputProfileStatus::InvalidProfileFallbackSRGB;
+            conversion.emplace(
+                imaging::sourceColorConversion(fallback ? imaging::ProfileInput { true, {} }
+                        : source.embeddedProfile        ? *source.embeddedProfile
+                                                        : imaging::ProfileInput {}));
+        }
+        auto output = imaging::IccTransform::create(
+            imaging::workingRommProfile(), imaging::canonicalSrgbProfile(), true);
+        if (!output)
+            return {};
+        const imaging::ScanlineEdits edits(recipe);
+        Row row(target.width());
+        // Draft-only point sampling at the centres of the reduced composition.
+        // The committed path continues to edit every native source pixel before resampling.
+        for (int y = 0; y < target.height(); ++y) {
+            if (interrupted())
+                return {};
+            const int oy = static_cast<int>((y + 0.5) * composition.height() / target.height());
+            for (int x = 0; x < target.width(); ++x) {
+                const int ox = static_cast<int>((x + 0.5) * composition.width() / target.width());
+                const auto rotated = rotationSourcePixel(
+                    ox, oy, geometry->width, geometry->height, recipe.rotation);
+                const auto point = geometry->source(rotated.x, rotated.y);
+                const int sx = bounds.left + static_cast<int>(std::floor(point.x + 0.5));
+                const int sy = bounds.top + static_cast<int>(std::floor(point.y + 0.5));
+                if (source.rawRaster) {
+                    row[x] = source.rawRaster
+                                 ->pixels[static_cast<std::size_t>(sy) * full.width() + sx];
+                }
+                else if (compatibility && source.linearInput && !legacy) {
+                    const auto code
+                        = reinterpret_cast<const QRgba64*>(encoded.constScanLine(sy))[sx];
+                    row[x] = { code.red() / 65535.0f, code.green() / 65535.0f,
+                        code.blue() / 65535.0f };
+                }
+                else {
+                    auto code = encoded.pixel(sx, sy);
+                    if (compatibilityTransform)
+                        code = compatibilityTransform->map(code);
+                    if (legacy) {
+                        row[x] = { static_cast<float>((*legacy)[qRed(code)].linear),
+                            static_cast<float>((*legacy)[qGreen(code)].linear),
+                            static_cast<float>((*legacy)[qBlue(code)].linear) };
+                    }
+                    else if (compatibility) {
+                        row[x] = { imaging::decodeSrgb(qRed(code) / 255.0f),
+                            imaging::decodeSrgb(qGreen(code) / 255.0f),
+                            imaging::decodeSrgb(qBlue(code) / 255.0f) };
+                    }
+                    else {
+                        row[x]
+                            = { qRed(code) / 255.0f, qGreen(code) / 255.0f, qBlue(code) / 255.0f };
+                    }
+                }
+            }
+            if (conversion && !conversion->transform.apply(row.data(), row.size()))
+                return {};
+            if (legacy)
+                imaging::applyHighlightsShadows(
+                    row.data(), row.size(), recipe.highlightsShadows, true);
+            else
+                edits.apply(row.data(), row.size(), nullptr, compatibility);
+            if (compatibility)
+                for (auto& pixel : row)
+                    pixel = imaging::linearSrgbToRomm(pixel);
+            std::copy(row.begin(), row.end(),
+                preview->pixels.begin() + static_cast<std::size_t>(y) * target.width());
+            if (!output->apply(row.data(), row.size()))
+                return {};
+            writeEncoded(result.image.scanLine(y), row);
+        }
+        result.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
+        result.canonical = std::move(preview);
         return result;
     }
 

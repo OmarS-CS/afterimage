@@ -594,6 +594,7 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     EditRecipe legacy { ExposureAdjustment { 7 }, RecipeVersion::Legacy };
     legacy.rotation = UserRotation::Clockwise90;
     legacy.straightening = StraighteningAngle(-153);
+    legacy.highlightsShadows = HighlightsShadows(-42, 68);
     session->setVariantRecipe(original.key.id, legacy);
     session->setVariantRawSourceMode(original.key.id, RawSourceMode::Companion);
     const auto copy = session->createVirtualCopy(original.key.id);

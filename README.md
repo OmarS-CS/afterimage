@@ -1,6 +1,6 @@
 # Afterimage
 
-Afterimage is a desktop photo catalog and editor. It groups RAW originals with companion files and develops supported RAW files from native sensor data. Each photo has a default edit variant and can have virtual copies with independent exposure, rendered-RGB white balance, master tone curves, non-destructive crops, straightening, and quarter-turn rotation. SQLite stores the edits and the source interpretation. Library Details discovers JPEG EXIF, IPTC, and XMP, plus make, model, and capture time from native RAW Assets. Library filters use persisted metadata. Variants share the photo's source files, and JPEG export creates a new file.
+Afterimage is a desktop photo catalog and editor. It groups RAW originals with companion files and develops supported RAW files from native sensor data. Each photo has a default edit variant and can have virtual copies with independent exposure, rendered-RGB white balance, highlights and shadows, master tone curves, non-destructive crops, straightening, and quarter-turn rotation. SQLite stores the edits and the source interpretation. Library Details discovers JPEG EXIF, IPTC, and XMP, plus make, model, and capture time from native RAW Assets. Library filters use persisted metadata. Variants share the photo's source files, and JPEG export creates a new file.
 
 ## Requirements
 

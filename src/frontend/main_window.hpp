@@ -112,6 +112,11 @@ namespace afterimage::frontend {
         void updateEditControls();
         void changeExposure(double stops);
         void changeRenderedRgbWhiteBalance();
+        void beginTonalDraft();
+        void updateTonalDraft();
+        void finishTonalDraft();
+        void clearTonalDraft();
+        void changeHighlightsShadows();
         void editMasterToneCurve();
         void beginCrop();
         void finishCrop(bool apply);
@@ -153,6 +158,8 @@ namespace afterimage::frontend {
         bool selectedVariantIsDefault_ { false };
         bool cropDraftActive_ { false };
         bool straightenDraftActive_ { false };
+        bool tonalDraftActive_ { false };
+        bool tonalDraftShown_ { false };
         std::unique_ptr<PhotoPreviewResult> preview_;
         std::unique_ptr<PhotoPreviewResult> cropSourcePreview_;
         std::unique_ptr<PhotoPreviewResult> straightenBase_;
@@ -213,6 +220,12 @@ namespace afterimage::frontend {
         std::array<QSpinBox*, 4> cropEdgeInputs_ {};
         QLabel* cropDimensions_ { nullptr };
         QWidget* whiteBalanceControls_ { nullptr };
+        QWidget* tonalControls_ { nullptr };
+        std::array<QSlider*, 2> tonalSliders_ {};
+        std::array<QSpinBox*, 2> tonalInputs_ {};
+        std::array<QPushButton*, 2> tonalResets_ {};
+        QLabel* tonalStatus_ { nullptr };
+        QTimer* tonalTimer_ { nullptr };
         QWidget* exportOptionsControls_ { nullptr };
         QPushButton* exportJpegButton_;
         QPushButton* refreshPreviewButton_;

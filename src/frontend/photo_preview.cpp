@@ -42,6 +42,12 @@ namespace afterimage::frontend {
                 result.image = result.raster;
                 return;
             }
+            if (result.tonalDraft) {
+                auto draft = renderTonalDraft(result);
+                result.image = std::move(draft.image);
+                result.canonical = std::move(draft.canonical);
+                return;
+            }
             result.incompatibleCrop = result.recipe.crop && result.hasRaster() && !result.cropMatches();
             if (result.incompatibleCrop)
                 return;
@@ -558,17 +564,19 @@ namespace afterimage::frontend {
         pending_->decoded.cropDraft = cropDraft;
         pending_->decoded.straightenPreparation = straightenPreparation;
         pending_->decoded.fullGeometry = variant.source.managesEncodedRgb()
-            || cropDraft || straightenPreparation || variant.recipe.crop.has_value() || variant.recipe.straightening.centidegrees();
+            || cropDraft || straightenPreparation || variant.recipe.crop.has_value()
+            || variant.recipe.straightening.centidegrees() || !variant.recipe.highlightsShadows.neutral();
         startPending();
     }
 
     void PhotoPreviewLoader::render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft,
-        bool straightenPreparation)
+        bool straightenPreparation, bool tonalDraft)
     {
         clear();
         decoded.recipe = recipe;
         decoded.cropDraft = cropDraft;
         decoded.straightenPreparation = straightenPreparation;
+        decoded.tonalDraft = tonalDraft;
         decoded.image = {};
         decoded.canonical.reset();
         pending_.emplace(Request { {}, std::move(decoded) });
@@ -651,6 +659,8 @@ namespace afterimage::frontend {
         std::shared_ptr<const imaging::ProfileInput> monitor;
         std::function<void()> navigationChanged;
         QPointF centre { .5, .5 };
+        struct DraftNavigation { QSize size; QPointF centre; bool zoomed; };
+        std::optional<DraftNavigation> draftNavigation;
         QPointF panStart;
         QPointF panCentre;
         bool zoomed {};
@@ -693,6 +703,7 @@ namespace afterimage::frontend {
     {
         discardInspection(true);
         display_->inspectionSource.reset();
+        display_->draftNavigation.reset();
         resetNavigation();
         setPreviewPixels(std::move(image), placeholder, std::move(canonical), std::move(input));
     }
@@ -714,10 +725,30 @@ namespace afterimage::frontend {
             source->linearInput = result.linearInput;
             display_->inspectionSource = std::move(source);
         }
-        if (!canInspect() || oldSize != compositionSize()) {
+        if (display_->draftNavigation && canInspect()
+            && display_->draftNavigation->size == compositionSize()) {
+            display_->zoomed = display_->draftNavigation->zoomed;
+            display_->centre = display_->draftNavigation->centre;
+        } else if (!canInspect() || oldSize != compositionSize()) {
             display_->zoomed = false;
             display_->centre = { .5, .5 };
         }
+        display_->draftNavigation.reset();
+        display_->panning = false;
+        if (display_->navigationChanged)
+            display_->navigationChanged();
+        setPreviewPixels(result.image, {}, result.canonical,
+            result.source ? result.source->inputProfile : std::nullopt);
+    }
+
+    void PhotoPreviewView::showTonalDraft(const PhotoPreviewResult& result)
+    {
+        if (!display_->draftNavigation)
+            display_->draftNavigation = DisplayState::DraftNavigation { compositionSize(),
+                display_->centre, display_->zoomed };
+        discardInspection(false);
+        display_->inspectionSource.reset();
+        display_->zoomed = false;
         display_->panning = false;
         if (display_->navigationChanged)
             display_->navigationChanged();
@@ -853,6 +884,8 @@ namespace afterimage::frontend {
             return straighteningDraftSize_;
         if (const auto& source = display_->inspectionSource)
             return source->compositionSize();
+        if (display_->draftNavigation)
+            return display_->draftNavigation->size;
         return crop_ ? cropSource_ : image_.size();
     }
 

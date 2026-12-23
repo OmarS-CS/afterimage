@@ -7,7 +7,7 @@
 | [Application](../src/application) | Library sessions, import planning, placement, recovery, and Asset metadata discovery |
 | [Persistence](../src/persistence) | SQLite connections, transactions, migrations, and repository queries |
 | [Composition](../src/bootstrap) | Library session creation and SQLite wiring |
-| [Imaging](../src/imaging) | Qt-free CPU white balance, exposure, master RGB tone curve, linear RGB histogram analysis, and bounded LibRaw adapter |
+| [Imaging](../src/imaging) | Qt-free CPU white balance, exposure, highlights/shadows, master RGB tone curve, linear RGB histogram analysis, and bounded LibRaw adapter |
 | [Frontend](../src/frontend) | Qt Widgets UI, image presentation, and JPEG export |
 
 The application owns catalog orchestration. A library session owns one SQLite connection and uses it from one thread at a time. The window disables other catalog access while workers borrow that session for import, relinking, or an edit save. Edit changes can continue on the same variant while its save runs. The window writes the latest pending recipe to that `VariantId` after a successful save and restores the last confirmed recipe if saving fails.

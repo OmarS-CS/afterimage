@@ -551,6 +551,61 @@ namespace afterimage::frontend {
         whiteBalance->setContentsMargins(0, 0, 0, 0);
         whiteBalanceControls_->setLayout(whiteBalance);
         assetLayout->addWidget(whiteBalanceControls_);
+        tonalControls_ = new QWidget(assetPane);
+        auto* tonalLayout = new QVBoxLayout(tonalControls_);
+        tonalLayout->setContentsMargins(0, 0, 0, 0);
+        const std::array<QString, 2> tonalNames { tr("Highlights"), tr("Shadows") };
+        const std::array<const char*, 2> tonalIds { "highlights", "shadows" };
+        tonalTimer_ = new QTimer(this);
+        tonalTimer_->setSingleShot(true);
+        tonalTimer_->setInterval(15);
+        connect(tonalTimer_, &QTimer::timeout, this, &MainWindow::updateTonalDraft);
+        for (std::size_t i = 0; i < tonalInputs_.size(); ++i) {
+            auto* line = new QHBoxLayout;
+            auto* label = new QLabel(tonalNames[i], tonalControls_);
+            auto* slider = tonalSliders_[i] = new QSlider(Qt::Horizontal, tonalControls_);
+            auto* input = tonalInputs_[i] = new QSpinBox(tonalControls_);
+            auto* reset = tonalResets_[i] = new QPushButton(tr("Reset"), tonalControls_);
+            const auto id = QString::fromLatin1(tonalIds[i]);
+            slider->setObjectName(id + QStringLiteral("Slider"));
+            input->setObjectName(id + QStringLiteral("Input"));
+            reset->setObjectName(id + QStringLiteral("Reset"));
+            slider->setAccessibleName(tonalNames[i]);
+            input->setAccessibleName(tonalNames[i]);
+            reset->setAccessibleName(tr("Reset %1").arg(tonalNames[i]));
+            slider->setRange(-100, 100);
+            slider->setSingleStep(1);
+            input->setRange(-100, 100);
+            input->setKeyboardTracking(false);
+            label->setBuddy(input);
+            line->addWidget(label);
+            line->addWidget(slider, 1);
+            line->addWidget(input);
+            line->addWidget(reset);
+            tonalLayout->addLayout(line);
+            connect(slider, &QSlider::sliderPressed, this, &MainWindow::beginTonalDraft);
+            connect(slider, &QSlider::sliderReleased, this, &MainWindow::finishTonalDraft);
+            connect(slider, &QSlider::valueChanged, this, [this, i](int value) {
+                const QSignalBlocker block(tonalInputs_[i]);
+                tonalInputs_[i]->setValue(value);
+                if (tonalDraftActive_) {
+                    if (!tonalTimer_->isActive())
+                        tonalTimer_->start();
+                }
+                else if (!tonalSliders_[i]->isSliderDown()) {
+                    changeHighlightsShadows();
+                }
+            });
+            connect(input, QOverload<int>::of(&QSpinBox::valueChanged), slider, &QSlider::setValue);
+            connect(reset, &QPushButton::clicked, this, [slider] { slider->setValue(0); });
+        }
+        tonalStatus_ = new QLabel(
+            tr("Reduced tonal draft. Histogram shows the committed composition."), tonalControls_);
+        tonalStatus_->setObjectName(QStringLiteral("tonalDraftStatus"));
+        tonalStatus_->setWordWrap(true);
+        tonalStatus_->hide();
+        tonalLayout->addWidget(tonalStatus_);
+        assetLayout->addWidget(tonalControls_);
         masterCurveButton_->setObjectName(QStringLiteral("masterToneCurve"));
         connect(masterCurveButton_, &QPushButton::clicked, this, &MainWindow::editMasterToneCurve);
         assetLayout->addWidget(masterCurveButton_, 0, Qt::AlignLeft);
@@ -1786,6 +1841,7 @@ namespace afterimage::frontend {
         previewLoader_->clear();
         clearCropDraft();
         clearStraighteningDraft();
+        clearTonalDraft();
         const auto preferred = editVariant_;
         refreshAfterSave_ = false;
         selectedRecipe_.reset();
@@ -1914,6 +1970,7 @@ namespace afterimage::frontend {
         previewLoader_->clear();
         clearCropDraft();
         clearStraighteningDraft();
+        clearTonalDraft();
         preview_.reset();
         editVariant_ = variant.key;
         savedRecipe_ = variant.recipe;
@@ -1981,8 +2038,19 @@ namespace afterimage::frontend {
             || result.interpretation != selectedInterpretation_) {
             return;
         }
+        if (result.tonalDraft) {
+            if (tonalDraftActive_ && preview_ && result.source == preview_->source) {
+                if (result.recipe.highlightsShadows
+                    != HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value()))
+                    tonalTimer_->start();
+                else if (!result.image.isNull())
+                    photoPreview_->showTonalDraft(result);
+            }
+            return;
+        }
         if (result.straightenPreparation) {
-            if (!straightenDraftActive_ || !result.complete || !preview_ || !selectedRecipe_) return;
+            if (!straightenDraftActive_ || !result.complete || !preview_ || !selectedRecipe_)
+                return;
             if (!result.canonical || !result.source || !preview_->source || !result.source->matchesFile(*preview_->source)) {
                 finishStraightening(false);
                 statusBar()->showMessage(tr("Could not prepare the straightening draft."), 8000);
@@ -2056,6 +2124,7 @@ namespace afterimage::frontend {
         }
         updateRelinkControl();
         preview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
+        tonalDraftShown_ = false;
         if (!preview_->image.isNull()) {
             if (preview_->proxy || (selectedRecipe_ && preview_->recipe == *selectedRecipe_)) {
                 photoPreview_->showPreview(*preview_);
@@ -2152,7 +2221,7 @@ namespace afterimage::frontend {
             exposureInput_->setValue(stops);
         }
         const bool geometryDraft = cropDraftActive_ || straightenDraftActive_;
-        const bool editable = selectedRecipe_ && !geometryDraft
+        const bool editable = selectedRecipe_ && !geometryDraft && !tonalDraftActive_
             && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
         variantSelector_->setEnabled(editVariant_ && !catalogBusy());
@@ -2166,9 +2235,9 @@ namespace afterimage::frontend {
         companionFallback_->setVisible(nativeFailed && preview_->companionAvailable);
         embeddedFallback_->setVisible(nativeFailed && preview_->embeddedAvailable);
         retryNativeRaw_->setVisible(rawMode && selectedInterpretation_.mode != RawSourceMode::Canonical);
-        companionFallback_->setEnabled(!catalogBusy() && !geometryDraft);
-        embeddedFallback_->setEnabled(!catalogBusy() && !geometryDraft);
-        retryNativeRaw_->setEnabled(!catalogBusy() && !geometryDraft);
+        companionFallback_->setEnabled(!catalogBusy() && !geometryDraft && !tonalDraftActive_);
+        embeddedFallback_->setEnabled(!catalogBusy() && !geometryDraft && !tonalDraftActive_);
+        retryNativeRaw_->setEnabled(!catalogBusy() && !geometryDraft && !tonalDraftActive_);
         rawSourceStatus_->setVisible(rawMode);
         if (rawMode) {
             QString source;
@@ -2196,6 +2265,21 @@ namespace afterimage::frontend {
         const auto gains = selectedRecipe_ ? selectedRecipe_->whiteBalance : RenderedRgbGains {};
         const std::array<int, 3> values { gains.red(), gains.green(), gains.blue() };
         const bool legacy = selectedRecipe_ && selectedRecipe_->version == RecipeVersion::Legacy;
+        const auto controls
+            = selectedRecipe_ ? selectedRecipe_->highlightsShadows : HighlightsShadows {};
+        const std::array<int, 2> tonalValues { controls.highlights(), controls.shadows() };
+        for (std::size_t i = 0; i < tonalInputs_.size(); ++i) {
+            if (!tonalDraftActive_ && !tonalSliders_[i]->isSliderDown()) {
+                const QSignalBlocker inputBlock(tonalInputs_[i]), sliderBlock(tonalSliders_[i]);
+                tonalInputs_[i]->setValue(tonalValues[i]);
+                tonalSliders_[i]->setValue(tonalValues[i]);
+            }
+            tonalSliders_[i]->setEnabled(editable || tonalDraftActive_);
+            tonalInputs_[i]->setEnabled(editable);
+            tonalResets_[i]->setEnabled(editable && tonalValues[i] != 0);
+        }
+        tonalControls_->setVisible(!geometryDraft);
+        tonalStatus_->setVisible(tonalDraftShown_);
         masterCurveButton_->setEnabled(editable && !legacy);
         masterCurveButton_->setToolTip(legacy ? tr("Recipe 1 keeps its original tone.")
                                              : QString {});
@@ -2217,16 +2301,16 @@ namespace afterimage::frontend {
         applyCropButton_->setEnabled(photoPreview_->draftCrop().has_value());
         cancelCropButton_->setVisible(cropDraftActive_);
         resetCropButton_->setVisible(!geometryDraft && selectedRecipe_ && selectedRecipe_->crop);
-        resetCropButton_->setEnabled(!catalogBusy() && !exportWorker_);
+        resetCropButton_->setEnabled(!catalogBusy() && !exportWorker_ && !tonalDraftActive_);
         rotationControls_->setVisible(!geometryDraft);
         rotateLeftButton_->setEnabled(previewMatchesEdit());
         rotateRightButton_->setEnabled(previewMatchesEdit());
         resetRotationButton_->setEnabled(selectedRecipe_ && selectedRecipe_->rotation != UserRotation::Identity
-            && !geometryDraft && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
+            && !geometryDraft && !tonalDraftActive_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
         straightenButton_->setVisible(!geometryDraft);
         straightenButton_->setEnabled(previewMatchesEdit());
         resetStraightenButton_->setVisible(!geometryDraft && selectedRecipe_ && selectedRecipe_->straightening.centidegrees());
-        resetStraightenButton_->setEnabled(!geometryDraft && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
+        resetStraightenButton_->setEnabled(!geometryDraft && !tonalDraftActive_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
         straightenControls_->setVisible(straightenDraftActive_);
         straightenSlider_->setEnabled(straightenBase_ != nullptr);
         straightenAngle_->setEnabled(straightenBase_ != nullptr);
@@ -2508,6 +2592,70 @@ namespace afterimage::frontend {
         }
     }
 
+    void MainWindow::beginTonalDraft()
+    {
+        if (!previewMatchesEdit())
+            return;
+        tonalDraftActive_ = true;
+        tonalDraftShown_ = true;
+        photoPreview_->showTonalDraft(*preview_);
+        updateEditControls();
+    }
+
+    void MainWindow::updateTonalDraft()
+    {
+        if (!tonalDraftActive_ || !preview_ || !selectedRecipe_ || previewLoader_->loading())
+            return;
+        auto recipe = *selectedRecipe_;
+        recipe.highlightsShadows
+            = HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value());
+        previewLoader_->render(*preview_, recipe, false, false, true);
+    }
+
+    void MainWindow::finishTonalDraft()
+    {
+        if (tonalDraftActive_) {
+            tonalTimer_->stop();
+            tonalDraftActive_ = false;
+            previewLoader_->clear();
+        }
+        if (selectedRecipe_
+            && selectedRecipe_->highlightsShadows
+                == HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value())) {
+            if (tonalDraftShown_ && preview_)
+                photoPreview_->showPreview(*preview_);
+            tonalDraftShown_ = false;
+            if (previewLoader_->loading())
+                showEditedPreview();
+            updateEditControls();
+        }
+        else {
+            changeHighlightsShadows();
+        }
+    }
+
+    void MainWindow::clearTonalDraft()
+    {
+        tonalDraftActive_ = false;
+        tonalDraftShown_ = false;
+        tonalTimer_->stop();
+        for (auto* slider : tonalSliders_) {
+            const QSignalBlocker block(slider);
+            slider->setSliderDown(false);
+        }
+    }
+
+    void MainWindow::changeHighlightsShadows()
+    {
+        if (!selectedRecipe_ || cropDraftActive_ || straightenDraftActive_ || tonalDraftActive_)
+            return;
+        auto recipe = *selectedRecipe_;
+        recipe.highlightsShadows
+            = HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value());
+        if (recipe != *selectedRecipe_)
+            applyRecipe(recipe);
+    }
+
     void MainWindow::changeRenderedRgbWhiteBalance()
     {
         if (!selectedRecipe_ || selectedRecipe_->version == RecipeVersion::Legacy) {
@@ -2631,7 +2779,8 @@ namespace afterimage::frontend {
             && !preview_->proxy && preview_->hasRaster()) {
             if ((preview_->incompatibleCrop && !selectedRecipe_->crop)
                 || (!preview_->interpretation.managesEncodedRgb() && !preview_->rawRaster
-                    && preview_->fullGeometry != (selectedRecipe_->crop.has_value() || selectedRecipe_->straightening.centidegrees() != 0))) {
+                    && preview_->fullGeometry != (selectedRecipe_->crop.has_value() || selectedRecipe_->straightening.centidegrees() != 0
+                        || !selectedRecipe_->highlightsShadows.neutral()))) {
                 previewLoader_->request(displayedAssets_,
                     Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ });
             }
@@ -2644,7 +2793,7 @@ namespace afterimage::frontend {
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
         return library_ && photo && editVariant_ && editVariant_->photoId == photo->photo.id()
-            && selectedRecipe_ && !cropDraftActive_ && !straightenDraftActive_ && !catalogBusy() && !exportWorker_
+            && selectedRecipe_ && !cropDraftActive_ && !straightenDraftActive_ && !tonalDraftActive_ && !catalogBusy() && !exportWorker_
             && !previewLoader_->loading()
             && preview_ && preview_->complete && preview_->source && !preview_->image.isNull()
             && !preview_->proxy && preview_->variant == editVariant_

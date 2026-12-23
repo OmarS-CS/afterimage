@@ -24,9 +24,13 @@ Recipes 3 and 4 apply three independent user-edit gains to floating-point linear
 
 The gains are rendered-RGB multipliers. LibRaw continues to use the same source interpretation, demosaic, and camera white-balance settings as recipe 2. A gain change to a recipe 2 photo upgrades it to recipe 3. Later gain edits preserve recipe 4 and its points. Recipe 1 retains its original rendition and exposure path, with the gain controls disabled.
 
+## Highlights and Shadows v1
+
+Independent signed integer controls adjust working RGB by a shared luminance-dependent gain after white balance and exposure. A four-stop smooth transition on either side of 0.18 controls the shadow and highlight response, with exact neutral identity. [Operator and qualification](highlights-shadows.md)
+
 ## Master point tone curve
 
-Recipe 4 defines a master RGB curve on the normalized linear `[0, 1]` domain after exposure. The same scalar function runs independently on red, green, and blue. Recipes 1 through 3 have effective identity curves. A curve edit promotes recipe 2 or 3 to recipe 4 and preserves exposure and gains. Recipe 1 retains its original rendition and its curve control stays disabled.
+Recipe 4 defines a master RGB curve on the normalized linear `[0, 1]` domain after exposure and optional highlights/shadows. The same scalar function runs independently on red, green, and blue. Recipes 1 through 3 have effective identity curves. A curve edit promotes recipe 2 or 3 to recipe 4 and preserves exposure and gains. Recipe 1 retains its original rendition and its curve control stays disabled.
 
 The **Master Tone Curve** dialog accepts pairs such as `0,0; 0.5,0.35; 1,1`. A curve has 2 to 16 points. Coordinates use integer thousandths and both axes range from 0 to 1. Inputs must start at 0, end at 1, and increase by at least 0.010. Outputs can rise, fall, or repeat. Each knot maps exactly to its stored output. The default `0,0;1,1` and any curve with every point on the diagonal return the input exactly, including values outside the domain.
 
@@ -36,7 +40,7 @@ Outside the domain the evaluator extends the endpoint line using that same final
 
 ## Histogram v1
 
-Histogram v1 measures uniformly binned high-precision linear RGB in the nominal `[0, 1]` range after white balance, exposure, and the tone curve, before display or export conversion. For native RAW and new ICC-managed JPEGs it measures the full-resolution ROMM RGB image before display downscaling. Migrated encoded variants retain their established preview sample grid. Histogram v1 uses three separate sets of 256 bins with 64-bit counts.
+Histogram v1 measures uniformly binned high-precision linear RGB in the nominal `[0, 1]` range after white balance, exposure, highlights and shadows, the tone curve and committed geometry, before display or export conversion. For native RAW and new ICC-managed JPEGs it measures the full-resolution ROMM RGB image before display downscaling. Migrated encoded variants retain their established preview sample grid. Histogram v1 uses three separate sets of 256 bins with 64-bit counts.
 
 - Finite values in `[0, 1)` go to `floor(value × 256)`. Zero goes to bin 0. Exactly one goes to bin 255.
 - Finite values below zero or above one increment their channel's under-range or over-range counter and stay out of the bins. The image totals count a pixel once in each applicable category, even if several channels are out of range.
@@ -55,7 +59,7 @@ The worker creates a unique temporary file in the destination directory, writes 
 
 ## Imaging roadmap
 
-The implemented order is source interpretation and orientation, rendered-RGB white balance, exposure, master point tone curve, crop, straightening with automatic trim, orthogonal user rotation, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline. [Crop v1](crop.md) · [Rotation v1](rotation.md) · [Straightening v1](straightening.md)
+The implemented order is source interpretation and orientation, rendered-RGB white balance, exposure, highlights and shadows, master point tone curve, crop, straightening with automatic trim, orthogonal user rotation, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline. [Crop v1](crop.md) · [Rotation v1](rotation.md) · [Straightening v1](straightening.md)
 
 Color Management v1 adds versioned encoded-color interpretation and destination transforms. The Library offers list and grid views, import review, and a persistent source-thumbnail cache. Library metadata filters use persisted camera, capture date, and flat keyword values. For RAW primaries, camera identity, capture time, and the four qualified capture settings prefer native RAW discovery. Library Details also resolves RAW lens identity with distinct provenance and an explicit unknown or ambiguous state. Read-only XMP sidecar discovery adds a descriptive metadata overlay with independent revision tracking. Managed ingestion preserves confirmed XMP with the owning image. The Library searches resolved descriptive metadata, supports manual collections, and orders Photos by capture date. The Library can refresh metadata for an explicit Photo selection in the background. [Batch metadata discovery](metadata-batch.md)
 

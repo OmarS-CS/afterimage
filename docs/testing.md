@@ -500,3 +500,21 @@ On both Windows Release architectures, `--straightening-check`, `--navigation-ge
 | Windows 7 SP1 x64, Windows 11 x64 Release binaries and Qt 5.15.19 | 214 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
 
 All six build/test configurations and the Windows 7 runtime checks completed successfully. The Windows 7 qualification repeated the Windows 11 x64 Release suite (216 tests passed) before staging the tested binaries. No dependency, compiler, SDK or platform support changes were required.
+
+## Non-destructive Highlights and Shadows v1
+
+The Qt-free tests cover the independent ROMM luminance reference, all integer adjustment values, exact neutral replay, signed input and operation ordering. Schema 24 migration and virtual-copy tests verify persistence and identity defaults. The Qt lifecycle fixture uses `--highlights-shadows-check` for draft and commit behavior, resets, catalog switching, failed persistence, stale source/export checks, native dimensions, histogram and thumbnail equality. The straightening reference fixture also includes nonneutral highlights and shadows.
+
+The Windows Release study uses `--highlights-shadows-study <source> <existing-output-directory> [--no-straightening]`. Isolated x64 and x86 runs passed on the Nikon D40, its native-size photographic JPEG and the high-ISO Canon SX100 RAW, with and without straightening as documented. Seven of eight final study cases met the provisional draft p95 target. Both Release builds also passed `--highlights-shadows-check` at 1×, 1.25×, 1.5× and 2× display scaling. [Operator, visual qualification and measurements](highlights-shadows.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 220 tests passed |
+| Windows 11 x86, MSVC v142, Release | 220 tests passed |
+| Windows 11 x64, MSVC v142, Debug | 220 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 220 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Release | 221 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Debug | 221 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 218 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+The initial complete matrix passed. After inspection of the draft color-conversion and fit paths, both Windows Release builds, Windows x64 Debug and Windows 7 were rebuilt or rerun for the final revision. Windows x86 Debug and both Ubuntu configurations had already tested that revision. All six final configurations and the final Windows 7 runtime checks passed. No dependency or platform configuration changes were required.

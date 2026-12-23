@@ -804,6 +804,14 @@ namespace afterimage {
                              "CHECK(straightening_v1 BETWEEN -4500 AND 4500); PRAGMA user_version = 23;");
         }
 
+        void migrateVersion23To24(SqliteDatabase& database)
+        {
+            database.execute("ALTER TABLE photo_variants ADD COLUMN highlights_v1 INTEGER NOT NULL DEFAULT 0 "
+                             "CHECK(highlights_v1 BETWEEN -100 AND 100);"
+                             "ALTER TABLE photo_variants ADD COLUMN shadows_v1 INTEGER NOT NULL DEFAULT 0 "
+                             "CHECK(shadows_v1 BETWEEN -100 AND 100); PRAGMA user_version = 24;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -856,7 +864,7 @@ namespace afterimage {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 22> schemas;
+                std::array<std::vector<SchemaObject>, 23> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -901,6 +909,8 @@ namespace afterimage {
                 schemas[20] = readSchema(reference);
                 migrateVersion22To23(reference);
                 schemas[21] = readSchema(reference);
+                migrateVersion23To24(reference);
+                schemas[22] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1061,6 +1071,9 @@ namespace afterimage {
             }
             if (version < 23) {
                 migrateVersion22To23(database);
+            }
+            if (version < 24) {
+                migrateVersion23To24(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);
