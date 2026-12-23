@@ -62,7 +62,7 @@ namespace afterimage::frontend {
 
     bool hasEffectiveEdit(const EditRecipe& recipe) noexcept
     {
-        return recipe.crop || recipe.exposure.tenths() != 0
+        return recipe.crop || recipe.rotation != UserRotation::Identity || recipe.straightening.centidegrees() != 0 || recipe.exposure.tenths() != 0
             || (usesGains(recipe) && !(recipe.whiteBalance == RenderedRgbGains { }))
             || usesNonIdentityCurve(recipe);
     }
@@ -84,6 +84,10 @@ namespace afterimage::frontend {
         }
         if (recipe.crop)
             serialized += ":crop:" + recipe.crop->toText();
+        if (recipe.rotation != UserRotation::Identity)
+            serialized += ":rotation:1:" + std::to_string(static_cast<int>(recipe.rotation));
+        if (recipe.straightening.centidegrees())
+            serialized += ":straightening:1:" + std::to_string(recipe.straightening.centidegrees());
         return hashText(serialized);
     }
 

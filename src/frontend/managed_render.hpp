@@ -4,10 +4,12 @@
 #include "imaging/raw_source.hpp"
 #include "imaging/rgb_histogram.hpp"
 #include "core/edit_recipe.hpp"
+#include "imaging/straightening.hpp"
 
 #include <QImage>
 
 namespace afterimage::frontend {
+    struct PhotoPreviewResult;
     struct WorkingPreview final {
         QSize size;
         std::vector<imaging::LinearRgb> pixels;
@@ -24,6 +26,13 @@ namespace afterimage::frontend {
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview,
         imaging::OutputTransformVersion outputVersion, bool measureHistogram = true);
+    [[nodiscard]] ManagedRenderResult renderStraightenedCompatibilityPhoto(QImage encoded,
+        bool linearInput, const EditRecipe& recipe, int maxEdge, bool retainPreview,
+        bool measureHistogram = true);
+    [[nodiscard]] ManagedRenderResult renderStraighteningDraft(const WorkingPreview& base,
+        QSize fullCrop, StraighteningAngle angle, UserRotation rotation);
+    [[nodiscard]] QImage qualifyStraighteningImage(const PhotoPreviewResult& source,
+        int edge, imaging::StraighteningKernel kernel, qint64* interpolationNs = nullptr);
     [[nodiscard]] QImage qualifyAhdThumbnailRows(QSize size,
         const imaging::QualificationRowReader& rows, const EditRecipe& recipe, int edge);
 
@@ -32,7 +41,6 @@ namespace afterimage::frontend {
     [[nodiscard]] QImage transformDisplay(QImage encoded, const imaging::IccTransform& transform);
     [[nodiscard]] QImage convertSourceThumbnail(
         QImage encoded, const imaging::ProfileInput& profile);
-    struct PhotoPreviewResult;
     [[nodiscard]] QImage renderEditedThumbnail(
         const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs = nullptr);
     [[nodiscard]] QImage renderPreviewRegion(const PhotoPreviewResult& source, QRect region,

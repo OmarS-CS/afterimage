@@ -45,12 +45,15 @@ namespace afterimage::frontend {
             result.incompatibleCrop = result.recipe.crop && result.hasRaster() && !result.cropMatches();
             if (result.incompatibleCrop)
                 return;
+            result.incompatibleStraightening = result.hasRaster() && result.recipe.straightening.centidegrees()
+                && result.compositionSize().isEmpty();
+            if (result.incompatibleStraightening) return;
             if (result.hasManagedRgb()) {
                 static const imaging::ProfileInput noProfile;
                 auto managed = renderManagedPhoto(result.raster,
                     result.embeddedProfile ? *result.embeddedProfile : noProfile,
-                    result.rawRaster.get(), result.recipe, maxPreviewEdge, true,
-                    outputVersion(result.interpretation), !result.cropDraft);
+                    result.rawRaster.get(), result.recipe, result.straightenPreparation ? 768 : maxPreviewEdge, true,
+                    outputVersion(result.interpretation), !result.cropDraft && !result.straightenPreparation);
                 result.image = std::move(managed.image);
                 result.canonical = std::move(managed.canonical);
                 if (result.source) {
@@ -58,15 +61,27 @@ namespace afterimage::frontend {
                 }
                 histogram = managed.histogram;
             }
+            else if (result.recipe.straightening.centidegrees()) {
+                auto managed = renderStraightenedCompatibilityPhoto(result.raster, result.linearInput,
+                    result.recipe, maxPreviewEdge, true, !result.cropDraft);
+                result.image = std::move(managed.image);
+                result.canonical = std::move(managed.canonical);
+                histogram = managed.histogram;
+            }
             else {
                 result.image
                     = renderPhoto(result.raster, result.linearInput, result.recipe,
-                        result.cropDraft ? nullptr : &histogram);
+                        result.cropDraft || result.straightenPreparation ? nullptr : &histogram);
                 if (result.fullGeometry
                     && std::max(result.image.width(), result.image.height()) > maxPreviewEdge) {
                     auto size = result.image.size().scaled(maxPreviewEdge, maxPreviewEdge, Qt::KeepAspectRatio);
                     result.image = result.image.scaled(size.expandedTo({ 1, 1 }),
                         Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                }
+                if (result.straightenPreparation && !result.image.isNull()) {
+                    auto reduced = renderManagedPhoto(result.image, {}, nullptr, {}, 768, true,
+                        imaging::OutputTransformVersion::IccV1, false);
+                    result.canonical = std::move(reduced.canonical);
                 }
             }
             result.histogram = result.image.isNull() ? imaging::RgbHistogram {} : histogram;
@@ -521,6 +536,7 @@ namespace afterimage::frontend {
     PhotoPreviewLoader::PhotoPreviewLoader(Completion completion, QObject* parent)
         : QObject { parent }, completion_ { std::move(completion) }
     {
+        setObjectName(QStringLiteral("photoPreviewLoader"));
     }
 
     PhotoPreviewLoader::~PhotoPreviewLoader()
@@ -531,7 +547,8 @@ namespace afterimage::frontend {
         }
     }
 
-    void PhotoPreviewLoader::request(std::vector<Asset> assets, const Variant& variant, bool cropDraft)
+    void PhotoPreviewLoader::request(std::vector<Asset> assets, const Variant& variant, bool cropDraft,
+        bool straightenPreparation)
     {
         clear();
         pending_.emplace(Request { std::move(assets), {} });
@@ -539,16 +556,19 @@ namespace afterimage::frontend {
         pending_->decoded.recipe = variant.recipe;
         pending_->decoded.interpretation = variant.source;
         pending_->decoded.cropDraft = cropDraft;
+        pending_->decoded.straightenPreparation = straightenPreparation;
         pending_->decoded.fullGeometry = variant.source.managesEncodedRgb()
-            || cropDraft || variant.recipe.crop.has_value();
+            || cropDraft || straightenPreparation || variant.recipe.crop.has_value() || variant.recipe.straightening.centidegrees();
         startPending();
     }
 
-    void PhotoPreviewLoader::render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft)
+    void PhotoPreviewLoader::render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft,
+        bool straightenPreparation)
     {
         clear();
         decoded.recipe = recipe;
         decoded.cropDraft = cropDraft;
+        decoded.straightenPreparation = straightenPreparation;
         decoded.image = {};
         decoded.canonical.reset();
         pending_.emplace(Request { {}, std::move(decoded) });
@@ -569,6 +589,8 @@ namespace afterimage::frontend {
         if (active_ || !pending_) {
             return;
         }
+        if (!pending_->assets.empty())
+            ++sourceLoadCount_;
         const auto result = std::make_shared<PhotoPreviewResult>(std::move(pending_->decoded));
         auto* worker = QThread::create([this, assets = std::move(pending_->assets), result] {
             try {
@@ -827,13 +849,10 @@ namespace afterimage::frontend {
 
     QSize PhotoPreviewView::compositionSize() const
     {
-        if (const auto& source = display_->inspectionSource) {
-            if (source->recipe.crop) {
-                const auto crop = source->recipe.crop->edges();
-                return { crop.right - crop.left, crop.bottom - crop.top };
-            }
-            return source->fullRasterSize();
-        }
+        if (straighteningGuides_ && !straighteningDraftSize_.isEmpty())
+            return straighteningDraftSize_;
+        if (const auto& source = display_->inspectionSource)
+            return source->compositionSize();
         return crop_ ? cropSource_ : image_.size();
     }
 
@@ -1059,10 +1078,12 @@ namespace afterimage::frontend {
         worker->start();
     }
 
-    void PhotoPreviewView::showCrop(QSize source, CropEdges edges)
+    void PhotoPreviewView::showCrop(QSize source, CropEdges edges, StraighteningAngle angle, bool swapped)
     {
         resetNavigation();
         cropSource_ = source;
+        cropStraightening_ = angle;
+        cropSwapped_ = swapped;
         crop_ = edges;
         cropDrag_.reset();
         setCursor(Qt::CrossCursor);
@@ -1078,6 +1099,7 @@ namespace afterimage::frontend {
             resetNavigation();
         crop_.reset();
         cropSource_ = {};
+        cropStraightening_ = StraighteningAngle {};
         cropDrag_.reset();
         unsetCursor();
         update();
@@ -1102,6 +1124,12 @@ namespace afterimage::frontend {
     {
         if (!crop_ || *crop_ == edges || !edges.fits(cropSource_.width(), cropSource_.height()))
             return;
+        auto size = QSize(edges.right-edges.left, edges.bottom-edges.top);
+        if (cropSwapped_) size.transpose();
+        if (cropStraightening_.centidegrees() && !straighteningGeometry(size.width(), size.height(), cropStraightening_)) {
+            if (cropChanged_) cropChanged_();
+            return;
+        }
         crop_ = edges;
         update();
         if (cropChanged_)
@@ -1115,6 +1143,13 @@ namespace afterimage::frontend {
         const auto y = image.height() / cropSource_.height();
         return { image.x() + crop_->left * x, image.y() + crop_->top * y,
             (crop_->right - crop_->left) * x, (crop_->bottom - crop_->top) * y };
+    }
+
+    void PhotoPreviewView::setStraighteningGuides(bool enabled, QSize composition)
+    {
+        straighteningGuides_ = enabled;
+        straighteningDraftSize_ = enabled ? composition : QSize {};
+        update();
     }
 
     QPoint PhotoPreviewView::sourceEdge(QPointF point) const
@@ -1280,9 +1315,37 @@ namespace afterimage::frontend {
                 painter.drawRect(bounds);
                 painter.setPen(QPen(Qt::white, 1));
                 painter.drawRect(bounds);
+                if (cropStraightening_.centidegrees()) {
+                    const QSize displayed(crop_->right-crop_->left, crop_->bottom-crop_->top);
+                    const auto input = cropSwapped_ ? displayed.transposed() : displayed;
+                    const auto geometry = straighteningGeometry(input.width(), input.height(), cropStraightening_);
+                    if (geometry) {
+                        const QSize output = cropSwapped_ ? QSize(geometry->height, geometry->width)
+                                                          : QSize(geometry->width, geometry->height);
+                        QPolygonF retained;
+                        for (const auto corner : { QPointF(-output.width()/2.0,-output.height()/2.0),
+                                 QPointF(output.width()/2.0,-output.height()/2.0), QPointF(output.width()/2.0,output.height()/2.0),
+                                 QPointF(-output.width()/2.0,output.height()/2.0) }) {
+                            const auto x = geometry->cosine*corner.x()+geometry->sine*corner.y();
+                            const auto y = -geometry->sine*corner.x()+geometry->cosine*corner.y();
+                            retained << bounds.center()+QPointF(x*bounds.width()/displayed.width(),y*bounds.height()/displayed.height());
+                        }
+                        painter.setPen(QPen(QColor(255, 210, 80), 2, Qt::DashLine));
+                        painter.drawPolygon(retained);
+                    }
+                }
                 for (const auto& corner : { bounds.topLeft(), bounds.topRight(),
                          bounds.bottomLeft(), bounds.bottomRight() }) {
                     painter.fillRect(QRectF(corner - QPointF(3, 3), QSizeF(6, 6)), Qt::white);
+                }
+            }
+            if (straighteningGuides_) {
+                painter.setPen(QPen(QColor(255,255,255,190),1,Qt::DashLine));
+                for (int i = 1; i < 4; ++i) {
+                    const auto x = target.left()+target.width()*i/4;
+                    const auto y = target.top()+target.height()*i/4;
+                    painter.drawLine(QPointF(x,target.top()),QPointF(x,target.bottom()));
+                    painter.drawLine(QPointF(target.left(),y),QPointF(target.right(),y));
                 }
             }
         }

@@ -9,6 +9,7 @@
 #include "photo_edit.hpp"
 #include "photo_histogram_view.hpp"
 #include "photo_preview.hpp"
+#include "managed_render.hpp"
 #include "thumbnail_delegate.hpp"
 #include "qt_path.hpp"
 #include "core/photo_file_type.hpp"
@@ -42,6 +43,7 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QSpinBox>
+#include <QSlider>
 #include <QThread>
 #include <QSplitter>
 #include <QTimer>
@@ -333,8 +335,85 @@ namespace afterimage::frontend {
         cropControls->addWidget(applyCropButton_);
         cropControls->addWidget(cancelCropButton_);
         cropControls->addWidget(resetCropButton_);
+        rotationControls_ = new QWidget(assetPane);
+        auto* rotationLayout = new QHBoxLayout(rotationControls_);
+        rotationLayout->setContentsMargins(0, 0, 0, 0);
+        rotateLeftButton_ = new QPushButton(tr("Rotate Left"), rotationControls_);
+        rotateRightButton_ = new QPushButton(tr("Rotate Right"), rotationControls_);
+        resetRotationButton_ = new QPushButton(tr("Reset Rotation"), rotationControls_);
+        rotateLeftButton_->setObjectName(QStringLiteral("rotateLeft"));
+        rotateRightButton_->setObjectName(QStringLiteral("rotateRight"));
+        resetRotationButton_->setObjectName(QStringLiteral("resetRotation"));
+        rotationLayout->addWidget(rotateLeftButton_);
+        rotationLayout->addWidget(rotateRightButton_);
+        rotationLayout->addWidget(resetRotationButton_);
+        cropControls->addWidget(rotationControls_);
+        straightenButton_ = new QPushButton(tr("Straighten…"), assetPane);
+        resetStraightenButton_ = new QPushButton(tr("Reset Straightening"), assetPane);
+        straightenButton_->setObjectName(QStringLiteral("beginStraightening"));
+        resetStraightenButton_->setObjectName(QStringLiteral("resetStraightening"));
+        cropControls->addWidget(straightenButton_);
+        cropControls->addWidget(resetStraightenButton_);
         cropControls->addStretch(1);
         assetLayout->addLayout(cropControls);
+        straightenControls_ = new QWidget(assetPane);
+        auto* straightenLayout = new QVBoxLayout(straightenControls_);
+        straightenLayout->setContentsMargins(0,0,0,0);
+        auto* angleLayout = new QHBoxLayout;
+        auto* angleLabel = new QLabel(tr("Angle"), straightenControls_);
+        straightenSlider_ = new QSlider(Qt::Horizontal, straightenControls_);
+        straightenSlider_->setObjectName(QStringLiteral("straighteningSlider"));
+        straightenSlider_->setRange(-4500,4500);
+        straightenSlider_->setSingleStep(1);
+        straightenSlider_->setAccessibleName(tr("Straightening angle in centidegrees"));
+        straightenAngle_ = new QDoubleSpinBox(straightenControls_);
+        straightenAngle_->setObjectName(QStringLiteral("straighteningAngle"));
+        straightenAngle_->setRange(-45,45);
+        straightenAngle_->setDecimals(2);
+        straightenAngle_->setSingleStep(0.01);
+        straightenAngle_->setKeyboardTracking(false);
+        straightenAngle_->setSuffix(tr("°"));
+        angleLabel->setBuddy(straightenAngle_);
+        applyStraightenButton_ = new QPushButton(tr("Apply Straightening"), straightenControls_);
+        applyStraightenButton_->setObjectName(QStringLiteral("applyStraightening"));
+        auto* cancelStraighten = new QPushButton(tr("Cancel"), straightenControls_);
+        cancelStraighten->setObjectName(QStringLiteral("cancelStraightening"));
+        angleLayout->addWidget(angleLabel);
+        angleLayout->addWidget(straightenSlider_, 1);
+        angleLayout->addWidget(straightenAngle_);
+        angleLayout->addWidget(applyStraightenButton_);
+        angleLayout->addWidget(cancelStraighten);
+        straightenLayout->addLayout(angleLayout);
+        straightenStatus_ = new QLabel(straightenControls_);
+        straightenStatus_->setWordWrap(true);
+        straightenLayout->addWidget(straightenStatus_);
+        assetLayout->addWidget(straightenControls_);
+        straightenControls_->hide();
+        straightenTimer_ = new QTimer(this);
+        straightenTimer_->setSingleShot(true);
+        straightenTimer_->setInterval(40);
+        connect(straightenTimer_, &QTimer::timeout, this, &MainWindow::updateStraighteningDraft);
+        connect(straightenButton_, &QPushButton::clicked, this, &MainWindow::beginStraightening);
+        connect(resetStraightenButton_, &QPushButton::clicked, this, &MainWindow::resetStraightening);
+        connect(applyStraightenButton_, &QPushButton::clicked, this, [this] { finishStraightening(true); });
+        connect(cancelStraighten, &QPushButton::clicked, this, [this] { finishStraightening(false); });
+        connect(straightenSlider_, &QSlider::valueChanged, this, [this](int value) {
+            const QSignalBlocker block(straightenAngle_);
+            straightenAngle_->setValue(value / 100.0);
+            applyStraightenButton_->setEnabled(false);
+            if (straightenDraftActive_) straightenTimer_->start();
+        });
+        connect(straightenAngle_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this](double value) { straightenSlider_->setValue(qRound(value*100)); });
+        connect(rotateLeftButton_, &QPushButton::clicked, this, [this] {
+            if (selectedRecipe_) changeRotation(turn(selectedRecipe_->rotation, -1));
+        });
+        connect(rotateRightButton_, &QPushButton::clicked, this, [this] {
+            if (selectedRecipe_) changeRotation(turn(selectedRecipe_->rotation, 1));
+        });
+        connect(resetRotationButton_, &QPushButton::clicked, this, [this] {
+            changeRotation(UserRotation::Identity);
+        });
         cropStatus_ = new QLabel(assetPane);
         cropStatus_->setWordWrap(true);
         assetLayout->addWidget(cropStatus_);
@@ -357,9 +436,9 @@ namespace afterimage::frontend {
             cropEdgeInputs_[i] = input;
             label->setBuddy(input);
             input->setObjectName(edgeNames[i]);
-            input->setAccessibleName(tr("%1 crop edge in source pixels").arg(edgeLabels[i]));
-            input->setToolTip(i < 2 ? tr("Inclusive source pixel edge")
-                                    : tr("Exclusive source pixel edge"));
+            input->setAccessibleName(tr("%1 crop edge in displayed image pixels").arg(edgeLabels[i]));
+            input->setToolTip(i < 2 ? tr("Inclusive displayed image pixel edge")
+                                    : tr("Exclusive displayed image pixel edge"));
             input->setSingleStep(1);
             input->setKeyboardTracking(false);
             input->setCorrectionMode(QAbstractSpinBox::CorrectToPreviousValue);
@@ -1706,6 +1785,7 @@ namespace afterimage::frontend {
         }
         previewLoader_->clear();
         clearCropDraft();
+        clearStraighteningDraft();
         const auto preferred = editVariant_;
         refreshAfterSave_ = false;
         selectedRecipe_.reset();
@@ -1833,6 +1913,7 @@ namespace afterimage::frontend {
     {
         previewLoader_->clear();
         clearCropDraft();
+        clearStraighteningDraft();
         preview_.reset();
         editVariant_ = variant.key;
         savedRecipe_ = variant.recipe;
@@ -1900,6 +1981,18 @@ namespace afterimage::frontend {
             || result.interpretation != selectedInterpretation_) {
             return;
         }
+        if (result.straightenPreparation) {
+            if (!straightenDraftActive_ || !result.complete || !preview_ || !selectedRecipe_) return;
+            if (!result.canonical || !result.source || !preview_->source || !result.source->matchesFile(*preview_->source)) {
+                finishStraightening(false);
+                statusBar()->showMessage(tr("Could not prepare the straightening draft."), 8000);
+                return;
+            }
+            straightenBase_ = std::make_unique<PhotoPreviewResult>(std::move(result));
+            updateStraighteningDraft();
+            updateEditControls();
+            return;
+        }
         if (result.cropDraft) {
             if (!cropDraftActive_ || !preview_ || !selectedRecipe_ || !result.complete)
                 return;
@@ -1911,8 +2004,11 @@ namespace afterimage::frontend {
             }
             photoPreview_->showPreview(result);
             const auto size = result.fullRasterSize();
-            photoPreview_->showCrop(size, selectedRecipe_->crop ? selectedRecipe_->crop->edges()
-                : CropEdges { 0, 0, size.width(), size.height() });
+            const auto rotation = selectedRecipe_->rotation;
+            const auto edges = selectedRecipe_->crop ? selectedRecipe_->crop->edges()
+                : CropEdges { 0, 0, size.width(), size.height() };
+            photoPreview_->showCrop(swapsAxes(rotation) ? size.transposed() : size,
+                rotateEdges(edges, size.width(), size.height(), rotation), selectedRecipe_->straightening, swapsAxes(rotation));
             if (!preview_->fullGeometry)
                 cropSourcePreview_ = std::make_unique<PhotoPreviewResult>(std::move(result));
             updateEditControls();
@@ -1975,6 +2071,10 @@ namespace afterimage::frontend {
         photoHistogram_->showHistogram({});
         if (preview_->incompatibleCrop) {
             photoPreview_->showPreview({}, tr("Saved crop does not match this source. Reset Crop to continue."));
+            return;
+        }
+        if (preview_->incompatibleStraightening) {
+            photoPreview_->showPreview({}, tr("This source or crop cannot support the saved angle. Reset Straightening to continue."));
             return;
         }
         if (!preview_->raster.isNull()) {
@@ -2051,7 +2151,8 @@ namespace afterimage::frontend {
         if (exposureInput_->value() != stops) {
             exposureInput_->setValue(stops);
         }
-        const bool editable = selectedRecipe_ && !cropDraftActive_
+        const bool geometryDraft = cropDraftActive_ || straightenDraftActive_;
+        const bool editable = selectedRecipe_ && !geometryDraft
             && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
         variantSelector_->setEnabled(editVariant_ && !catalogBusy());
@@ -2065,9 +2166,9 @@ namespace afterimage::frontend {
         companionFallback_->setVisible(nativeFailed && preview_->companionAvailable);
         embeddedFallback_->setVisible(nativeFailed && preview_->embeddedAvailable);
         retryNativeRaw_->setVisible(rawMode && selectedInterpretation_.mode != RawSourceMode::Canonical);
-        companionFallback_->setEnabled(!catalogBusy() && !cropDraftActive_);
-        embeddedFallback_->setEnabled(!catalogBusy() && !cropDraftActive_);
-        retryNativeRaw_->setEnabled(!catalogBusy() && !cropDraftActive_);
+        companionFallback_->setEnabled(!catalogBusy() && !geometryDraft);
+        embeddedFallback_->setEnabled(!catalogBusy() && !geometryDraft);
+        retryNativeRaw_->setEnabled(!catalogBusy() && !geometryDraft);
         rawSourceStatus_->setVisible(rawMode);
         if (rawMode) {
             QString source;
@@ -2111,21 +2212,35 @@ namespace afterimage::frontend {
         jpegResizeEdge_->setEnabled(editable);
         exportJpegButton_->setEnabled(previewMatchesEdit());
         cropButton_->setEnabled(previewMatchesEdit());
-        cropButton_->setVisible(!cropDraftActive_);
+        cropButton_->setVisible(!geometryDraft);
         applyCropButton_->setVisible(cropDraftActive_);
         applyCropButton_->setEnabled(photoPreview_->draftCrop().has_value());
         cancelCropButton_->setVisible(cropDraftActive_);
-        resetCropButton_->setVisible(!cropDraftActive_ && selectedRecipe_ && selectedRecipe_->crop);
+        resetCropButton_->setVisible(!geometryDraft && selectedRecipe_ && selectedRecipe_->crop);
         resetCropButton_->setEnabled(!catalogBusy() && !exportWorker_);
+        rotationControls_->setVisible(!geometryDraft);
+        rotateLeftButton_->setEnabled(previewMatchesEdit());
+        rotateRightButton_->setEnabled(previewMatchesEdit());
+        resetRotationButton_->setEnabled(selectedRecipe_ && selectedRecipe_->rotation != UserRotation::Identity
+            && !geometryDraft && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
+        straightenButton_->setVisible(!geometryDraft);
+        straightenButton_->setEnabled(previewMatchesEdit());
+        resetStraightenButton_->setVisible(!geometryDraft && selectedRecipe_ && selectedRecipe_->straightening.centidegrees());
+        resetStraightenButton_->setEnabled(!geometryDraft && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
+        straightenControls_->setVisible(straightenDraftActive_);
+        straightenSlider_->setEnabled(straightenBase_ != nullptr);
+        straightenAngle_->setEnabled(straightenBase_ != nullptr);
         cropStatus_->setVisible(cropDraftActive_);
-        whiteBalanceControls_->setVisible(!cropDraftActive_);
-        masterCurveButton_->setVisible(!cropDraftActive_);
-        exportOptionsControls_->setVisible(!cropDraftActive_);
-        assetList_->setVisible(!cropDraftActive_);
-        relinkAssetButton_->setVisible(!cropDraftActive_);
+        whiteBalanceControls_->setVisible(!geometryDraft);
+        masterCurveButton_->setVisible(!geometryDraft);
+        exportOptionsControls_->setVisible(!geometryDraft);
+        assetList_->setVisible(!geometryDraft);
+        relinkAssetButton_->setVisible(!geometryDraft);
         if (cropDraftActive_) {
             cropStatus_->setText(photoPreview_->draftCrop()
-                    ? tr("Drag the crop or edit its pixel edges. Histogram shows the committed composition.")
+                    ? (selectedRecipe_ && selectedRecipe_->straightening.centidegrees()
+                        ? tr("Dashed outline shows the straightening trim. Histogram shows the committed composition.")
+                        : tr("Drag the crop or edit its pixel edges. Histogram shows the committed composition."))
                     : tr("Preparing the full image. Histogram shows the committed composition."));
         }
     }
@@ -2162,9 +2277,10 @@ namespace afterimage::frontend {
             return;
         cropDraftActive_ = true;
         photoPreview_->resetNavigation();
-        if (selectedRecipe_->crop) {
+        if (selectedRecipe_->crop || selectedRecipe_->straightening.centidegrees()) {
             auto full = *selectedRecipe_;
             full.crop.reset();
+            full.straightening = StraighteningAngle {};
             photoPreview_->showPreview({}, tr("Preparing the full image for cropping…"));
             previewLoader_->render(*preview_, std::move(full), true);
         }
@@ -2175,7 +2291,8 @@ namespace afterimage::frontend {
         }
         else {
             const auto size = preview_->fullRasterSize();
-            photoPreview_->showCrop(size, { 0, 0, size.width(), size.height() });
+            const auto rotated = swapsAxes(selectedRecipe_->rotation) ? size.transposed() : size;
+            photoPreview_->showCrop(rotated, { 0, 0, rotated.width(), rotated.height() });
         }
         updateEditControls();
         if (photoPreview_->draftCrop())
@@ -2214,7 +2331,9 @@ namespace afterimage::frontend {
             const auto& reference = fullPreview ? *fullPreview : *preview_;
             const auto size = reference.fullRasterSize();
             const auto& source = *reference.source;
-            recipe.crop = Crop::forSource(*draft, size.width(), size.height(), source.asset,
+            const auto displayed = swapsAxes(recipe.rotation) ? size.transposed() : size;
+            const auto edges = rotateEdges(*draft, displayed.width(), displayed.height(), inverse(recipe.rotation));
+            recipe.crop = Crop::forSource(edges, size.width(), size.height(), source.asset,
                 source.contentHash, source.interpretation);
             if (recipe != *selectedRecipe_) {
                 if (fullPreview)
@@ -2231,12 +2350,153 @@ namespace afterimage::frontend {
 
     void MainWindow::resetCrop()
     {
-        if (!selectedRecipe_ || !selectedRecipe_->crop || cropDraftActive_ || catalogBusy())
+        if (!selectedRecipe_ || !selectedRecipe_->crop || cropDraftActive_ || straightenDraftActive_ || catalogBusy())
             return;
         auto recipe = *selectedRecipe_;
         recipe.crop.reset();
+        if (preview_ && recipe.straightening.centidegrees()) {
+            const auto full = preview_->fullRasterSize();
+            if (!straighteningGeometry(full.width(), full.height(), recipe.straightening)) {
+                statusBar()->showMessage(tr("Reset Straightening before resetting this crop."), 8000);
+                return;
+            }
+        }
         applyRecipe(std::move(recipe));
         fitPreviewButton_->setFocus(Qt::OtherFocusReason);
+    }
+
+    void MainWindow::changeRotation(UserRotation rotation)
+    {
+        if (!selectedRecipe_ || selectedRecipe_->rotation == rotation || cropDraftActive_ || straightenDraftActive_
+            || catalogBusy() || exportWorker_ || !validRotation(rotation))
+            return;
+        auto recipe = *selectedRecipe_;
+        recipe.rotation = rotation;
+        photoPreview_->resetNavigation();
+        applyRecipe(std::move(recipe));
+    }
+
+    void MainWindow::beginStraightening()
+    {
+        if (!previewMatchesEdit())
+            return;
+        straightenDraftActive_ = true;
+        photoPreview_->resetNavigation();
+        photoPreview_->showPreview({}, tr("Preparing straightening draft…"));
+        photoPreview_->setStraighteningGuides(true);
+        {
+            const QSignalBlocker sliderBlock(straightenSlider_);
+            const QSignalBlocker angleBlock(straightenAngle_);
+            straightenSlider_->setValue(selectedRecipe_->straightening.centidegrees());
+            straightenAngle_->setValue(selectedRecipe_->straightening.centidegrees() / 100.0);
+        }
+        applyStraightenButton_->setEnabled(false);
+        straightenStatus_->setText(
+            tr("Preparing reduced draft. Histogram shows the committed composition."));
+        if (preview_->canonical && !selectedRecipe_->straightening.centidegrees()
+            && selectedRecipe_->rotation == UserRotation::Identity) {
+            straightenBase_ = std::make_unique<PhotoPreviewResult>(*preview_);
+            updateStraighteningDraft();
+        }
+        else {
+            auto base = *selectedRecipe_;
+            base.straightening = StraighteningAngle {};
+            base.rotation = UserRotation::Identity;
+            if (!preview_->rawRaster && !preview_->fullGeometry && !preview_->decodedAtNativeSize)
+                previewLoader_->request(displayedAssets_,
+                    Variant { *editVariant_, 0, base, selectedInterpretation_ }, false, true);
+            else {
+                auto decoded = *preview_;
+                decoded.fullGeometry = true;
+                previewLoader_->render(std::move(decoded), base, false, true);
+            }
+        }
+        updateEditControls();
+    }
+
+    void MainWindow::updateStraighteningDraft()
+    {
+        if (!straightenDraftActive_ || !straightenBase_ || !selectedRecipe_)
+            return;
+        const StraighteningAngle angle(straightenSlider_->value());
+        const auto size = straightenBase_->retainedSize();
+        const auto geometry = straighteningGeometry(size.width(), size.height(), angle);
+        if (!geometry) {
+            photoPreview_->showPreview(
+                {}, tr("This angle and crop leave no fully covered output."));
+            straightenStatus_->setText(tr("Choose a smaller angle or a larger crop. Histogram "
+                                          "shows the committed composition."));
+            applyStraightenButton_->setEnabled(false);
+            return;
+        }
+        try {
+            auto draft = renderStraighteningDraft(
+                *straightenBase_->canonical, size, angle, selectedRecipe_->rotation);
+            if (draft.image.isNull())
+                throw std::runtime_error("Draft render unavailable");
+            photoPreview_->showPreview(std::move(draft.image), {}, std::move(draft.canonical));
+            const bool swapped = swapsAxes(selectedRecipe_->rotation);
+            photoPreview_->setStraighteningGuides(true,
+                swapped ? QSize(geometry->height, geometry->width)
+                        : QSize(geometry->width, geometry->height));
+            straightenStatus_->setText(tr(
+                "Reduced draft, final size %1 x %2 px. Histogram shows the committed composition.")
+                                           .arg(swapped ? geometry->height : geometry->width)
+                                           .arg(swapped ? geometry->width : geometry->height));
+            applyStraightenButton_->setEnabled(true);
+        }
+        catch (const std::exception&) {
+            straightenStatus_->setText(
+                tr("Could not render the reduced draft. Cancel or choose another angle."));
+            applyStraightenButton_->setEnabled(false);
+        }
+    }
+
+    void MainWindow::finishStraightening(bool apply)
+    {
+        if (!straightenDraftActive_ || !preview_ || !selectedRecipe_)
+            return;
+        if (apply && (!straightenBase_ || !applyStraightenButton_->isEnabled()))
+            return;
+        const StraighteningAngle angle(straightenSlider_->value());
+        if (apply) {
+            const auto size = straightenBase_->retainedSize();
+            if (!straighteningGeometry(size.width(), size.height(), angle))
+                return;
+        }
+        auto base = std::move(straightenBase_);
+        previewLoader_->clear();
+        clearStraighteningDraft();
+        photoPreview_->resetNavigation();
+        photoPreview_->showPreview(*preview_);
+        if (apply && angle != selectedRecipe_->straightening) {
+            auto recipe = *selectedRecipe_;
+            recipe.straightening = angle;
+            if (base && !preview_->fullGeometry && !preview_->rawRaster)
+                preview_ = std::move(base);
+            applyRecipe(std::move(recipe));
+        }
+        updateEditControls();
+        fitPreviewButton_->setFocus(Qt::OtherFocusReason);
+    }
+
+    void MainWindow::clearStraighteningDraft()
+    {
+        straightenDraftActive_ = false;
+        straightenTimer_->stop();
+        straightenBase_.reset();
+        photoPreview_->setStraighteningGuides(false);
+    }
+
+    void MainWindow::resetStraightening()
+    {
+        if (!selectedRecipe_ || !selectedRecipe_->straightening.centidegrees() || cropDraftActive_
+            || straightenDraftActive_ || catalogBusy() || exportWorker_)
+            return;
+        auto recipe = *selectedRecipe_;
+        recipe.straightening = StraighteningAngle {};
+        photoPreview_->resetNavigation();
+        applyRecipe(std::move(recipe));
     }
 
     void MainWindow::changeExposure(double stops)
@@ -2371,7 +2631,7 @@ namespace afterimage::frontend {
             && !preview_->proxy && preview_->hasRaster()) {
             if ((preview_->incompatibleCrop && !selectedRecipe_->crop)
                 || (!preview_->interpretation.managesEncodedRgb() && !preview_->rawRaster
-                    && preview_->fullGeometry != selectedRecipe_->crop.has_value())) {
+                    && preview_->fullGeometry != (selectedRecipe_->crop.has_value() || selectedRecipe_->straightening.centidegrees() != 0))) {
                 previewLoader_->request(displayedAssets_,
                     Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ });
             }
@@ -2384,7 +2644,7 @@ namespace afterimage::frontend {
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
         return library_ && photo && editVariant_ && editVariant_->photoId == photo->photo.id()
-            && selectedRecipe_ && !cropDraftActive_ && !catalogBusy() && !exportWorker_
+            && selectedRecipe_ && !cropDraftActive_ && !straightenDraftActive_ && !catalogBusy() && !exportWorker_
             && !previewLoader_->loading()
             && preview_ && preview_->complete && preview_->source && !preview_->image.isNull()
             && !preview_->proxy && preview_->variant == editVariant_

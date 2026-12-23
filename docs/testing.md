@@ -465,3 +465,38 @@ The isolated `--crop-study` and `--navigation-geometry` runs exercise the precis
 | Windows 7 SP1 x64, using the tested Windows 11 x64 Release binaries and Qt 5.15.19 | 210 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed on the final runtime sweep |
 
 The initial Windows x64 Release sweep exposed a viewport-dependent assumption in the lifecycle fixture. A second drag could produce slightly different source edges after a layout change. The test now compares Apply with the actual draft immediately before committing it. All six build configurations passed with the corrected test. The first Windows 7 run passed with the preceding test fixture and the same production binaries. The next host test run passed with the rebuilt fixture, then SSH reported a permission error before Windows 7 staging. The authorized retry passed the complete host and guest checks with the final binaries.
+
+## Non-destructive Rotation v1
+
+Schema 22 migration tests verify identity rotation for existing recipes and the database constraint. The existing virtual-copy reopen test exercises independent rotations. The lifecycle fixture compares exact working pixels and rendered RGB codes against independent quarter-turn mappings for mirrored and rotated JPEGs and an oriented Bayer RAW, including combined exposure, white balance, curves and crops. It checks histogram bins, native export dimensions and ICC, rotated 100% inspection and panning, source-relative crop persistence, independent resets, failed saves, virtual copies, source replacement and edited-thumbnail identity. The hidden-source RAW test and real-file study verify zero additional source-loader requests on rotation.
+
+The final isolated `--crop-study` and `--navigation-geometry` tests passed at 1×, 1.25×, 1.5× and 2× display scale on both Windows Release architectures. The earlier x64 focused run revealed a stale status message in the adjacent injected crop failure test. Clearing the status before the next injection made the failure assertion independent of the rotation test. [Rotation study measurements](rotation.md#windows-release-resource-measurements)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 213 tests passed |
+| Windows 11 x64, MSVC v142, Debug | 213 tests passed on the authorized retry |
+| Windows 11 x86, MSVC v142, Release | 213 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 213 tests passed on the authorized retry |
+| Ubuntu 24.04 x64, GCC 13, Debug and Release | 214 tests passed per build |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 211 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+The initial Windows Debug builds stopped at MSVC C1902 (program database manager mismatch) in the restricted tool execution context. Both compiled with the same v142 toolchain and passed all tests on the authorized retry outside that context. No compiler, SDK, dependency or platform configuration changes were needed.
+
+## Non-destructive Straightening v1
+
+The Qt-free suite covers the signed centidegree representation, integer trim geometry, all angles in the supported range across representative aspect ratios, complete interpolation neighbourhoods, and independent Hermite scalar reconstruction. Schema 23 migration and virtual-copy reopen tests cover identity defaults, angle bounds and independent recipes. The lifecycle fixture checks the exact resampled working values and output rotation against an independent reference, histogram counts, native regions, crop/angle combinations, export dimensions and ICC, original bytes, source replacement, draft cancellation, failed persistence and catalog switching. The default edited-thumbnail key includes nonzero straightening. The existing crop and navigation tests remain active.
+
+On both Windows Release architectures, `--straightening-check`, `--navigation-geometry`, and `--crop-study` passed at 1×, 1.25×, 1.5× and 2× display scaling. The independent scalar maximum error was `1.18523e-7` in working-channel units. The isolated real-file study verified source hashes, output determinism, zero source reloads, draft latency and memory high water. [Interpolation and resource measurements](straightening.md#interpolation-qualification-results)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 216 tests passed |
+| Windows 11 x86, MSVC v142, Release | 216 tests passed |
+| Windows 11 x64, MSVC v142, Debug | 216 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 216 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Release | 217 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Debug | 217 tests passed |
+| Windows 7 SP1 x64, Windows 11 x64 Release binaries and Qt 5.15.19 | 214 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+All six build/test configurations and the Windows 7 runtime checks completed successfully. The Windows 7 qualification repeated the Windows 11 x64 Release suite (216 tests passed) before staging the tested binaries. No dependency, compiler, SDK or platform support changes were required.

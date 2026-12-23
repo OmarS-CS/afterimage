@@ -25,10 +25,12 @@ namespace afterimage::frontend {
         const QColorSpace srgb { QColorSpace::SRgb };
 
         QImage legacyRender(
-            QImage image, ExposureAdjustment exposure, imaging::RgbHistogram* histogram)
+            QImage image, ExposureAdjustment exposure, imaging::RgbHistogram* histogram,
+            UserRotation rotation)
         {
             const bool preserveOriginal = exposure.tenths() == 0;
-            if (preserveOriginal && !histogram) {
+            const bool rotated = rotation != UserRotation::Identity;
+            if (preserveOriginal && !histogram && !rotated) {
                 return image;
             }
             const auto levels = imaging::legacyExposureLevels(exposure);
@@ -36,6 +38,28 @@ namespace afterimage::frontend {
                                         : std::move(image).convertToFormat(QImage::Format_RGB888);
             if (rgb.isNull()) {
                 return {};
+            }
+            if (rotated) {
+                QImage output(swapsAxes(rotation) ? rgb.size().transposed() : rgb.size(), QImage::Format_RGB888);
+                if (output.isNull())
+                    return {};
+                for (int y = 0; y < output.height(); ++y) {
+                    if (QThread::currentThread()->isInterruptionRequested()) return {};
+                    auto* bytes = output.scanLine(y);
+                    for (int x = 0; x < output.width(); ++x) {
+                        const auto pixel = rotationSourcePixel(x, y, rgb.width(), rgb.height(), rotation);
+                        const auto* input = rgb.constScanLine(pixel.y) + pixel.x * 3;
+                        const auto& red = levels[input[0]];
+                        const auto& green = levels[input[1]];
+                        const auto& blue = levels[input[2]];
+                        if (histogram) histogram->add(red.linear, green.linear, blue.linear);
+                        *bytes++ = preserveOriginal ? input[0] : red.encoded;
+                        *bytes++ = preserveOriginal ? input[1] : green.encoded;
+                        *bytes++ = preserveOriginal ? input[2] : blue.encoded;
+                    }
+                }
+                output.setColorSpace(rgb.colorSpace());
+                return output;
             }
             for (int y = 0; y < rgb.height(); ++y) {
                 if (QThread::currentThread()->isInterruptionRequested()) {
@@ -66,7 +90,7 @@ namespace afterimage::frontend {
             if (!linearInput) {
                 image = std::move(image).convertToFormat(QImage::Format_RGB888);
             }
-            QImage output { image.size(), QImage::Format_RGB888 };
+            QImage output { swapsAxes(recipe.rotation) ? image.size().transposed() : image.size(), QImage::Format_RGB888 };
             if (output.isNull()) {
                 return {};
             }
@@ -78,14 +102,26 @@ namespace afterimage::frontend {
                 return levels;
             }();
             // One scanline bounds the floating-point storage for full-size x86 exports.
-            std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(image.width()));
+            std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(output.width()));
             const imaging::ScanlineEdits edits { recipe };
-            for (int y = 0; y < image.height(); ++y) {
+            for (int y = 0; y < output.height(); ++y) {
                 if (QThread::currentThread()->isInterruptionRequested()) {
                     return {};
                 }
-                const auto* input = image.constScanLine(y);
-                if (linearInput) {
+                if (recipe.rotation != UserRotation::Identity) {
+                    for (int x = 0; x < output.width(); ++x) {
+                        const auto point = rotationSourcePixel(x, y, image.width(), image.height(), recipe.rotation);
+                        if (linearInput) {
+                            const auto pixel = reinterpret_cast<const QRgba64*>(image.constScanLine(point.y))[point.x];
+                            row[x] = { pixel.red() / 65535.0f, pixel.green() / 65535.0f, pixel.blue() / 65535.0f };
+                        } else {
+                            const auto* code = image.constScanLine(point.y) + point.x * 3;
+                            row[x] = { jpegLevels[code[0]], jpegLevels[code[1]], jpegLevels[code[2]] };
+                        }
+                    }
+                }
+                else if (linearInput) {
+                    const auto* input = image.constScanLine(y);
                     const auto* pixels = reinterpret_cast<const QRgba64*>(input);
                     for (int x = 0; x < image.width(); ++x) {
                         const auto pixel = pixels[x];
@@ -94,6 +130,7 @@ namespace afterimage::frontend {
                     }
                 }
                 else {
+                    const auto* input = image.constScanLine(y);
                     for (int x = 0; x < image.width(); ++x, input += 3) {
                         row[x]
                             = { jpegLevels[input[0]], jpegLevels[input[1]], jpegLevels[input[2]] };
@@ -197,8 +234,13 @@ namespace afterimage::frontend {
     QImage renderPhoto(
         QImage image, bool linearInput, EditRecipe recipe, imaging::RgbHistogram* histogram)
     {
-        if (image.isNull()) {
+        if (image.isNull() || !validRotation(recipe.rotation)) {
             return {};
+        }
+        if (recipe.straightening.centidegrees()) {
+            auto rendered = renderStraightenedCompatibilityPhoto(std::move(image), linearInput, recipe, 0, histogram != nullptr);
+            if (histogram) *histogram = rendered.histogram;
+            return rendered.image;
         }
         if (recipe.crop) {
             if (!recipe.crop->matchesGeometry(image.width(), image.height()))
@@ -212,14 +254,20 @@ namespace afterimage::frontend {
             image = image.convertedToColorSpace(srgb);
         }
         return recipe.version == RecipeVersion::Legacy
-            ? legacyRender(std::move(image), recipe.exposure, histogram)
+            ? legacyRender(std::move(image), recipe.exposure, histogram, recipe.rotation)
             : linearRender(std::move(image), linearInput, recipe, histogram);
     }
 
     QImage renderRawPhoto(const imaging::RawLinearImage& image, EditRecipe recipe,
         imaging::RgbHistogram* histogram)
     {
-        if (image.width <= 0 || image.height <= 0
+        if (recipe.straightening.centidegrees()) {
+            auto rendered = renderManagedPhoto({}, {}, &image, recipe, 0, histogram != nullptr,
+                imaging::OutputTransformVersion::LegacySrgb);
+            if (histogram) *histogram = rendered.histogram;
+            return rendered.image;
+        }
+        if (!validRotation(recipe.rotation) || image.width <= 0 || image.height <= 0
             || static_cast<std::uint64_t>(image.width) * image.height != image.pixels.size()) {
             return {};
         }
@@ -227,15 +275,22 @@ namespace afterimage::frontend {
             return {};
         const auto edges = recipe.crop ? recipe.crop->edges()
                                        : CropEdges { 0, 0, image.width, image.height };
-        QImage output { edges.right - edges.left, edges.bottom - edges.top, QImage::Format_RGB888 };
+        const QSize inputSize { edges.right - edges.left, edges.bottom - edges.top };
+        QImage output { swapsAxes(recipe.rotation) ? inputSize.transposed() : inputSize, QImage::Format_RGB888 };
         if (output.isNull()) return {};
         std::vector<imaging::LinearRgb> row(static_cast<std::size_t>(output.width()));
         const imaging::ScanlineEdits edits { recipe };
         for (int y = 0; y < output.height(); ++y) {
             if (QThread::currentThread()->isInterruptionRequested()) return {};
-            const auto offset = static_cast<std::size_t>(y + edges.top) * image.width + edges.left;
-            std::copy_n(image.pixels.data() + offset,
-                row.size(), row.data());
+            if (recipe.rotation == UserRotation::Identity) {
+                const auto offset = static_cast<std::size_t>(y + edges.top) * image.width + edges.left;
+                std::copy_n(image.pixels.data() + offset, row.size(), row.data());
+            } else {
+                for (int x = 0; x < output.width(); ++x) {
+                    const auto pixel = rotationSourcePixel(x, y, inputSize.width(), inputSize.height(), recipe.rotation);
+                    row[x] = image.pixels[static_cast<std::size_t>(pixel.y + edges.top) * image.width + pixel.x + edges.left];
+                }
+            }
             edits.apply(row.data(), row.size(), histogram);
             auto* bytes = output.scanLine(y);
             for (auto pixel : row) {

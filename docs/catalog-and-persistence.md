@@ -34,6 +34,8 @@ Catalog browsing combines an optional exact rating, favourites-only, and an opti
 | 19 | Adds manual collections and unique Photo-level membership pairs |
 | 20 | Builds versioned capture-date sort keys and direction indexes from current resolved metadata |
 | 21 | Adds the versioned optional crop component to Variant recipes |
+| 22 | Adds the Rotation v1 quarter-turn component to Variant recipes, with zero for existing rows |
+| 23 | Adds the Straightening v1 signed centidegree component, with zero for existing rows |
 
 The version is stored in `PRAGMA user_version`. Unstamped versions 1–3 must match their expected definitions before they can upgrade. Version 4 and later require the Afterimage application ID. All pending migrations, including the application ID and version stamp, commit in one transaction. The connection rereads the header after acquiring the write lock, so another opener can finish the upgrade first. Opening an already-current catalog skips the migration transaction. Builds that support through version 6 reject version 7 as newer. `assets.photo_id` references `photos.id` with cascading delete. UUIDs are text of length 36. Paths must be nonempty. Size is nonnegative, must fit a signed SQLite integer, and is accompanied by a signed UTC nanosecond mtime. The digest is a raw 32-byte BLOB. Persisted values are pick state `0/1/2` for None/Picked/Rejected, role `0/1` for Primary/Companion, availability `0/1/2/3` for Available/Missing/ModifiedExternally/Unknown, and algorithm `1` for SHA-256.
 

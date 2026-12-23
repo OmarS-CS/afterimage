@@ -56,6 +56,7 @@
 #include <QPushButton>
 #include <QStatusBar>
 #include <QSpinBox>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
@@ -4225,7 +4226,11 @@ namespace {
         check(thumbnailRecipeFingerprint(recipe) == hashBytes(serialized, sizeof(serialized) - 1),
             "Recipe fingerprint differs from the canonical serialization fixture.");
         const auto copy = session->createVirtualCopy(primary.key.id);
-        session->setVariantRecipe(copy.key.id, exposure(-30));
+        auto rotationOnly = EditRecipe {};
+        rotationOnly.rotation = UserRotation::Clockwise90;
+        check(hasEffectiveEdit(rotationOnly) && thumbnailRecipeFingerprint(rotationOnly)
+                != thumbnailRecipeFingerprint(EditRecipe {}), "Rotation-only edit lacked its own semantic key.");
+        session->setVariantRecipe(copy.key.id, rotationOnly);
         check(loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache).outcome
                 == EditedThumbnailOutcome::SourceOnly,
             "An edited virtual copy caused an identity default to render.");
@@ -4255,6 +4260,9 @@ namespace {
         changedVariant.recipe.version = RecipeVersion::RenderedRgbWhiteBalance;
         different(changedVariant, *source.source, spec);
         changedVariant.recipe = exposure(-10);
+        different(changedVariant, *source.source, spec);
+        changedVariant = saved;
+        changedVariant.recipe.rotation = UserRotation::Clockwise270;
         different(changedVariant, *source.source, spec);
         auto changedSource = *source.source;
         changedSource.asset = AssetId::generate();
@@ -4448,7 +4456,8 @@ namespace {
             "Collection view did not reuse the default tile.");
         session->setVariantRecipe(primary.key.id, exposure(20));
         const auto stale = loadEditedThumbnail(nativePath(catalog), photo, nameSpace, cache, &disk,
-            [&] { session->setVariantRecipe(primary.key.id, exposure(30)); });
+            [&] { auto rotated = exposure(30); rotated.rotation = UserRotation::Clockwise90;
+                session->setVariantRecipe(primary.key.id, rotated); });
         check(stale.outcome == EditedThumbnailOutcome::Stale && stale.image.isNull(),
             "A changed recipe escaped the stale-result check.");
         delegate->setEditedRecipeSaving(photo, true);
@@ -4884,6 +4893,56 @@ namespace {
         view.clearCrop();
         check(!view.nativeZoom(), "Ending a crop draft did not return to Fit.");
 
+        auto rotatedSource = source;
+        rotatedSource.recipe.crop = Crop::forSource({ 90, 80, 900, 580 }, 1001, 631,
+            source.source->asset, source.source->contentHash, source.interpretation);
+        rotatedSource.recipe.rotation = UserRotation::Clockwise90;
+        const auto rotatedRender = renderFull(rotatedSource.recipe);
+        rotatedSource.image = rotatedRender.image.scaled(331, 331, Qt::KeepAspectRatio);
+        rotatedSource.canonical = rotatedRender.canonical;
+        QImage rotatedExpected(500, 810, QImage::Format_RGB888);
+        for (int y = 0; y < 500; ++y)
+            for (int x = 0; x < 810; ++x)
+                rotatedExpected.setPixel(499 - y, x, reference.image.pixel(90 + x, 80 + y));
+        view.showPreview(rotatedSource);
+        view.setNativeZoom(true);
+        compare(rotatedExpected, false);
+        const auto pivot = view.contentsRect().center();
+        sendPreviewMouse(view, QEvent::MouseButtonPress, pivot, Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, pivot + QPoint(3000, 3000), Qt::MiddleButton);
+        compare(rotatedExpected, true);
+
+        auto rotatedDraft = source;
+        rotatedDraft.recipe.rotation = UserRotation::Clockwise90;
+        const auto fullRotated = renderFull(rotatedDraft.recipe);
+        rotatedDraft.image = fullRotated.image.scaled(331, 331, Qt::KeepAspectRatio);
+        rotatedDraft.canonical = fullRotated.canonical;
+        view.showPreview(rotatedDraft);
+        view.showCrop({ 631, 1001 }, { 0, 0, 631, 1001 });
+        view.setNativeZoom(true);
+        sendPreviewMouse(view, QEvent::MouseButtonPress, pivot, Qt::MiddleButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, pivot + QPoint(3000, 3000), Qt::MiddleButton);
+        waitFor([&] { return view.inspectionReady(); }, "Rotated crop native inspection did not settle.");
+        sendPreviewMouse(view, QEvent::MouseButtonPress, atEdge(35, 29), Qt::LeftButton);
+        sendPreviewMouse(view, QEvent::MouseButtonRelease, atEdge(91, 103), Qt::LeftButton);
+        check(view.draftCrop() == CropEdges { 35, 29, 91, 103 },
+            "Mouse crop on a rotated panned image missed displayed pixel edges.");
+        view.clearCrop();
+
+        auto straightened = source;
+        straightened.recipe.straightening = StraighteningAngle(1234);
+        straightened.recipe.rotation = UserRotation::Clockwise90;
+        const auto straightenedReference = renderFull(straightened.recipe);
+        straightened.image = straightenedReference.image.scaled(331,331,Qt::KeepAspectRatio);
+        straightened.canonical = straightenedReference.canonical;
+        view.showPreview(straightened);
+        view.setNativeZoom(true);
+        compare(straightenedReference.image,false);
+        sendPreviewMouse(view,QEvent::MouseButtonPress,pivot,Qt::MiddleButton);
+        sendPreviewMouse(view,QEvent::MouseButtonRelease,pivot+QPoint(3000,3000),Qt::MiddleButton);
+        compare(straightenedReference.image,true);
+        view.setNativeZoom(false);
+
         source.recipe.crop = Crop::forSource({ 90, 80, 122, 101 }, 1001, 631,
             source.source->asset, source.source->contentHash, source.interpretation);
         const auto smallPreview = renderFull(source.recipe);
@@ -5022,6 +5081,571 @@ namespace {
             "Could not save crop navigator screenshot.");
     }
 
+    void measureRotation(const QString& path, const QString& screenshots)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        QTemporaryDir fixture;
+        check(fixture.isValid(), "Could not create rotation study catalog.");
+        const auto catalog = fixture.filePath(QStringLiteral("Rotation study.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        const auto digest = Sha256FileHasher {}.hashFile(nativePath(path));
+        const auto photo = library->importPlan(library->previewImport({ nativePath(path) }))
+            .imported.at(0).result.photoId;
+        const auto id = library->variantsForPhoto(photo).front().key.id;
+        auto recipe = library->variant(id).recipe;
+        recipe.exposure = ExposureAdjustment { 4 };
+        recipe.whiteBalance = RenderedRgbGains { 1030, 1000, 940 };
+        recipe.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.4;1,1");
+        library->setVariantRecipe(id, recipe);
+        MainWindow window;
+        window.resize(screenshots.isEmpty() ? QSize(1230, 900) : QSize(1450, 1080));
+        window.show();
+        QElapsedTimer timer;
+        timer.start();
+        checkSuccess(window.openCatalog(catalog), "Could not open rotation study catalog.");
+        auto* view = dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* loader = dynamic_cast<PhotoPreviewLoader*>(window.findChild<QObject*>(QStringLiteral("photoPreviewLoader")));
+        auto* right = window.findChild<QPushButton*>(QStringLiteral("rotateRight"));
+        auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+        auto* histogram = dynamic_cast<PhotoHistogramView*>(window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        check(view && loader && right && exportButton && histogram, "Rotation study controls are missing.");
+        waitFor([&] { return !loader->loading() && !view->image().isNull() && right->isEnabled(); },
+            "Rotation study preview did not become authoritative.", 90000);
+        const auto initialMs = timer.nsecsElapsed() / 1e6;
+        const auto peak = peakWorkingSetMiB();
+        const auto sourceLoads = loader->sourceLoadCount();
+        const auto pixels = histogram->histogram().totalPixels;
+        const auto size = view->image().size();
+        timer.restart();
+        right->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.rotation
+                    == UserRotation::Clockwise90; }, "Rotation study did not finish.", 90000);
+        view->repaint();
+        const auto rotationMs = timer.nsecsElapsed() / 1e6;
+        check(loader->sourceLoadCount() == sourceLoads && histogram->histogram().totalPixels == pixels
+                && view->image().size() == size.transposed() && !view->nativeZoom(),
+            "Rotation study requested source reload or changed composition membership.");
+        std::cout << "Rotation study of " << path.toStdString() << ": initial " << initialMs
+                  << " ms, rotation " << rotationMs << " ms, source loads initial/rotation "
+                  << sourceLoads << "/" << loader->sourceLoadCount() - sourceLoads
+                  << ", process peak " << peak << "/" << peakWorkingSetMiB() << " MiB\n";
+        if (!screenshots.isEmpty()) {
+            auto* begin = window.findChild<QPushButton*>(QStringLiteral("beginCrop"));
+            auto* apply = window.findChild<QPushButton*>(QStringLiteral("applyCrop"));
+            begin->click();
+            waitFor([&] { return apply->isEnabled(); }, "Rotation study crop editor was unavailable.");
+            const auto full = view->cropReferenceSize();
+            view->setDraftCrop({ full.width() / 8, full.height() / 8,
+                full.width() * 7 / 8, full.height() * 3 / 4 });
+            QApplication::processEvents();
+            check(window.grab().save(QDir(screenshots).filePath(QStringLiteral("rotated-crop-editing.png"))),
+                "Could not save rotated crop editor screenshot.");
+            apply->click();
+            waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.crop; },
+                "Rotation study crop did not become authoritative.", 90000);
+            check(window.grab().save(QDir(screenshots).filePath(QStringLiteral("rotated-crop-applied.png"))),
+                "Could not save rotated crop screenshot.");
+        }
+        check(Sha256FileHasher {}.hashFile(nativePath(path)) == digest, "Rotation changed the original source bytes.");
+        window.closeCatalog();
+    }
+
+    void measureStraightening(const QString& path, const QString& outputDirectory)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
+        QTemporaryDir fixture;
+        check(fixture.isValid(), "Could not create straightening study catalog.");
+        const auto catalog = fixture.filePath(QStringLiteral("Straightening study.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        const auto digest = Sha256FileHasher {}.hashFile(nativePath(path));
+        const auto photo = library->importPlan(library->previewImport({ nativePath(path) }))
+                               .imported.at(0)
+                               .result.photoId;
+        const auto id = library->variantsForPhoto(photo).front().key.id;
+        auto recipe = library->variant(id).recipe;
+        recipe.exposure = ExposureAdjustment(4);
+        recipe.whiteBalance = RenderedRgbGains(1030, 1000, 940);
+        recipe.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.4;1,1");
+        library->setVariantRecipe(id, recipe);
+        {
+            MainWindow window;
+            window.resize(1450, 1080);
+            window.show();
+            QElapsedTimer timer;
+            timer.start();
+            checkSuccess(window.openCatalog(catalog), "Could not open straightening study");
+            auto* loader = dynamic_cast<PhotoPreviewLoader*>(
+                window.findChild<QObject*>(QStringLiteral("photoPreviewLoader")));
+            auto* view = dynamic_cast<PhotoPreviewView*>(
+                window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+            auto* begin = window.findChild<QPushButton*>(QStringLiteral("beginStraightening"));
+            auto* apply = window.findChild<QPushButton*>(QStringLiteral("applyStraightening"));
+            auto* slider = window.findChild<QSlider*>(QStringLiteral("straighteningSlider"));
+            auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
+            check(loader && view && begin && apply && slider && exportButton,
+                "Straightening study controls missing.");
+            waitFor([&] { return !loader->loading() && exportButton->isEnabled(); },
+                "Straightening study preview unavailable.", 90000);
+            const auto initialMs = timer.nsecsElapsed() / 1e6;
+            const auto initialPeak = peakWorkingSetMiB();
+            const auto loads = loader->sourceLoadCount();
+            timer.restart();
+            begin->click();
+            waitFor([&] { return apply->isEnabled(); }, "Straightening preparation did not finish.",
+                90000);
+            const auto prepareMs = timer.nsecsElapsed() / 1e6;
+            std::vector<double> draftTimes;
+            for (int angle : { -100, -200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1234 }) {
+                timer.restart();
+                slider->setValue(angle);
+                waitFor([&] { return apply->isEnabled(); },
+                    "Straightening draft update did not finish.", 90000);
+                view->repaint();
+                draftTimes.push_back(timer.nsecsElapsed() / 1e6);
+            }
+            check(!exportButton->isEnabled() && !view->canInspect()
+                    && library->variant(id).recipe == recipe,
+                "Draft study exposed authoritative state.");
+            const auto draftPeak = peakWorkingSetMiB();
+            check(window.grab().save(
+                      QDir(outputDirectory).filePath(QStringLiteral("straightening-draft.png"))),
+                "Draft screenshot failed.");
+            timer.restart();
+            apply->click();
+            waitFor(
+                [&] {
+                    return exportButton->isEnabled()
+                        && library->variant(id).recipe.straightening == StraighteningAngle(1234);
+                },
+                "Straightening commit did not finish.", 90000);
+            view->repaint();
+            const auto committedMs = timer.nsecsElapsed() / 1e6;
+            check(
+                loader->sourceLoadCount() == loads, "Straightening reloaded the admitted source.");
+            std::sort(draftTimes.begin(), draftTimes.end());
+            std::cout << "initial " << initialMs << " ms, draft preparation " << prepareMs
+                      << " ms, draft updates n=" << draftTimes.size() << " median/p95 "
+                      << draftTimes[6] << "/" << draftTimes.back() << " ms, committed "
+                      << committedMs << " ms, source loads initial/straighten " << loads << "/"
+                      << loader->sourceLoadCount() - loads << ", peak initial/draft/commit "
+                      << initialPeak << "/" << draftPeak << "/" << peakWorkingSetMiB() << " MiB\n";
+            check(window.grab().save(
+                      QDir(outputDirectory).filePath(QStringLiteral("straightening-applied.png"))),
+                "Applied screenshot failed.");
+            window.closeCatalog();
+        }
+        // The three candidates share identical source geometry, pointwise edits, and output
+        // transform.
+        auto decoded
+            = readPhotoForExport(library->assetsForPhoto(photo), library->variant(id).recipe);
+        check(decoded.source && decoded.hasManagedRgb(),
+            "Straightening comparison source unavailable.");
+        const auto full = decoded.fullRasterSize();
+        auto detail = decoded;
+        const int detailWidth = std::min(640, full.width()),
+                  detailHeight = std::min(480, full.height());
+        const int detailLeft = (full.width() - detailWidth) / 2,
+                  detailTop = (full.height() - detailHeight) / 2;
+        detail.recipe.crop = Crop::forSource(
+            { detailLeft, detailTop, detailLeft + detailWidth, detailTop + detailHeight },
+            full.width(), full.height(), decoded.source->asset, decoded.source->contentHash,
+            decoded.interpretation);
+        if (decoded.rawRaster) {
+            // A native-size JPEG of the same photographic scene allows the
+            // encoded-source path to be qualified with reproducible real detail.
+            check(exportPhotoJpeg(library->assetsForPhoto(photo), {}, *decoded.source,
+                      nativePath(QDir(outputDirectory).filePath(QStringLiteral("photograph.jpg"))),
+                      { 99, 0 }, decoded.rawRaster)
+                    == JpegExportResult::Published,
+                "Could not generate the photographic JPEG qualification input.");
+        }
+        const std::array<StraighteningKernel, 3> kernels { StraighteningKernel::Bilinear,
+            StraighteningKernel::CatmullRom, StraighteningKernel::MitchellNetravali };
+        const std::array<QString, 3> names { QStringLiteral("bilinear"),
+            QStringLiteral("catmull-rom"), QStringLiteral("mitchell-netravali") };
+        PhotoPreviewResult synthetic;
+        auto target = std::make_shared<RawLinearImage>();
+        target->width = 512;
+        target->height = 384;
+        target->balance = RawCameraBalance::AsShot;
+        for (int y = 0; y < target->height; ++y)
+            for (int x = 0; x < target->width; ++x) {
+                LinearRgb pixel {};
+                if (y < 192 && x < 256) {
+                    const auto v = x > y + 25 ? 0.8f : 0.05f;
+                    pixel = { v, v, v };
+                }
+                else if (y < 192) {
+                    const auto v = (x + y / 2) % 5 < 2 ? 0.8f : 0.05f;
+                    pixel = { v, v, v };
+                }
+                else if (x < 256) {
+                    pixel = x > (y - 192) + 30 ? LinearRgb { 0.95f, 0.02f, 0.1f }
+                                               : LinearRgb { 0.02f, 0.8f, 0.95f };
+                }
+                else {
+                    const float ramp = (x - 256) / 255.0f;
+                    pixel = { ramp * 1.3f - 0.1f, 0.2f + ramp * 0.6f, 0.8f - ramp * 0.7f };
+                }
+                target->pixels.push_back(pixel);
+            }
+        synthetic.rawRaster = std::move(target);
+        synthetic.recipe.straightening = StraighteningAngle(1234);
+        QSize compared;
+        for (std::size_t k = 0; k < kernels.size(); ++k) {
+            QElapsedTimer timer;
+            timer.start();
+            qint64 interpolation = 0;
+            const auto image = qualifyStraighteningImage(decoded, 1024, kernels[k], &interpolation);
+            const auto renderMs = timer.nsecsElapsed() / 1e6;
+            check(!image.isNull() && (k == 0 || image.size() == compared),
+                "Candidate geometry differs.");
+            compared = image.size();
+            check(image.save(QDir(outputDirectory).filePath(names[k] + QStringLiteral(".png"))),
+                "Could not save candidate output.");
+            const auto detailImage = qualifyStraighteningImage(detail, 1024, kernels[k]);
+            check(!detailImage.isNull()
+                    && detailImage.save(QDir(outputDirectory)
+                                            .filePath(QStringLiteral("detail-") + names[k]
+                                                + QStringLiteral(".png"))),
+                "Native detail comparison failed.");
+            const auto targetImage = qualifyStraighteningImage(synthetic, 1024, kernels[k]);
+            check(!targetImage.isNull()
+                    && targetImage.save(QDir(outputDirectory)
+                                            .filePath(QStringLiteral("synthetic-") + names[k]
+                                                + QStringLiteral(".png"))),
+                "Synthetic candidate comparison failed.");
+            double squared = 0, undershoot = 0, overshoot = 0;
+            const auto signal
+                = [](double x, double y) { return 0.5 + 0.4 * std::sin(0.45 * x + 0.2 * y); };
+            for (int i = 0; i < 1000; ++i) {
+                const double x = 5 + i / 1000.0, y = 7 + (i % 173) / 173.0;
+                const auto a = sampleStraightened(
+                    x, y,
+                    [&](int sx, int sy) {
+                        auto v = static_cast<float>(signal(sx, sy));
+                        return LinearRgb { v, v, v };
+                    },
+                    kernels[k]);
+                const auto error = a.red - signal(x, y);
+                squared += error * error;
+                const auto step = sampleStraightened(
+                    -2 + 4 * i / 1000.0, 0.27,
+                    [](int sx, int) {
+                        const auto v = sx < 0 ? 0.0f : 1.0f;
+                        return LinearRgb { v, v, v };
+                    },
+                    kernels[k]);
+                undershoot = std::max(undershoot, -static_cast<double>(step.red));
+                overshoot = std::max(overshoot, static_cast<double>(step.red) - 1);
+            }
+            std::cout << names[k].toStdString() << " render ms " << renderMs << ", sampling ms "
+                      << interpolation / 1e6 << ", analytic ramp-wave RMSE "
+                      << std::sqrt(squared / 1000) << ", step under/overshoot " << undershoot << "/"
+                      << overshoot << "\n";
+        }
+        check(Sha256FileHasher {}.hashFile(nativePath(path)) == digest,
+            "Straightening study altered a source file.");
+    }
+
+    void checkStraightening(const QTemporaryDir& root)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
+        // An asymmetric signed working raster establishes an independent
+        // reference, including the exact output rotation and retained crop.
+        RawLinearImage input { 93, 67, RawCameraBalance::AsShot, {} };
+        for (int y = 0; y < input.height; ++y)
+            for (int x = 0; x < input.width; ++x)
+                input.pixels.push_back(
+                    { (x - 32) * 0.025f, (y - 12) * 0.032f, ((x + 3 * y) % 17) * 0.09f - 0.3f });
+        EditRecipe recipe;
+        recipe.exposure = ExposureAdjustment(3);
+        recipe.whiteBalance = RenderedRgbGains(1100, 940, 870);
+        recipe.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.4;1,1");
+        recipe.crop = Crop::forSource(
+            { 7, 9, 88, 62 }, 93, 67, AssetId::generate(), hashBytes("straight", 8), {});
+        const auto reference
+            = renderManagedPhoto({}, {}, &input, recipe, 0, true, OutputTransformVersion::IccV1);
+        check(reference.canonical && reference.canonical->size == QSize(81, 53),
+            "Straightening reference crop failed.");
+        const auto scalar
+            = [](long double a, long double b, long double c, long double d, long double t) {
+                  const auto t2 = t * t, t3 = t2 * t;
+                  return (2 * t3 - 3 * t2 + 1) * b + (t3 - 2 * t2 + t) * (c - a) / 2
+                      + (-2 * t3 + 3 * t2) * c + (t3 - t2) * (d - b) / 2;
+              };
+        double maximumReferenceError = 0;
+        for (const int angle : { -4500, -1234, -1, 1, 1234, 4500 }) {
+            auto tilted = recipe;
+            tilted.straightening = StraighteningAngle(angle);
+            const auto geometry = *straighteningGeometry(81, 53, tilted.straightening);
+            for (int turns = 0; turns < 4; ++turns) {
+                tilted.rotation = static_cast<UserRotation>(turns);
+                const auto rendered = renderManagedPhoto(
+                    {}, {}, &input, tilted, 0, true, OutputTransformVersion::IccV1);
+                const QSize expected = turns % 2 ? QSize(geometry.height, geometry.width)
+                                                 : QSize(geometry.width, geometry.height);
+                check(rendered.canonical && rendered.image.size() == expected
+                        && rendered.histogram.totalPixels
+                            == static_cast<std::uint64_t>(geometry.width) * geometry.height,
+                    "Straightening output dimensions or histogram are wrong.");
+                const long double theta = angle * 3.141592653589793238462643383279502884L / 18000;
+                for (int y = 0; y < geometry.height; ++y)
+                    for (int x = 0; x < geometry.width; ++x) {
+                        const auto dx = x - (geometry.width - 1) * 0.5L,
+                                   dy = y - (geometry.height - 1) * 0.5L;
+                        const auto sx = std::cos(theta) * dx + std::sin(theta) * dy + 40;
+                        const auto sy = -std::sin(theta) * dx + std::cos(theta) * dy + 26;
+                        const auto ix = static_cast<int>(std::floor(sx)),
+                                   iy = static_cast<int>(std::floor(sy));
+                        const auto dest = turns == 1 ? QPoint(geometry.height - 1 - y, x)
+                            : turns == 2 ? QPoint(geometry.width - 1 - x, geometry.height - 1 - y)
+                            : turns == 3 ? QPoint(y, geometry.width - 1 - x)
+                                         : QPoint(x, y);
+                        const auto actual
+                            = rendered.canonical->pixels[dest.y() * expected.width() + dest.x()];
+                        for (const auto component :
+                            { &LinearRgb::red, &LinearRgb::green, &LinearRgb::blue }) {
+                            std::array<long double, 4> rows {};
+                            for (int j = 0; j < 4; ++j) {
+                                const auto* row = reference.canonical->pixels.data()
+                                    + (iy + j - 1) * 81 + ix - 1;
+                                rows[j] = scalar(row[0].*component, row[1].*component,
+                                    row[2].*component, row[3].*component, sx - ix);
+                            }
+                            const auto error = std::abs(actual.*component
+                                - scalar(rows[0], rows[1], rows[2], rows[3], sy - iy));
+                            maximumReferenceError
+                                = std::max(maximumReferenceError, static_cast<double>(error));
+                            check(error < 5e-6,
+                                "Straightening differs from independent high-precision "
+                                "working-pixel reference.");
+                        }
+                    }
+                PhotoPreviewResult inspection;
+                inspection.rawRaster = std::make_shared<RawLinearImage>(input);
+                inspection.recipe = tilted;
+                // This generated test uses the same arbitrary source digest as the bound crop.
+                auto unbound = tilted;
+                unbound.crop.reset();
+                inspection.recipe = unbound;
+                inspection.source.emplace(SourceRevision {
+                    AssetId::generate(), hashBytes("fixture", 7), PhotoFileType::Raw, {} });
+                const auto whole = renderManagedPhoto(
+                    {}, {}, &input, unbound, 0, true, OutputTransformVersion::IccV1);
+                const QRect region(2, 3, 7, 9);
+                check(renderPreviewRegion(inspection, region, {})
+                            .convertToFormat(QImage::Format_RGB888)
+                        == whole.image.copy(region).convertToFormat(QImage::Format_RGB888),
+                    "Straightened native inspection differs from the complete render.");
+            }
+        }
+        std::cout << "Straightening independent scalar maximum working-channel error "
+                  << maximumReferenceError << '\n';
+        const auto catalog = root.filePath(QStringLiteral("straightening.db"));
+        auto library = LibrarySession::create(nativePath(catalog));
+        const auto path = root.filePath(QStringLiteral("straightening.jpg"));
+        QImage pattern(401, 251, QImage::Format_RGB32);
+        for (int y = 0; y < pattern.height(); ++y)
+            for (int x = 0; x < pattern.width(); ++x)
+                pattern.setPixel(x, y, qRgb((3 * x + y) % 256, (x + 5 * y) % 256, (x + y) % 256));
+        check(pattern.save(path, "JPEG", 99), "Could not create straightening JPEG.");
+        auto bytes = readFixture(path);
+        const auto orientation = QByteArray::fromHex(
+            "ffe1002245786966000049492a0008000000010012010300010000000600000000000000");
+        bytes.insert(2, orientation);
+        writeFixture(path, bytes);
+        const auto photo = library->importPlan(library->previewImport({ nativePath(path) }))
+                               .imported.at(0)
+                               .result.photoId;
+        const auto id = library->variantsForPhoto(photo).front().key.id;
+        const auto assets = library->assetsForPhoto(photo);
+        const auto source = readPhotoForExport(assets, {});
+        check(source.source && source.fullRasterSize() == QSize(251, 401),
+            "Straightening source orientation fixture failed.");
+        auto saved = library->variant(id).recipe;
+        saved.crop = Crop::forSource({ 15, 21, 221, 311 }, 251, 401, source.source->asset,
+            source.source->contentHash, source.interpretation);
+        saved.rotation = UserRotation::Clockwise90;
+        library->setVariantRecipe(id, saved);
+        MainWindow window;
+        window.resize(1230, 900);
+        window.show();
+        checkSuccess(window.openCatalog(catalog), "Could not open straightening fixture");
+        const auto button = [&](const char* name) {
+            return window.findChild<QPushButton*>(QString::fromLatin1(name));
+        };
+        auto* view = dynamic_cast<PhotoPreviewView*>(
+            window.findChild<QLabel*>(QStringLiteral("photoPreview")));
+        auto* loader = dynamic_cast<PhotoPreviewLoader*>(
+            window.findChild<QObject*>(QStringLiteral("photoPreviewLoader")));
+        auto* hist = dynamic_cast<PhotoHistogramView*>(
+            window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
+        auto* slider = window.findChild<QSlider*>(QStringLiteral("straighteningSlider"));
+        auto* angleBox = window.findChild<QDoubleSpinBox*>(QStringLiteral("straighteningAngle"));
+        auto *begin = button("beginStraightening"), *apply = button("applyStraightening"),
+             *cancel = button("cancelStraightening"), *reset = button("resetStraightening"),
+             *exportButton = button("exportJpeg");
+        check(view && loader && slider && angleBox && begin && apply && cancel && reset
+                && exportButton && hist,
+            "Straightening controls missing.");
+        waitFor([&] { return exportButton->isEnabled(); }, "Straightening fixture not ready.");
+        const auto originalCount = hist->histogram().totalPixels;
+        const auto loads = loader->sourceLoadCount();
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Straightening draft not prepared.");
+        for (int value : { 500, -1234, 4500, 678 })
+            slider->setValue(value);
+        waitFor([&] { return apply->isEnabled(); }, "Latest straightening draft not ready.");
+        check(angleBox->value() == 6.78 && !view->canInspect() && !exportButton->isEnabled()
+                && !button("beginCrop")->isVisible() && library->variant(id).recipe == saved
+                && hist->histogram().totalPixels == originalCount,
+            "Draft changed authoritative state.");
+        cancel->click();
+        waitFor(
+            [&] { return exportButton->isEnabled(); }, "Cancel did not restore committed preview.");
+        check(library->variant(id).recipe == saved, "Cancelled angle changed the recipe.");
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Could not reopen straightening.");
+        angleBox->setValue(-12.34);
+        waitFor([&] { return apply->isEnabled(); }, "Numerical straightening draft not ready.");
+        apply->click();
+        waitFor(
+            [&] {
+                return exportButton->isEnabled()
+                    && library->variant(id).recipe.straightening == StraighteningAngle(-1234);
+            },
+            "Straightening Apply did not commit.");
+        auto committed = library->variant(id).recipe;
+        const auto geometry = *straighteningGeometry(206, 290, committed.straightening);
+        check(committed.crop == saved.crop && committed.rotation == saved.rotation
+                && view->image().size() == QSize(geometry.height, geometry.width)
+                && hist->histogram().totalPixels
+                    == static_cast<std::uint64_t>(geometry.width) * geometry.height
+                && loader->sourceLoadCount() == loads,
+            "Committed straightening changed source, geometry or loader count.");
+        const auto out = root.filePath(QStringLiteral("straightened-native.jpg"));
+        check(exportPhotoJpeg(assets, committed, *source.source, nativePath(out))
+                    == JpegExportResult::Published
+                && QImage(out).size() == QSize(geometry.height, geometry.width)
+                && readJpegProfile(out).bytes == canonicalSrgbProfile(),
+            "Straightened export dimensions or ICC are incorrect.");
+        const auto cache = ThumbnailCache(root.filePath(QStringLiteral("straightened-tiles")));
+        const auto tile = loadEditedThumbnail(
+            nativePath(catalog), photo, ThumbnailCache::catalogNamespace(catalog), cache);
+        check(tile.key && !tile.image.isNull()
+                && thumbnailRecipeFingerprint(saved) != thumbnailRecipeFingerprint(committed),
+            "Straightening did not render a distinct edited tile.");
+        button("previewNative")->click();
+        waitFor([&] { return view->inspectionReady(); },
+            "Committed straightening native inspection unavailable.");
+        button("beginCrop")->click();
+        waitFor([&] { return button("applyCrop")->isEnabled(); },
+            "Crop editor could not open on straightened source.");
+        const auto oldDraft = view->draftCrop();
+        check(oldDraft && view->cropReferenceSize() == QSize(401, 251),
+            "Crop draft was not full quarter-turned unstraightened source.");
+        view->setDraftCrop({ 0, 0, 1, 1 });
+        check(
+            view->draftCrop() == oldDraft, "Invalid crop and angle combination entered the draft.");
+        auto changed = *oldDraft;
+        ++changed.left;
+        view->setDraftCrop(changed);
+        button("applyCrop")->click();
+        waitFor(
+            [&] {
+                return exportButton->isEnabled()
+                    && !(library->variant(id).recipe.crop == committed.crop);
+            },
+            "Crop change on saved angle did not commit.");
+        committed = library->variant(id).recipe;
+        check(committed.straightening == StraighteningAngle(-1234),
+            "Changing crop changed saved angle.");
+        {
+            SqliteDatabase database(nativePath(catalog));
+            database.execute(
+                "CREATE TRIGGER reject_straightening BEFORE UPDATE OF straightening_v1 ON "
+                "photo_variants BEGIN SELECT RAISE(ABORT,'injected'); END;");
+            window.statusBar()->clearMessage();
+            reset->click();
+            waitFor(
+                [&] {
+                    return window.statusBar()->currentMessage().contains(
+                        QStringLiteral("Could not save edit"));
+                },
+                "Failed straightening save was not reported.");
+            database.execute("DROP TRIGGER reject_straightening;");
+        }
+        waitFor([&] { return exportButton->isEnabled(); },
+            "Failed reset did not restore committed preview.");
+        check(
+            library->variant(id).recipe == committed, "Failed straightening reset changed recipe.");
+        begin->click();
+        // Closing during asynchronous base preparation must discard the draft.
+        window.closeCatalog();
+        checkSuccess(window.openCatalog(catalog), "Could not reopen straightening catalog");
+        waitFor([&] { return exportButton->isEnabled(); },
+            "Straightened preview not restored on reopen.");
+        check(library->variant(id).recipe == committed && !slider->isVisible(),
+            "Stale draft escaped a catalog switch.");
+        check(pattern.save(path, "JPEG", 99), "Could not replace test source.");
+        button("refreshPreview")->click();
+        waitFor([&] { return view->text().contains(QStringLiteral("Saved crop")); },
+            "Source replacement did not invalidate the straightened crop.");
+        check(!exportButton->isEnabled() && library->variant(id).recipe == committed,
+            "Changed source authorized a straightened export.");
+        writeFixture(path, bytes);
+        button("refreshPreview")->click();
+        waitFor([&] { return exportButton->isEnabled(); },
+            "Restored source did not restore straightened preview.");
+        reset->click();
+        waitFor(
+            [&] {
+                return exportButton->isEnabled()
+                    && library->variant(id).recipe.straightening == StraighteningAngle {};
+            },
+            "Reset Straightening failed.");
+        const auto resetRecipe = library->variant(id).recipe;
+        check(resetRecipe.crop == committed.crop && resetRecipe.rotation == committed.rotation
+                && readFixture(path) == bytes,
+            "Reset angle changed source crop, rotation or original bytes.");
+        window.closeCatalog();
+
+        const auto rawPath = root.filePath(QStringLiteral("straightening-native.dng"));
+        const auto rawBytes = makeRawPreviewFixture(
+            true, 0x02010100, 6,
+            [](int x, int y) {
+                return calibratedSample(
+                    0x02010100, x, y, 0.14 + (x % 141) * 0.003 + (y % 90) * 0.001);
+            },
+            4095, {}, {}, "Afterimage", "Synthetic", 162, 96);
+        writeFixture(rawPath, rawBytes);
+        const auto rawPhoto = library->importPlan(library->previewImport({ nativePath(rawPath) }))
+                                  .imported.at(0)
+                                  .result.photoId;
+        const auto rawAssets = library->assetsForPhoto(rawPhoto);
+        const auto raw = readPhotoForExport(rawAssets, {});
+        check(raw.source && raw.rawRaster && raw.fullRasterSize() == QSize(96, 162),
+            "Oriented RAW fixture failed.");
+        auto tiltedRaw = library->variantsForPhoto(rawPhoto).front().recipe;
+        tiltedRaw.straightening = StraighteningAngle(4500);
+        tiltedRaw.rotation = UserRotation::Clockwise270;
+        const auto nativeGeometry = *straighteningGeometry(96, 162, tiltedRaw.straightening);
+        const auto rawOut = root.filePath(QStringLiteral("straightening-native-export.jpg"));
+        check(exportPhotoJpeg(
+                  rawAssets, tiltedRaw, *raw.source, nativePath(rawOut), {}, raw.rawRaster)
+                    == JpegExportResult::Published
+                && QImage(rawOut).size() == QSize(nativeGeometry.height, nativeGeometry.width)
+                && readJpegProfile(rawOut).bytes == canonicalSrgbProfile()
+                && readFixture(rawPath) == rawBytes,
+            "Oriented RAW straightening export was incorrect.");
+    }
+
     void checkCrop(const QTemporaryDir& root, const QString& screenshots = {}, bool study = false)
     {
         using namespace afterimage;
@@ -5062,6 +5686,31 @@ namespace {
                 }
             }
         };
+        const auto exactRotation = [](const ManagedRenderResult& reference,
+                                       const ManagedRenderResult& rendered, int turns) {
+            const auto width = reference.canonical->size.width();
+            const auto height = reference.canonical->size.height();
+            const QSize expected = turns % 2 ? QSize(height, width) : QSize(width, height);
+            check(rendered.canonical && rendered.canonical->size == expected
+                    && rendered.image.size() == expected
+                    && rendered.histogram.totalPixels == reference.histogram.totalPixels
+                    && rendered.histogram.red.bins == reference.histogram.red.bins
+                    && rendered.histogram.green.bins == reference.histogram.green.bins
+                    && rendered.histogram.blue.bins == reference.histogram.blue.bins,
+                "Rotation changed dimensions or retained-pixel histogram.");
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const auto dest = turns == 1 ? QPoint(height - 1 - y, x)
+                        : turns == 2 ? QPoint(width - 1 - x, height - 1 - y)
+                        : turns == 3 ? QPoint(y, width - 1 - x) : QPoint(x, y);
+                    const auto a = reference.canonical->pixels[y * width + x];
+                    const auto b = rendered.canonical->pixels[dest.y() * expected.width() + dest.x()];
+                    check(a.red == b.red && a.green == b.green && a.blue == b.blue
+                            && reference.image.pixel(x, y) == rendered.image.pixel(dest),
+                        "Quarter-turn changed a reference working pixel or output code.");
+                }
+            }
+        };
         std::optional<PhotoId> uiPhoto;
         std::optional<PhotoId> rotatedPhoto;
         QString uiPath;
@@ -5095,6 +5744,31 @@ namespace {
                 source.source->contentHash, source.interpretation);
             const auto cropped = render(source.raster, recipe);
             exactSelection(whole, cropped, edges);
+            for (int turns = 0; turns < 4; ++turns) {
+                auto rotated = recipe;
+                rotated.rotation = static_cast<UserRotation>(turns);
+                const auto result = render(source.raster, rotated);
+                exactRotation(cropped, result, turns);
+                auto inspection = source;
+                inspection.recipe = rotated;
+                const QRect region(3, 5, 23, 17);
+                check(renderPreviewRegion(inspection, region, {}).convertToFormat(QImage::Format_RGB888)
+                        == result.image.copy(region).convertToFormat(QImage::Format_RGB888),
+                    "Rotated native inspection did not select the same reference pixels.");
+            }
+            for (const auto version : { RecipeVersion::Legacy, RecipeVersion::LinearRgb,
+                RecipeVersion::RenderedRgbWhiteBalance, RecipeVersion::MasterPointCurve }) {
+                auto historical = recipe;
+                historical.version = version;
+                const auto reference = renderPhoto(source.raster, false, historical);
+                historical.rotation = UserRotation::Clockwise270;
+                const auto rotated = renderPhoto(source.raster, false, historical);
+                check(rotated.size() == reference.size().transposed(), "Historical rotation dimensions are wrong.");
+                for (int y = 0; y < reference.height(); ++y)
+                    for (int x = 0; x < reference.width(); ++x)
+                        check(reference.pixel(x, y) == rotated.pixel(y, reference.width() - 1 - x),
+                            "Rotation changed historical rendered RGB codes.");
+            }
             const CropEdges pixel { size.width() - 1, size.height() - 1, size.width(), size.height() };
             recipe.crop = Crop::forSource(pixel, size.width(), size.height(), source.source->asset,
                 source.source->contentHash, source.interpretation);
@@ -5109,6 +5783,14 @@ namespace {
                     && readJpegProfile(output).bytes == imaging::canonicalSrgbProfile()
                     && std::abs(exported.pixelColor(50, 45).red() - cropped.image.pixelColor(50, 45).red()) <= 4
                     && readFixture(name) == original, "Cropped JPEG preview, export, or source disagrees.");
+            recipe.rotation = UserRotation::Clockwise90;
+            const auto rotationOutput = root.filePath(QStringLiteral("rotation-export-%1.jpg").arg(orientation));
+            check(exportPhotoJpeg(assets, recipe, *source.source, nativePath(rotationOutput), { 99, 0 })
+                    == JpegExportResult::Published
+                    && QImage(rotationOutput).size() == cropped.image.size().transposed()
+                    && readJpegProfile(rotationOutput).bytes == imaging::canonicalSrgbProfile()
+                    && readFixture(name) == original,
+                "Rotated export did not preserve source bytes, ICC and exact native dimensions.");
             if (orientation == 2) {
                 uiPhoto = id;
                 uiPath = name;
@@ -5140,11 +5822,24 @@ namespace {
             return renderManagedPhoto({}, {}, raw.rawRaster.get(), recipe, 0, true,
                 imaging::OutputTransformVersion::IccV1);
         };
-        exactSelection(renderRaw(edits), renderRaw(rawCrop), rawEdges);
+        const auto nativeCrop = renderRaw(rawCrop);
+        exactSelection(renderRaw(edits), nativeCrop, rawEdges);
+        for (int turns = 0; turns < 4; ++turns) {
+            auto rotated = rawCrop;
+            rotated.rotation = static_cast<UserRotation>(turns);
+            exactRotation(nativeCrop, renderRaw(rotated), turns);
+        }
         const auto rawOut = root.filePath(QStringLiteral("crop-native-export.jpg"));
         check(exportPhotoJpeg(rawAssets, rawCrop, *raw.source, nativePath(rawOut), {}, raw.rawRaster)
                     == JpegExportResult::Published && QImage(rawOut).size() == QSize(68, 127)
                     && readFixture(rawPath) == rawBytes, "Native RAW crop export changed the source or dimensions.");
+        auto rotatedRaw = rawCrop;
+        rotatedRaw.rotation = UserRotation::Clockwise90;
+        const auto rotatedRawOut = root.filePath(QStringLiteral("rotation-native-export.jpg"));
+        check(exportPhotoJpeg(rawAssets, rotatedRaw, *raw.source, nativePath(rotatedRawOut), {}, raw.rawRaster)
+                    == JpegExportResult::Published && QImage(rotatedRawOut).size() == QSize(127, 68)
+                    && readJpegProfile(rotatedRawOut).bytes == imaging::canonicalSrgbProfile(),
+            "Native RAW rotation export had incorrect dimensions or ICC.");
         auto alternate = *raw.source;
         alternate.interpretation.mode = RawSourceMode::Embedded;
         check(exportPhotoJpeg(rawAssets, rawCrop, alternate,
@@ -5171,6 +5866,9 @@ namespace {
         auto* apply = button("applyCrop");
         auto* cancel = button("cancelCrop");
         auto* reset = button("resetCrop");
+        auto* rotateLeft = button("rotateLeft");
+        auto* rotateRight = button("rotateRight");
+        auto* resetRotation = button("resetRotation");
         auto* nativeZoom = button("previewNative");
         auto* exportButton = button("exportJpeg");
         auto* view = dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>(QStringLiteral("photoPreview")));
@@ -5369,6 +6067,77 @@ namespace {
         check(!edited.image.isNull() && edited.key && hasEffectiveEdit(saved)
                 && thumbnailRecipeFingerprint(saved) != thumbnailRecipeFingerprint(edits),
             "The committed crop did not affect the edited thumbnail.");
+        const auto croppedSize = view->image().size();
+        const auto jpegPeak = peakWorkingSetMiB();
+        auto* previewLoader = dynamic_cast<PhotoPreviewLoader*>(window.findChild<QObject*>(QStringLiteral("photoPreviewLoader")));
+        check(previewLoader, "Rotation fixture has no preview loader.");
+        const auto jpegLoads = previewLoader->sourceLoadCount();
+        timer.restart();
+        nativeZoom->click();
+        rotateRight->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.rotation
+                    == UserRotation::Clockwise90; }, "Clockwise rotation did not become authoritative.");
+        const auto jpegRotationMs = timer.nsecsElapsed() / 1e6;
+        const auto rotatedSaved = library->variant(id).recipe;
+        check(rotatedSaved.crop == saved.crop && !view->nativeZoom() && previewLoader->sourceLoadCount() == jpegLoads
+                && view->image().size() == croppedSize.transposed()
+                && histogram->histogram().totalPixels == static_cast<std::uint64_t>(croppedSize.width()) * croppedSize.height(),
+            "Rotation changed the crop or histogram, or failed to reset Fit.");
+        capture(QStringLiteral("rotation-applied.png"));
+        const auto rotatedTile = loadEditedThumbnail(nativePath(catalog), *uiPhoto,
+            ThumbnailCache::catalogNamespace(catalog), ThumbnailCache(root.filePath(QStringLiteral("crop-thumbnails"))));
+        check(rotatedTile.key && rotatedTile.key != edited.key && !rotatedTile.image.isNull(),
+            "Rotation reused the unrotated edited-thumbnail key.");
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Rotated crop draft did not open.");
+        const CropEdges rotatedEdges { 251 - edges.bottom, edges.left, 251 - edges.top, edges.right };
+        checkEdges(rotatedEdges);
+        check(!rotateLeft->isEnabled() && !rotateRight->isEnabled() && !resetRotation->isEnabled(),
+            "Rotation actions were available during a crop draft.");
+        capture(QStringLiteral("rotation-crop-editing.png"));
+        activate(nativeZoom);
+        waitFor([&] { return view->inspectionReady(); }, "Rotated crop native inspection was unavailable.");
+        enterEdge(0, rotatedEdges.left + 1);
+        checkEdges({ rotatedEdges.left + 1, rotatedEdges.top, rotatedEdges.right, rotatedEdges.bottom });
+        activate(apply);
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.crop->edges().bottom
+                    == edges.bottom - 1; }, "Rotated crop adjustment did not map to the original upright edge.");
+        check(library->variant(id).recipe.rotation == UserRotation::Clockwise90,
+            "Applying crop changed rotation.");
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Rotated crop could not reopen.");
+        enterEdge(0, rotatedEdges.left);
+        activate(apply);
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe == rotatedSaved; },
+            "Restoring the rotated draft did not preserve its source rectangle.");
+        for (const auto rotation : { UserRotation::Clockwise180, UserRotation::Clockwise270, UserRotation::Identity }) {
+            rotateRight->click();
+            waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.rotation == rotation; },
+                "Four clockwise turns did not return to identity.");
+        }
+        check(library->variant(id).recipe == saved, "Four turns changed the saved recipe.");
+        rotateLeft->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.rotation == UserRotation::Clockwise270; },
+            "Rotate Left did not wrap to 270 degrees.");
+        {
+            SqliteDatabase database(nativePath(catalog));
+            database.execute("CREATE TRIGGER reject_rotation BEFORE UPDATE OF rotation_v1 ON photo_variants "
+                             "BEGIN SELECT RAISE(ABORT, 'injected rotation write failure'); END;");
+            resetRotation->click();
+            waitFor([&] { return window.statusBar()->currentMessage().contains(QStringLiteral("Could not save edit")); },
+                "Failed rotation persistence was not reported.");
+            database.execute("DROP TRIGGER reject_rotation;");
+        }
+        waitFor([&] { return exportButton->isEnabled(); }, "Failed rotation save did not restore the committed preview.");
+        check(library->variant(id).recipe.rotation == UserRotation::Clockwise270
+                && library->variant(id).recipe.crop == saved.crop,
+            "Failed rotation persistence changed saved geometry.");
+        resetRotation->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe == saved; },
+            "Reset Rotation did not preserve the saved crop.");
+        std::cout << "JPEG rotation through preview ready: " << jpegRotationMs
+                  << " ms, process peak before/after rotation fixture: " << jpegPeak << "/"
+                  << peakWorkingSetMiB() << " MiB\n";
         begin->click();
         waitFor([&] { return apply->isEnabled(); }, "Reopening crop did not show the full source.");
         check(view->image() == fullImage && view->draftCrop() == saved.crop->edges(),
@@ -5394,6 +6163,7 @@ namespace {
             SqliteDatabase database(nativePath(catalog));
             database.execute("CREATE TRIGGER reject_crop BEFORE UPDATE OF crop ON photo_variants "
                              "BEGIN SELECT RAISE(ABORT, 'injected crop write failure'); END;");
+            window.statusBar()->clearMessage();
             apply->click();
             waitFor([&] { return window.statusBar()->currentMessage().contains(QStringLiteral("Could not save edit")); },
                 "Failed crop persistence was not reported.");
@@ -5401,24 +6171,32 @@ namespace {
         }
         waitFor([&] { return exportButton->isEnabled(); }, "Failed crop persistence did not restore the preview.");
         check(library->variant(id).recipe == saved, "A failed crop save changed the committed recipe.");
+        rotateRight->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe == rotatedSaved; },
+            "Rotation before reopening did not become authoritative.");
         begin->click();
         waitFor([&] { return apply->isEnabled(); }, "Could not start a draft before changing catalogs.");
         window.closeCatalog();
         checkSuccess(window.openCatalog(catalog), "Reopening crop catalog");
         select(*uiPhoto);
         waitFor([&] { return exportButton->isEnabled(); }, "Reopened crop did not become authoritative.");
-        check(library->variant(id).recipe == saved && !view->draftCrop(),
+        check(library->variant(id).recipe == rotatedSaved && !view->draftCrop(),
             "A discarded draft replaced the saved crop on catalog switching.");
         writeFixture(uiPath, bytes);
         button("refreshPreview")->click();
         waitFor([&] { return view->text().contains(QStringLiteral("Saved crop")); },
             "A changed source silently reused the stored crop.");
-        check(!exportButton->isEnabled() && library->variant(id).recipe == saved,
+        check(!exportButton->isEnabled() && library->variant(id).recipe == rotatedSaved,
             "A stale crop became exportable or changed the saved recipe.");
         writeFixture(uiPath, original);
         activate(reset);
         waitFor([&] { return exportButton->isEnabled() && !library->variant(id).recipe.crop; },
             "Reset did not restore an uncropped preview.");
+        check(library->variant(id).recipe.rotation == UserRotation::Clockwise90,
+            "Reset Crop removed the saved rotation after source replacement.");
+        resetRotation->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.rotation == UserRotation::Identity; },
+            "Reset Rotation did not restore the source geometry.");
         check(library->variant(id).recipe == edits && readFixture(uiPath) == original,
             "Reset changed other edits or the original.");
         const auto minimum = view->minimumSize();
@@ -5568,6 +6346,38 @@ namespace {
             return exportButton->isEnabled() && library->variantsForPhoto(rawPhoto).front().recipe.crop;
         }, "A crop-only edit tried to redevelop the hidden RAW.");
         const auto rawApplyMs = timer.nsecsElapsed() / 1e6;
+        const auto rawRotationPeak = peakWorkingSetMiB();
+        const auto rawLoads = previewLoader->sourceLoadCount();
+        timer.restart();
+        rotateRight->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(rawId).recipe.rotation == UserRotation::Clockwise90; },
+            "Rotation-only edit tried to reload or redevelop the hidden RAW.");
+        const auto rawRotationMs = timer.nsecsElapsed() / 1e6;
+        check(view->image().size() == QSize(127, 68) && previewLoader->sourceLoadCount() == rawLoads
+                && library->variant(rawId).recipe.crop->edges() == rawEdges,
+            "Oriented RAW rotation changed the source crop.");
+        std::cout << "RAW rotation through preview ready: " << rawRotationMs
+                  << " ms, process peak before/after rotation: " << rawRotationPeak << "/"
+                  << peakWorkingSetMiB() << " MiB (source hidden, zero source reloads)\n";
+        reset->click();
+        waitFor([&] { return exportButton->isEnabled() && !library->variant(rawId).recipe.crop; },
+            "Reset Crop on rotated RAW could not reuse its developed raster.");
+        check(library->variant(rawId).recipe.rotation == UserRotation::Clockwise90,
+            "Reset Crop changed the saved rotation.");
+        begin->click();
+        waitFor([&] { return apply->isEnabled(); }, "Rotated RAW full-frame crop did not become ready.");
+        enterEdge(0, rawWidth - rawEdges.bottom);
+        enterEdge(1, rawEdges.left);
+        enterEdge(2, rawWidth - rawEdges.top);
+        enterEdge(3, rawEdges.right);
+        apply->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(rawId).recipe.crop; },
+            "Rotated RAW crop could not save.");
+        check(library->variant(rawId).recipe.crop->edges() == rawEdges,
+            "Rotated RAW crop controls saved the wrong upright source rectangle.");
+        resetRotation->click();
+        waitFor([&] { return exportButton->isEnabled() && library->variant(rawId).recipe.rotation == UserRotation::Identity; },
+            "RAW Reset Rotation could not reuse the hidden developed raster.");
         timer.restart();
         activate(begin);
         waitFor([&] { return apply->isEnabled(); }, "Reopening the native draft tried to redevelop the hidden RAW.");
@@ -5623,6 +6433,22 @@ int main(int argc, char** argv)
             std::cout << "Preview navigation geometry passed.\n";
             return 0;
         }
+        if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--straightening-check") {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(),"Could not create straightening fixtures.");
+            checkStraightening(fixtures);
+            std::cout << "Straightening reference and lifecycle checks passed.\n";
+            return 0;
+        }
+        if (argc == 4 && QString::fromLocal8Bit(argv[1]) == "--straightening-study") {
+#ifdef _WIN32
+            const auto font=QFontDatabase::addApplicationFont(QDir(qEnvironmentVariable("SystemRoot")).filePath(QStringLiteral("Fonts/segoeui.ttf")));
+            const auto families=QFontDatabase::applicationFontFamilies(font);
+            if(!families.empty()) QApplication::setFont(QFont(families.front(),9));
+#endif
+            measureStraightening(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]));
+            return 0;
+        }
         if ((argc == 3 || argc == 4) && QString::fromLocal8Bit(argv[1]) == "--navigation-study") {
 #ifdef _WIN32
             if (argc == 4) {
@@ -5635,6 +6461,19 @@ int main(int argc, char** argv)
 #endif
             measureNavigation(QString::fromLocal8Bit(argv[2]),
                 argc == 4 ? QString::fromLocal8Bit(argv[3]) : QString {});
+            return 0;
+        }
+        if ((argc == 3 || argc == 4) && QString::fromLocal8Bit(argv[1]) == "--rotation-study") {
+#ifdef _WIN32
+            if (argc == 4) {
+                const auto font = QFontDatabase::addApplicationFont(
+                    QDir(qEnvironmentVariable("SystemRoot")).filePath(QStringLiteral("Fonts/segoeui.ttf")));
+                const auto families = QFontDatabase::applicationFontFamilies(font);
+                if (!families.empty())
+                    QApplication::setFont(QFont(families.front(), 9));
+            }
+#endif
+            measureRotation(QString::fromLocal8Bit(argv[2]), argc == 4 ? QString::fromLocal8Bit(argv[3]) : QString {});
             return 0;
         }
         if ((argc == 2 || argc == 3) && QString::fromLocal8Bit(argv[1]) == "--crop-study") {
@@ -5773,6 +6612,7 @@ int main(int argc, char** argv)
         checkOrientedJpegExport(root);
         checkNavigationView();
         checkCrop(root);
+        checkStraightening(root);
         checkMaximumJpegExport(root);
         checkThumbnailCache(root);
         checkColorManagement(window, root);

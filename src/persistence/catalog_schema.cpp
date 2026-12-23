@@ -792,6 +792,18 @@ namespace afterimage {
                              "CHECK(length(crop) <= 160); PRAGMA user_version = 21;");
         }
 
+        void migrateVersion21To22(SqliteDatabase& database)
+        {
+            database.execute("ALTER TABLE photo_variants ADD COLUMN rotation_v1 INTEGER NOT NULL DEFAULT 0 "
+                             "CHECK(rotation_v1 BETWEEN 0 AND 3); PRAGMA user_version = 22;");
+        }
+
+        void migrateVersion22To23(SqliteDatabase& database)
+        {
+            database.execute("ALTER TABLE photo_variants ADD COLUMN straightening_v1 INTEGER NOT NULL DEFAULT 0 "
+                             "CHECK(straightening_v1 BETWEEN -4500 AND 4500); PRAGMA user_version = 23;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -844,7 +856,7 @@ namespace afterimage {
             // Version 4 changes the SQLite header only and shares the version 3 schema.
             static const auto known = [] {
                 auto reference = SqliteDatabase::inMemory();
-                std::array<std::vector<SchemaObject>, 20> schemas;
+                std::array<std::vector<SchemaObject>, 22> schemas;
                 migrateVersion0To1(reference);
                 schemas[0] = readSchema(reference);
                 migrateVersion1To2(reference);
@@ -885,6 +897,10 @@ namespace afterimage {
                 schemas[18] = readSchema(reference);
                 migrateVersion20To21(reference);
                 schemas[19] = readSchema(reference);
+                migrateVersion21To22(reference);
+                schemas[20] = readSchema(reference);
+                migrateVersion22To23(reference);
+                schemas[21] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1039,6 +1055,12 @@ namespace afterimage {
             }
             if (version < 21) {
                 migrateVersion20To21(database);
+            }
+            if (version < 22) {
+                migrateVersion21To22(database);
+            }
+            if (version < 23) {
+                migrateVersion22To23(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

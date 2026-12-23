@@ -74,9 +74,11 @@ namespace afterimage::frontend {
         bool linearInput { false };
         bool complete { true };
         bool cropDraft { false };
+        bool straightenPreparation { false };
         bool fullGeometry { false };
         bool decodedAtNativeSize { false };
         bool incompatibleCrop { false };
+        bool incompatibleStraightening { false };
         QImage image;
         imaging::RgbHistogram histogram;
         std::optional<VariantKey> variant;
@@ -98,6 +100,20 @@ namespace afterimage::frontend {
                 && recipe.crop->matchesSource(source->asset, source->contentHash, interpretation)
                 && recipe.crop->matchesGeometry(size.width(), size.height()));
         }
+        [[nodiscard]] QSize retainedSize() const noexcept
+        {
+            if (!recipe.crop) return fullRasterSize();
+            const auto e = recipe.crop->edges();
+            return {e.right-e.left, e.bottom-e.top};
+        }
+        [[nodiscard]] QSize compositionSize() const noexcept
+        {
+            const auto retained = retainedSize();
+            const auto geometry = straighteningGeometry(retained.width(), retained.height(), recipe.straightening);
+            if (!geometry) return {};
+            const QSize size(geometry->width, geometry->height);
+            return swapsAxes(recipe.rotation) ? size.transposed() : size;
+        }
     };
 
     [[nodiscard]] PhotoPreviewResult readPhotoForExport(
@@ -115,10 +131,13 @@ namespace afterimage::frontend {
         PhotoPreviewLoader(Completion completion, QObject* parent);
         ~PhotoPreviewLoader() override;
 
-        void request(std::vector<Asset> assets, const Variant& variant, bool cropDraft = false);
-        void render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft = false);
+        void request(std::vector<Asset> assets, const Variant& variant, bool cropDraft = false,
+            bool straightenPreparation = false);
+        void render(PhotoPreviewResult decoded, EditRecipe recipe, bool cropDraft = false,
+            bool straightenPreparation = false);
         void clear();
         [[nodiscard]] bool loading() const noexcept { return active_ || pending_.has_value(); }
+        [[nodiscard]] unsigned sourceLoadCount() const noexcept { return sourceLoadCount_; }
 
     private:
         struct Request final {
@@ -132,6 +151,7 @@ namespace afterimage::frontend {
         std::optional<Request> pending_;
         QThread* active_ { nullptr };
         bool discardActive_ { false };
+        unsigned sourceLoadCount_ { 0 };
     };
 
     class PhotoPreviewView final : public QLabel {
@@ -155,7 +175,8 @@ namespace afterimage::frontend {
         [[nodiscard]] std::optional<FileHash> displayProfileFingerprint() const;
         void setMonitorProfileProvider(std::unique_ptr<MonitorProfileProvider> provider);
         void refreshDisplayProfile();
-        void showCrop(QSize source, CropEdges edges);
+        void showCrop(QSize source, CropEdges edges, StraighteningAngle angle = StraighteningAngle {}, bool swapped = false);
+        void setStraighteningGuides(bool enabled, QSize composition = {});
         void clearCrop();
         void setCropChanged(std::function<void()> callback);
         void setDraftCrop(CropEdges edges);
@@ -191,6 +212,10 @@ namespace afterimage::frontend {
         std::optional<CropEdges> crop_;
         std::optional<CropDrag> cropDrag_;
         QSize cropSource_;
+        StraighteningAngle cropStraightening_ {};
+        bool cropSwapped_ { false };
+        bool straighteningGuides_ { false };
+        QSize straighteningDraftSize_;
         std::function<void()> cropChanged_;
         void updateDisplay();
         struct DisplayState;

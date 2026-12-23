@@ -591,7 +591,9 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
             std::filesystem::directory_iterator {});
     };
     const auto files = fileCount();
-    const EditRecipe legacy { ExposureAdjustment { 7 }, RecipeVersion::Legacy };
+    EditRecipe legacy { ExposureAdjustment { 7 }, RecipeVersion::Legacy };
+    legacy.rotation = UserRotation::Clockwise90;
+    legacy.straightening = StraighteningAngle(-153);
     session->setVariantRecipe(original.key.id, legacy);
     session->setVariantRawSourceMode(original.key.id, RawSourceMode::Companion);
     const auto copy = session->createVirtualCopy(original.key.id);
@@ -602,8 +604,10 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     EXPECT_EQ(copy.source.mode, RawSourceMode::Companion);
     session->setVariantRawSourceMode(copy.key.id, RawSourceMode::Embedded);
     EXPECT_EQ(session->variant(original.key.id).source.mode, RawSourceMode::Companion);
-    const EditRecipe curve { ExposureAdjustment { 13 }, RecipeVersion::MasterPointCurve,
+    EditRecipe curve { ExposureAdjustment { 13 }, RecipeVersion::MasterPointCurve,
         RenderedRgbGains { 1250, 1000, 875 }, MasterToneCurve::fromText("0,0;0.5,0.3;1,1") };
+    curve.rotation = UserRotation::Clockwise270;
+    curve.straightening = StraighteningAngle(4500);
     session->setVariantRecipe(copy.key.id, curve);
     EXPECT_EQ(session->variant(original.key.id).recipe, legacy);
     const auto second = session->createVirtualCopy(copy.key.id);

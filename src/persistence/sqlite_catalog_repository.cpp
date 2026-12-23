@@ -490,7 +490,7 @@ namespace afterimage {
         constexpr std::string_view variantColumns
             = "id, photo_id, copy_number, exposure_tenths, recipe_version, "
               "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop";
+              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -506,12 +506,26 @@ namespace afterimage {
                 throw std::runtime_error("The variant has an unsupported render recipe version.");
             }
             const auto crop = statement.columnText(12);
+            const auto savedRotation = statement.columnInt64(13);
+            if (savedRotation < 0 || savedRotation > 3)
+                throw std::runtime_error("The variant has an invalid saved rotation.");
+            const auto rotation = static_cast<UserRotation>(savedRotation);
+            const auto savedAngle = statement.columnInt64(14);
+            if (savedAngle < -StraighteningAngle::maximum || savedAngle > StraighteningAngle::maximum)
+                throw std::runtime_error("The variant has an invalid saved straightening angle.");
+            const auto angle = StraighteningAngle(static_cast<int>(savedAngle));
+            const auto parsedCrop = crop.empty() ? std::nullopt : Crop::fromText(crop);
+            if (parsedCrop && angle.centidegrees()) {
+                const auto edges = parsedCrop->edges();
+                if (!straighteningGeometry(edges.right - edges.left, edges.bottom - edges.top, angle))
+                    throw std::runtime_error("The saved crop cannot support this straightening angle.");
+            }
             return Variant { { *photoId, *id }, statement.columnInt64(2),
                 EditRecipe { ExposureAdjustment { statement.columnInt(3) }, version,
                     RenderedRgbGains {
                         statement.columnInt(5), statement.columnInt(6), statement.columnInt(7) },
                     MasterToneCurve::fromText(statement.columnText(8)),
-                    crop.empty() ? std::nullopt : Crop::fromText(crop) },
+                    parsedCrop, rotation, angle },
                 { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
                     static_cast<RawSourceMode>(statement.columnInt(10)),
                     static_cast<EncodedColorVersion>(statement.columnInt(11)) } };
@@ -770,12 +784,12 @@ namespace afterimage {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop) "
+            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1) "
             "SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
             "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
-            "source_version, raw_source_mode, encoded_color_version, crop "
+            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1 "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());
@@ -790,10 +804,15 @@ namespace afterimage {
 
     bool SqliteCatalogRepository::setVariantRecipe(const VariantId& id, const EditRecipe& recipe)
     {
+        if (recipe.crop && recipe.straightening.centidegrees()) {
+            const auto edges = recipe.crop->edges();
+            if (!straighteningGeometry(edges.right - edges.left, edges.bottom - edges.top, recipe.straightening))
+                throw std::invalid_argument("The crop cannot support this straightening angle.");
+        }
         auto statement = database_.prepare(
             "UPDATE photo_variants SET exposure_tenths = ?2, recipe_version = ?3, "
             "rendered_red_thousandths = ?4, rendered_green_thousandths = ?5, "
-            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8 "
+            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, straightening_v1 = ?10 "
             "WHERE id = ?1 RETURNING id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
@@ -803,6 +822,8 @@ namespace afterimage {
         statement.bindInt(6, recipe.whiteBalance.blue());
         statement.bindText(7, recipe.masterCurve.toText());
         statement.bindText(8, recipe.crop ? recipe.crop->toText() : std::string {});
+        statement.bindInt(9, static_cast<int>(recipe.rotation));
+        statement.bindInt(10, recipe.straightening.centidegrees());
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.

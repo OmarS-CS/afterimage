@@ -3,10 +3,12 @@
 #include "photo_preview.hpp"
 #include "imaging/romm_rgb.hpp"
 #include "imaging/scanline_edits.hpp"
+#include "imaging/straightening.hpp"
 
 #include <QColorSpace>
 #include <QElapsedTimer>
 #include <QThread>
+#include <QRgba64>
 
 #include <algorithm>
 #include <array>
@@ -133,11 +135,20 @@ namespace afterimage::frontend {
         const imaging::ProfileInput& profile, const imaging::RawLinearImage* raw,
         const EditRecipe& recipe, int maxEdge, bool retainPreview, std::optional<bool> outputBpc,
         qint64* areaAndOutputNs = nullptr, QSize qualificationSize = {},
-        const imaging::QualificationRowReader* qualificationRows = nullptr, bool measureHistogram = true,
-        const QRect& region = {}, const imaging::IccTransform* displayTransform = nullptr)
+        const imaging::QualificationRowReader* qualificationRows = nullptr,
+        bool measureHistogram = true, const QRect& region = {},
+        const imaging::IccTransform* displayTransform = nullptr,
+        std::optional<bool> compatibilityLinearInput = std::nullopt,
+        imaging::StraighteningKernel straighteningKernel = imaging::StraighteningKernel::CatmullRom,
+        qint64* interpolationNs = nullptr)
     {
-        const bool packed = (recipe.crop || !region.isEmpty()) && (encoded.format() == QImage::Format_RGB32
-            || encoded.format() == QImage::Format_ARGB32);
+        const bool rotated = recipe.rotation != UserRotation::Identity;
+        const bool straightened = recipe.straightening.centidegrees() != 0;
+        if (!validRotation(recipe.rotation))
+            throw std::invalid_argument("Invalid user rotation.");
+        const bool packed = (recipe.crop || rotated || straightened || !region.isEmpty())
+            && (encoded.format() == QImage::Format_RGB32
+                || encoded.format() == QImage::Format_ARGB32);
         const auto full = qualificationRows ? qualificationSize
             : raw                           ? QSize { raw->width, raw->height }
                                             : encoded.size();
@@ -145,26 +156,42 @@ namespace afterimage::frontend {
             || (raw
                 && static_cast<std::uint64_t>(full.width()) * full.height()
                     != raw->pixels.size())) {
-            return { };
+            return {};
         }
         if (recipe.crop && !recipe.crop->matchesGeometry(full.width(), full.height()))
             throw std::invalid_argument("Saved crop does not match the source geometry.");
-        auto bounds = recipe.crop ? recipe.crop->edges()
-                                        : CropEdges { 0, 0, full.width(), full.height() };
-        if (!region.isEmpty()) {
-            if (!QRect(0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top).contains(region))
+        auto bounds
+            = recipe.crop ? recipe.crop->edges() : CropEdges { 0, 0, full.width(), full.height() };
+        const auto geometry = straighteningGeometry(
+            bounds.right - bounds.left, bounds.bottom - bounds.top, recipe.straightening);
+        if (!geometry || (straightened && qualificationRows))
+            return {};
+        if (!region.isEmpty() && !straightened) {
+            QSize composition { bounds.right - bounds.left, bounds.bottom - bounds.top };
+            if (swapsAxes(recipe.rotation))
+                composition.transpose();
+            if (!QRect(QPoint {}, composition).contains(region))
                 return {};
-            bounds = { bounds.left + region.x(), bounds.top + region.y(),
-                bounds.left + region.x() + region.width(), bounds.top + region.y() + region.height() };
+            const auto selection
+                = rotateEdges({ region.x(), region.y(), region.x() + region.width(),
+                                  region.y() + region.height() },
+                    composition.width(), composition.height(), inverse(recipe.rotation));
+            bounds = { bounds.left + selection.left, bounds.top + selection.top,
+                bounds.left + selection.right, bounds.top + selection.bottom };
         }
-        const QSize size { bounds.right - bounds.left, bounds.bottom - bounds.top };
-        const bool convertRegion = !raw && !packed && !region.isEmpty()
+        const QSize inputSize { bounds.right - bounds.left, bounds.bottom - bounds.top };
+        const QSize trimmed = straightened ? QSize(geometry->width, geometry->height) : inputSize;
+        const auto composition = swapsAxes(recipe.rotation) ? trimmed.transposed() : trimmed;
+        if (straightened && !region.isEmpty() && !QRect(QPoint {}, composition).contains(region))
+            return {};
+        const auto size = straightened && !region.isEmpty() ? region.size() : composition;
+        const bool convertRegion = !straightened && !raw && !packed && !region.isEmpty()
             && encoded.format() != QImage::Format_RGB888;
         const auto rgb = raw || qualificationRows || packed ? QImage {}
-            : convertRegion
-                ? encoded.copy(QRect(QPoint(bounds.left, bounds.top), size))
-                      .convertToFormat(QImage::Format_RGB888)
-                : encoded.convertToFormat(QImage::Format_RGB888);
+            : compatibilityLinearInput.value_or(false)      ? encoded
+            : convertRegion ? encoded.copy(QRect(QPoint(bounds.left, bounds.top), inputSize))
+                                  .convertToFormat(QImage::Format_RGB888)
+                            : encoded.convertToFormat(QImage::Format_RGB888);
         if (!raw && !qualificationRows && !packed && rgb.isNull())
             return {};
         auto target = size;
@@ -182,25 +209,29 @@ namespace afterimage::frontend {
             }
         }
         std::optional<imaging::SourceColorConversion> source;
-        if (!raw && !qualificationRows) {
+        if (!raw && !qualificationRows && !compatibilityLinearInput) {
             source.emplace(imaging::sourceColorConversion(profile));
         }
 
         const imaging::ScanlineEdits edits { recipe };
+        const auto legacyLevels
+            = compatibilityLinearInput && recipe.version == RecipeVersion::Legacy
+            ? std::optional(imaging::legacyExposureLevels(recipe.exposure))
+            : std::nullopt;
         Row row(size.width());
         Row outputRow(target.width());
         for (;;) {
             ManagedRenderResult rendered;
             rendered.image = QImage { target, QImage::Format_RGB888 };
             if (rendered.image.isNull()) {
-                return { };
+                return {};
             }
             std::shared_ptr<WorkingPreview> canonical;
             QImage compatibilityFullSize;
-            if (retainPreview && !destination && size != target) {
+            if (retainPreview && !straightened && !destination && size != target) {
                 compatibilityFullSize = QImage { size, QImage::Format_RGB888 };
                 if (compatibilityFullSize.isNull()) {
-                    return { };
+                    return {};
                 }
             }
             if (retainPreview) {
@@ -211,31 +242,187 @@ namespace afterimage::frontend {
             }
             WorkingDownsampler sampler { size, target };
             bool badSource = false;
+            // A short output strip and a tile-local source block keep arbitrary
+            // rotation bounded without repeatedly decoding or retaining a second full raster.
+            constexpr int stripHeight = 16, tileWidth = 32;
+            Row strip, block;
+            const auto sourcePoint = [&](int x, int y) {
+                const auto p = rotationSourcePixel(x + region.x(), y + region.y(), geometry->width,
+                    geometry->height, recipe.rotation);
+                return geometry->source(p.x, p.y);
+            };
+            const auto prepareStrip = [&](int top) {
+                const int height = std::min(stripHeight, size.height() - top);
+                strip.resize(static_cast<std::size_t>(size.width()) * height);
+                for (int left = 0; left < size.width(); left += tileWidth) {
+                    if (interrupted())
+                        return false;
+                    const int width = std::min(tileWidth, size.width() - left);
+                    const auto a = sourcePoint(left, top), b = sourcePoint(left + width - 1, top);
+                    const auto c = sourcePoint(left, top + height - 1),
+                               d = sourcePoint(left + width - 1, top + height - 1);
+                    const int x0
+                        = static_cast<int>(std::floor(std::min({ a.x, b.x, c.x, d.x }))) - 1;
+                    const int y0
+                        = static_cast<int>(std::floor(std::min({ a.y, b.y, c.y, d.y }))) - 1;
+                    const int x1
+                        = static_cast<int>(std::floor(std::max({ a.x, b.x, c.x, d.x }))) + 2;
+                    const int y1
+                        = static_cast<int>(std::floor(std::max({ a.y, b.y, c.y, d.y }))) + 2;
+                    if (x0 < 0 || y0 < 0 || x1 >= inputSize.width() || y1 >= inputSize.height())
+                        throw std::runtime_error(
+                            "Straightening neighbourhood exceeded the retained source.");
+                    const int stride = x1 - x0 + 1;
+                    block.resize(static_cast<std::size_t>(stride) * (y1 - y0 + 1));
+                    for (int y = y0; y <= y1; ++y) {
+                        auto* pixels = block.data() + static_cast<std::size_t>(y - y0) * stride;
+                        const int sy = y + bounds.top, sx = x0 + bounds.left;
+                        if (raw) {
+                            std::copy_n(raw->pixels.data()
+                                    + static_cast<std::size_t>(sy) * full.width() + sx,
+                                stride, pixels);
+                        }
+                        else {
+                            for (int i = 0; i < stride; ++i) {
+                                if (compatibilityLinearInput.value_or(false)) {
+                                    const auto code = reinterpret_cast<const QRgba64*>(
+                                        encoded.constScanLine(sy))[sx + i];
+                                    pixels[i] = { code.red() / 65535.0f, code.green() / 65535.0f,
+                                        code.blue() / 65535.0f };
+                                }
+                                else {
+                                    int r, g, b;
+                                    if (packed) {
+                                        const auto code = reinterpret_cast<const QRgb*>(
+                                            encoded.constScanLine(sy))[sx + i];
+                                        r = qRed(code);
+                                        g = qGreen(code);
+                                        b = qBlue(code);
+                                    }
+                                    else {
+                                        const auto* code = rgb.constScanLine(sy) + 3 * (sx + i);
+                                        r = code[0];
+                                        g = code[1];
+                                        b = code[2];
+                                    }
+                                    if (legacyLevels) {
+                                        pixels[i] = { static_cast<float>((*legacyLevels)[r].linear),
+                                            static_cast<float>((*legacyLevels)[g].linear),
+                                            static_cast<float>((*legacyLevels)[b].linear) };
+                                    }
+                                    else if (compatibilityLinearInput) {
+                                        pixels[i] = { imaging::decodeSrgb(r / 255.0f),
+                                            imaging::decodeSrgb(g / 255.0f),
+                                            imaging::decodeSrgb(b / 255.0f) };
+                                    }
+                                    else {
+                                        pixels[i] = { r / 255.0f, g / 255.0f, b / 255.0f };
+                                    }
+                                }
+                            }
+                            if (source && !source->transform.apply(pixels, stride)) {
+                                badSource = true;
+                                return false;
+                            }
+                        }
+                        if (!legacyLevels)
+                            edits.apply(pixels, stride, nullptr);
+                        if (compatibilityLinearInput)
+                            for (int i = 0; i < stride; ++i)
+                                pixels[i] = imaging::linearSrgbToRomm(pixels[i]);
+                    }
+                    QElapsedTimer sampleTimer;
+                    if (interpolationNs)
+                        sampleTimer.start();
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            const auto p = sourcePoint(left + x, top + y);
+                            strip[static_cast<std::size_t>(y) * size.width() + left + x]
+                                = imaging::sampleStraightened(
+                                    p.x, p.y,
+                                    [&](int sx, int sy) {
+                                        return block[static_cast<std::size_t>(sy - y0) * stride + sx
+                                            - x0];
+                                    },
+                                    straighteningKernel);
+                        }
+                    }
+                    if (interpolationNs)
+                        *interpolationNs += sampleTimer.nsecsElapsed();
+                }
+                return true;
+            };
             for (int y = 0; y < size.height(); ++y) {
                 if (interrupted()) {
-                    return { };
+                    return {};
                 }
-                if (qualificationRows) {
-                    if (recipe.crop || !(*qualificationRows)(y, row.data(), row.size()))
-                        return { };
+                if (straightened) {
+                    if (y % stripHeight == 0 && !prepareStrip(y)) {
+                        if (badSource)
+                            break;
+                        return {};
+                    }
+                    std::copy_n(
+                        strip.data() + static_cast<std::size_t>(y % stripHeight) * size.width(),
+                        row.size(), row.data());
+                    if (retainPreview && measureHistogram)
+                        rendered.histogram.add(row.data(), row.size());
+                }
+                else if (qualificationRows) {
+                    if (recipe.crop || rotated || !(*qualificationRows)(y, row.data(), row.size()))
+                        return {};
                 }
                 else if (raw) {
-                    const auto offset = static_cast<std::size_t>(y + bounds.top) * full.width()
-                        + bounds.left;
-                    std::copy_n(raw->pixels.data() + offset,
-                        row.size(), row.data());
+                    if (!rotated) {
+                        const auto offset
+                            = static_cast<std::size_t>(y + bounds.top) * full.width() + bounds.left;
+                        std::copy_n(raw->pixels.data() + offset, row.size(), row.data());
+                    }
+                    else {
+                        for (int x = 0; x < size.width(); ++x) {
+                            const auto pixel = rotationSourcePixel(
+                                x, y, inputSize.width(), inputSize.height(), recipe.rotation);
+                            row[x] = raw->pixels[static_cast<std::size_t>(pixel.y + bounds.top)
+                                    * full.width()
+                                + pixel.x + bounds.left];
+                        }
+                    }
                 }
                 else {
-                    if (packed) {
-                        const auto* input = reinterpret_cast<const QRgb*>(encoded.constScanLine(y + bounds.top))
+                    if (rotated) {
+                        for (int x = 0; x < size.width(); ++x) {
+                            const auto pixel = rotationSourcePixel(
+                                x, y, inputSize.width(), inputSize.height(), recipe.rotation);
+                            if (packed) {
+                                const auto code
+                                    = reinterpret_cast<const QRgb*>(encoded.constScanLine(
+                                        pixel.y + bounds.top))[pixel.x + bounds.left];
+                                row[x] = { qRed(code) / 255.0f, qGreen(code) / 255.0f,
+                                    qBlue(code) / 255.0f };
+                            }
+                            else {
+                                const auto* bytes = convertRegion
+                                    ? rgb.constScanLine(pixel.y) + pixel.x * 3
+                                    : rgb.constScanLine(pixel.y + bounds.top)
+                                        + (pixel.x + bounds.left) * 3;
+                                row[x]
+                                    = { bytes[0] / 255.0f, bytes[1] / 255.0f, bytes[2] / 255.0f };
+                            }
+                        }
+                    }
+                    else if (packed) {
+                        const auto* input
+                            = reinterpret_cast<const QRgb*>(encoded.constScanLine(y + bounds.top))
                             + bounds.left;
                         for (auto& pixel : row) {
                             const auto code = *input++;
-                            pixel = { qRed(code) / 255.0f, qGreen(code) / 255.0f, qBlue(code) / 255.0f };
+                            pixel = { qRed(code) / 255.0f, qGreen(code) / 255.0f,
+                                qBlue(code) / 255.0f };
                         }
                     }
                     else {
-                        const auto* bytes = convertRegion ? rgb.constScanLine(y)
+                        const auto* bytes = convertRegion
+                            ? rgb.constScanLine(y)
                             : rgb.constScanLine(y + bounds.top) + bounds.left * 3;
                         readEncoded(bytes, row);
                     }
@@ -244,8 +431,9 @@ namespace afterimage::frontend {
                         break;
                     }
                 }
-                edits.apply(row.data(), row.size(),
-                    retainPreview && measureHistogram ? &rendered.histogram : nullptr);
+                if (!straightened)
+                    edits.apply(row.data(), row.size(),
+                        retainPreview && measureHistogram ? &rendered.histogram : nullptr);
                 if (!compatibilityFullSize.isNull()) {
                     writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), row);
                 }
@@ -292,7 +480,7 @@ namespace afterimage::frontend {
                 throw std::runtime_error("The sRGB source transform produced a non-finite pixel.");
             }
             // Discard the partial image and histogram before replaying with the fallback.
-            source.emplace(imaging::sourceColorConversion({ true, { } }));
+            source.emplace(imaging::sourceColorConversion({ true, {} }));
         }
     }
 
@@ -315,6 +503,104 @@ namespace afterimage::frontend {
             nullptr, {}, nullptr, measureHistogram);
     }
 
+    static QImage compatibilityInput(QImage image, bool linearInput)
+    {
+        const QColorSpace srgb { QColorSpace::SRgb };
+        if (!linearInput && image.colorSpace().isValid() && image.colorSpace() != srgb)
+            image = image.convertedToColorSpace(srgb);
+        return image;
+    }
+
+    ManagedRenderResult renderStraightenedCompatibilityPhoto(QImage encoded, bool linearInput,
+        const EditRecipe& recipe, int maxEdge, bool retainPreview, bool measureHistogram)
+    {
+        encoded = compatibilityInput(std::move(encoded), linearInput);
+        return renderWorkingPhoto(encoded, {}, nullptr, recipe, maxEdge, retainPreview,
+            std::nullopt, nullptr, {}, nullptr, measureHistogram, {}, nullptr,
+            linearInput && recipe.version != RecipeVersion::Legacy);
+    }
+
+    ManagedRenderResult renderStraighteningDraft(
+        const WorkingPreview& base, QSize fullCrop, StraighteningAngle angle, UserRotation rotation)
+    {
+        const auto geometry = straighteningGeometry(fullCrop.width(), fullCrop.height(), angle);
+        if (!geometry || base.size.isEmpty())
+            return {};
+        const QSize composition = swapsAxes(rotation) ? QSize(geometry->height, geometry->width)
+                                                      : QSize(geometry->width, geometry->height);
+        auto target = composition;
+        if (std::max(target.width(), target.height()) > 448)
+            target.scale(448, 448, Qt::KeepAspectRatio);
+        target = target.expandedTo({ 1, 1 });
+        ManagedRenderResult result;
+        result.image = QImage(target, QImage::Format_RGB888);
+        if (result.image.isNull())
+            return {};
+        auto working = std::make_shared<WorkingPreview>();
+        working->size = target;
+        working->pixels.resize(static_cast<std::size_t>(target.width()) * target.height());
+        const auto output = imaging::IccTransform::create(
+            imaging::workingRommProfile(), imaging::canonicalSrgbProfile(), true);
+        if (!output)
+            return {};
+        Row row(target.width());
+        const auto at = [&](int x, int y) {
+            return base.pixels[static_cast<std::size_t>(y) * base.size.width() + x];
+        };
+        for (int y = 0; y < target.height(); ++y) {
+            for (int x = 0; x < target.width(); ++x) {
+                const double dx = (x + 0.5) * composition.width() / target.width() - 0.5;
+                const double dy = (y + 0.5) * composition.height() / target.height() - 0.5;
+                double ux = dx, uy = dy;
+                switch (rotation) {
+                case UserRotation::Clockwise90:
+                    ux = dy;
+                    uy = geometry->height - 1 - dx;
+                    break;
+                case UserRotation::Clockwise180:
+                    ux = geometry->width - 1 - dx;
+                    uy = geometry->height - 1 - dy;
+                    break;
+                case UserRotation::Clockwise270:
+                    ux = geometry->width - 1 - dy;
+                    uy = dx;
+                    break;
+                default:
+                    break;
+                }
+                const auto source = geometry->source(ux, uy);
+                // Draft texels already average source areas. Keep their centre
+                // coordinates within the reduced raster while preserving exact framing.
+                const auto sx
+                    = std::clamp((source.x + 0.5) * base.size.width() / fullCrop.width() - 0.5, 0.0,
+                        base.size.width() - 1.0);
+                const auto sy
+                    = std::clamp((source.y + 0.5) * base.size.height() / fullCrop.height() - 0.5,
+                        0.0, base.size.height() - 1.0);
+                const int ix = static_cast<int>(sx), iy = static_cast<int>(sy);
+                const auto a = at(ix, iy), b = at(std::min(ix + 1, base.size.width() - 1), iy);
+                const auto c = at(ix, std::min(iy + 1, base.size.height() - 1)),
+                           d = at(std::min(ix + 1, base.size.width() - 1),
+                               std::min(iy + 1, base.size.height() - 1));
+                const double tx = sx - ix, ty = sy - iy;
+                const auto mix = [&](float a, float b, float c, float d) {
+                    return static_cast<float>(
+                        (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty);
+                };
+                row[x] = { mix(a.red, b.red, c.red, d.red), mix(a.green, b.green, c.green, d.green),
+                    mix(a.blue, b.blue, c.blue, d.blue) };
+            }
+            std::copy(row.begin(), row.end(),
+                working->pixels.begin() + static_cast<std::size_t>(y) * target.width());
+            if (!output->apply(row.data(), row.size()))
+                return {};
+            writeEncoded(result.image.scanLine(y), row);
+        }
+        result.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
+        result.canonical = std::move(working);
+        return result;
+    }
+
     QImage renderEditedThumbnail(
         const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs)
     {
@@ -328,6 +614,12 @@ namespace afterimage::frontend {
                 source.rawRaster.get(), source.recipe, edge, false, true, areaAndOutputNs)
                 .image;
         }
+        if (source.recipe.straightening.centidegrees()) {
+            if (source.rawRaster)
+                return renderWorkingPhoto({}, {}, source.rawRaster.get(), source.recipe, edge, false,
+                    std::nullopt, areaAndOutputNs).image;
+            return renderStraightenedCompatibilityPhoto(source.raster, source.linearInput, source.recipe, edge, false).image;
+        }
         // Preserve the established compatibility renderer including its output
         // quantization. Then filter the resulting sRGB codes in linear light.
         auto rendered = source.rawRaster
@@ -337,6 +629,16 @@ namespace afterimage::frontend {
             return rendered;
         return renderWorkingPhoto(rendered, { }, nullptr, { }, edge, false, true, areaAndOutputNs)
             .image;
+    }
+
+    QImage qualifyStraighteningImage(const PhotoPreviewResult& source, int edge,
+        imaging::StraighteningKernel kernel, qint64* interpolationNs)
+    {
+        if (!source.hasManagedRgb() || !source.cropMatches() || !source.recipe.straightening.centidegrees()) return {};
+        const imaging::ProfileInput empty {};
+        return renderWorkingPhoto(source.raster, source.embeddedProfile ? *source.embeddedProfile : empty,
+            source.rawRaster.get(), source.recipe, edge, false, true, nullptr, {}, nullptr, false,
+            {}, nullptr, std::nullopt, kernel, interpolationNs).image;
     }
 
     QImage renderPreviewRegion(const PhotoPreviewResult& source, QRect region,
@@ -362,13 +664,25 @@ namespace afterimage::frontend {
                 source.recipe, 0, false, bpc, nullptr, {}, nullptr, false,
                 region, associated ? &display.transform : nullptr).image;
         }
+        if (source.recipe.straightening.centidegrees()) {
+            const auto input = compatibilityInput(source.raster, source.linearInput);
+            return renderWorkingPhoto(input, {}, nullptr, source.recipe, 0, false, std::nullopt,
+                nullptr, {}, nullptr, false, region, associated ? &display.transform : nullptr,
+                source.linearInput && source.recipe.version != RecipeVersion::Legacy).image;
+        }
         const auto crop = source.recipe.crop ? source.recipe.crop->edges() : CropEdges {
             0, 0, source.raster.width(), source.raster.height() };
-        if (!QRect(0, 0, crop.right - crop.left, crop.bottom - crop.top).contains(region))
+        QSize composition { crop.right - crop.left, crop.bottom - crop.top };
+        if (swapsAxes(source.recipe.rotation))
+            composition.transpose();
+        if (!QRect(QPoint {}, composition).contains(region))
             return {};
+        const auto selection = rotateEdges({ region.x(), region.y(), region.x() + region.width(),
+            region.y() + region.height() }, composition.width(), composition.height(), inverse(source.recipe.rotation));
         auto recipe = source.recipe;
         recipe.crop.reset();
-        auto encoded = renderPhoto(source.raster.copy(region.translated(crop.left, crop.top)),
+        auto encoded = renderPhoto(source.raster.copy(crop.left + selection.left, crop.top + selection.top,
+            selection.right - selection.left, selection.bottom - selection.top),
             source.linearInput, recipe);
         if (associated) {
             const auto transform = imaging::IccTransform::create(
