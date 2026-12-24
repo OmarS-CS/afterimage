@@ -364,6 +364,7 @@ if(AFTERIMAGE_BUILD_TESTS)
         tests/imaging/linear_rgb_tests.cpp
         tests/imaging/straightening_tests.cpp
         tests/imaging/highlights_shadows_tests.cpp
+        tests/imaging/saturation_vibrance_tests.cpp
         tests/imaging/color_management_tests.cpp
         tests/imaging/master_tone_curve_tests.cpp
         tests/imaging/rgb_histogram_tests.cpp

@@ -14,6 +14,7 @@
 #include "imaging/jpeg_icc.hpp"
 #include "imaging/romm_rgb.hpp"
 #include "imaging/highlights_shadows.hpp"
+#include "imaging/saturation_vibrance.hpp"
 #include "imaging/raw_asset_metadata.hpp"
 #include "core/file_hasher.hpp"
 #include "core/file_inspector.hpp"
@@ -5372,6 +5373,7 @@ namespace {
         recipe.crop = Crop::forSource(
             { 7, 9, 88, 62 }, 93, 67, AssetId::generate(), hashBytes("straight", 8), {});
         recipe.highlightsShadows = HighlightsShadows(-73, 61);
+        recipe.saturationVibrance = SaturationVibrance(25, -32);
         const auto reference
             = renderManagedPhoto({}, {}, &input, recipe, 0, true, OutputTransformVersion::IccV1);
         check(reference.canonical && reference.canonical->size == QSize(81, 53),
@@ -5649,8 +5651,8 @@ namespace {
             "Oriented RAW straightening export was incorrect.");
     }
 
-    void exerciseHighlightsShadows(
-        const QString& path, const QString& screenshots = {}, bool withStraightening = true)
+    void exerciseTonalControls(const QString& path, const QString& screenshots = {},
+        bool withStraightening = true, bool chroma = false)
     {
         using namespace afterimage;
         using namespace afterimage::frontend;
@@ -5669,6 +5671,13 @@ namespace {
         recipe.whiteBalance = RenderedRgbGains(1030, 1000, 940);
         recipe.masterCurve = MasterToneCurve::fromText("0,0;0.5,0.4;1,1");
         recipe.straightening = StraighteningAngle(withStraightening ? 750 : 0);
+        if (chroma) recipe.highlightsShadows = HighlightsShadows(-35, 32);
+        const auto withValues = [&](int first, int second) {
+            auto adjusted = recipe;
+            if (chroma) adjusted.saturationVibrance = SaturationVibrance(first, second);
+            else adjusted.highlightsShadows = HighlightsShadows(first, second);
+            return adjusted;
+        };
         library->setVariantRecipe(id, recipe);
         const bool study = !screenshots.isEmpty();
         {
@@ -5684,11 +5693,11 @@ namespace {
                 window.findChild<QLabel*>(QStringLiteral("photoPreview")));
             auto* histogram = dynamic_cast<PhotoHistogramView*>(
                 window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
-            auto* highlights = window.findChild<QSlider*>(QStringLiteral("highlightsSlider"));
-            auto* shadows = window.findChild<QSpinBox*>(QStringLiteral("shadowsInput"));
+            auto* highlights = window.findChild<QSlider*>(chroma ? QStringLiteral("saturationSlider") : QStringLiteral("highlightsSlider"));
+            auto* shadows = window.findChild<QSpinBox*>(chroma ? QStringLiteral("vibranceInput") : QStringLiteral("shadowsInput"));
             auto* resetHighlights
-                = window.findChild<QPushButton*>(QStringLiteral("highlightsReset"));
-            auto* resetShadows = window.findChild<QPushButton*>(QStringLiteral("shadowsReset"));
+                = window.findChild<QPushButton*>(chroma ? QStringLiteral("saturationReset") : QStringLiteral("highlightsReset"));
+            auto* resetShadows = window.findChild<QPushButton*>(chroma ? QStringLiteral("vibranceReset") : QStringLiteral("shadowsReset"));
             auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
             check(loader && view && histogram && highlights && shadows && resetHighlights
                     && resetShadows && exportButton,
@@ -5735,8 +5744,7 @@ namespace {
             waitFor(
                 [&] {
                     return exportButton->isEnabled()
-                        && library->variant(id).recipe.highlightsShadows
-                        == HighlightsShadows(-75, 0);
+                        && library->variant(id).recipe == withValues(-75, 0);
                 },
                 "Tonal commit did not become authoritative.", 90000);
             const auto commit = timer.nsecsElapsed() / 1e6;
@@ -5745,13 +5753,12 @@ namespace {
                 "Tonal commit failed to change pixels or reloaded the source.");
             if (!study)
                 check(view->nativeZoom(), "Committed tonal render did not restore native navigation.");
-            saveScreenshot(QStringLiteral("highlight-reduction.png"));
+            saveScreenshot(chroma ? QStringLiteral("saturation-reduction.png") : QStringLiteral("highlight-reduction.png"));
             shadows->setValue(70);
             waitFor(
                 [&] {
                     return exportButton->isEnabled()
-                        && library->variant(id).recipe.highlightsShadows
-                        == HighlightsShadows(-75, 70);
+                        && library->variant(id).recipe == withValues(-75, 70);
                 },
                 "Combined tonal input not committed.", 90000);
             saveScreenshot(QStringLiteral("combined.png"));
@@ -5790,9 +5797,9 @@ namespace {
             check(copy.recipe == combined, "Virtual copy did not inherit tonal controls.");
             if (!study) {
                 SqliteDatabase database(nativePath(catalog));
-                database.execute("CREATE TRIGGER fail_tonal_save BEFORE UPDATE OF highlights_v1 ON "
-                                 "photo_variants "
-                                 "BEGIN SELECT RAISE(ABORT, 'test tonal failure'); END;");
+                database.execute(chroma
+                    ? "CREATE TRIGGER fail_tonal_save BEFORE UPDATE OF saturation_v1 ON photo_variants BEGIN SELECT RAISE(ABORT, 'test tonal failure'); END;"
+                    : "CREATE TRIGGER fail_tonal_save BEFORE UPDATE OF highlights_v1 ON photo_variants BEGIN SELECT RAISE(ABORT, 'test tonal failure'); END;");
                 highlights->setValue(10);
                 waitFor([&] { return exportButton->isEnabled() && highlights->value() == -75; },
                     "Failed tonal save did not restore the committed preview.", 90000);
@@ -5813,20 +5820,18 @@ namespace {
             waitFor(
                 [&] {
                     return exportButton->isEnabled()
-                        && library->variant(id).recipe.highlightsShadows
-                        == HighlightsShadows(0, 70);
+                        && library->variant(id).recipe == withValues(0, 70);
                 },
                 "Highlights reset affected shadows.", 90000);
-            saveScreenshot(QStringLiteral("shadow-lift.png"));
+            saveScreenshot(chroma ? QStringLiteral("vibrance-positive.png") : QStringLiteral("shadow-lift.png"));
             shadows->setValue(-80);
             waitFor(
                 [&] {
                     return exportButton->isEnabled()
-                        && library->variant(id).recipe.highlightsShadows
-                        == HighlightsShadows(0, -80);
+                        && library->variant(id).recipe == withValues(0, -80);
                 },
                 "Shadow darkening not committed.", 90000);
-            saveScreenshot(QStringLiteral("shadow-darkening.png"));
+            saveScreenshot(chroma ? QStringLiteral("vibrance-negative.png") : QStringLiteral("shadow-darkening.png"));
             resetShadows->click();
             waitFor(
                 [&] { return exportButton->isEnabled() && library->variant(id).recipe == recipe; },
@@ -5834,12 +5839,12 @@ namespace {
             check(view->image() == original && library->variant(copy.key.id).recipe == combined,
                 "Neutral reset changed pixels or virtual copy.");
             if (!study) {
-                auto* shadowsSlider = window.findChild<QSlider*>(QStringLiteral("shadowsSlider"));
+                auto* shadowsSlider = window.findChild<QSlider*>(chroma ? QStringLiteral("vibranceSlider") : QStringLiteral("shadowsSlider"));
                 check(shadowsSlider, "Keyboard shadow slider missing.");
                 shadowsSlider->setFocus();
                 QKeyEvent step(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
                 QApplication::sendEvent(shadowsSlider, &step);
-                waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe.highlightsShadows == HighlightsShadows(0,1); },
+                waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe == withValues(0, 1); },
                     "Keyboard shadow adjustment did not move one step.");
                 resetShadows->click();
                 waitFor([&] { return exportButton->isEnabled() && library->variant(id).recipe == recipe; }, "Keyboard shadow reset failed.");
@@ -5855,11 +5860,10 @@ namespace {
             waitFor(
                 [&] {
                     return exportButton->isEnabled()
-                        && library->variant(id).recipe.highlightsShadows
-                        == HighlightsShadows(100, 0);
+                        && library->variant(id).recipe == withValues(100, 0);
                 },
                 "Highlight brightening not committed.", 90000);
-            saveScreenshot(QStringLiteral("highlight-brightening.png"));
+            saveScreenshot(chroma ? QStringLiteral("saturation-maximum.png") : QStringLiteral("highlight-brightening.png"));
             check(loader->sourceLoadCount() == initialLoads,
                 "Tonal adjustments reloaded the source.");
             highlights->setSliderDown(true);
@@ -5868,7 +5872,7 @@ namespace {
             checkSuccess(window.openCatalog(catalog), "Tonal catalog reopen failed");
             waitFor([&] { return exportButton->isEnabled(); }, "Tonal reopen preview unavailable.",
                 90000);
-            check(library->variant(id).recipe.highlightsShadows == HighlightsShadows(100, 0),
+            check(library->variant(id).recipe == withValues(100, 0),
                 "Obsolete draft was persisted on catalog switch.");
             window.closeCatalog();
             std::sort(times.begin(), times.end());
@@ -5891,8 +5895,10 @@ namespace {
                 for (int y = 0; y < size.height(); ++y) {
                     std::copy(inputRow.begin(), inputRow.end(), samples.begin());
                     timer.restart();
-                    applyHighlightsShadows(
-                        samples.data(), samples.size(), combined.highlightsShadows);
+                    if (chroma)
+                        applySaturationVibrance(samples.data(), samples.size(), combined.saturationVibrance);
+                    else
+                        applyHighlightsShadows(samples.data(), samples.size(), combined.highlightsShadows);
                     operatorNs += timer.nsecsElapsed();
                     checksum += samples[y % samples.size()].red;
                 }
@@ -5908,20 +5914,23 @@ namespace {
                                 : y < 192               ? LinearRgb { v * 1.8f, v * .8f, v * .2f }
                                           : LinearRgb { v - .02f, v * .5f, v * 1.3f });
                     }
-                for (const auto& preset :
-                    { std::pair<const char*, HighlightsShadows> { "neutral", HighlightsShadows() },
-                        { "shadow-lift", HighlightsShadows(0, 100) },
-                        { "shadow-dark", HighlightsShadows(0, -100) },
-                        { "highlight-reduce", HighlightsShadows(-100, 0) },
-                        { "highlight-bright", HighlightsShadows(100, 0) } }) {
+                struct Preset { const char* name; int first; int second; };
+                const std::array<Preset, 5> chromaPresets { { { "neutral", 0, 0 },
+                    { "grayscale", -100, 100 }, { "saturation", 100, 0 },
+                    { "vibrance", 0, 100 }, { "combined", 100, 100 } } };
+                const std::array<Preset, 5> lightPresets { { { "neutral", 0, 0 },
+                    { "shadow-lift", 0, 100 }, { "shadow-dark", 0, -100 },
+                    { "highlight-reduce", -100, 0 }, { "highlight-bright", 100, 0 } } };
+                for (const auto& preset : chroma ? chromaPresets : lightPresets) {
                     EditRecipe patchRecipe;
-                    patchRecipe.highlightsShadows = preset.second;
+                    if (chroma) patchRecipe.saturationVibrance = SaturationVibrance(preset.first, preset.second);
+                    else patchRecipe.highlightsShadows = HighlightsShadows(preset.first, preset.second);
                     const auto image = renderManagedPhoto(
                         {}, {}, &patches, patchRecipe, 0, false, OutputTransformVersion::IccV1)
                                            .image;
                     check(image.save(QDir(screenshots)
                                          .filePath(QStringLiteral("patches-")
-                                             + QString::fromLatin1(preset.first)
+                                             + QString::fromLatin1(preset.name)
                                              + QStringLiteral(".png"))),
                         "Tonal synthetic qualification output failed.");
                 }
@@ -5931,7 +5940,7 @@ namespace {
             "Tonal discovery/rendering changed original bytes.");
     }
 
-    void checkHighlightsShadows(const QTemporaryDir& root)
+    void checkTonalControls(const QTemporaryDir& root, bool chroma = false)
     {
         using namespace afterimage;
         using namespace afterimage::frontend;
@@ -5943,17 +5952,20 @@ namespace {
         compatibility.raster.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
         compatibility.source.emplace(SourceRevision { AssetId::generate(), hashBytes("legacy",6), PhotoFileType::Jpeg, {} });
         compatibility.recipe.highlightsShadows = HighlightsShadows(-60, 72);
+        if (chroma) compatibility.recipe.saturationVibrance = SaturationVibrance(-45, 71);
         const auto draft = renderTonalDraft(compatibility);
         const auto srgb = compatibility.raster.colorSpace().transformationToColorSpace(QColorSpace(QColorSpace::SRgb)).map(code);
         LinearRgb expected { decodeSrgb(qRed(srgb)/255.0f), decodeSrgb(qGreen(srgb)/255.0f), decodeSrgb(qBlue(srgb)/255.0f) };
         applyHighlightsShadows(&expected,1,compatibility.recipe.highlightsShadows,true);
+        applySaturationVibrance(&expected,1,compatibility.recipe.saturationVibrance,true);
         expected = linearSrgbToRomm(expected);
         check(draft.canonical && draft.canonical->size == compatibility.raster.size()
                 && std::abs(draft.canonical->pixels.front().red-expected.red)<2e-7
                 && std::abs(draft.canonical->pixels.front().green-expected.green)<2e-7
                 && std::abs(draft.canonical->pixels.front().blue-expected.blue)<2e-7,
             "Compatibility draft did not transform sampled source colors before the tonal operator.");
-        const auto path = root.filePath(QStringLiteral("highlights-shadows.jpg"));
+        const auto path = root.filePath(chroma ? QStringLiteral("saturation-vibrance.jpg")
+                                             : QStringLiteral("highlights-shadows.jpg"));
         QImage target(401, 251, QImage::Format_RGB32);
         for (int y = 0; y < target.height(); ++y)
             for (int x = 0; x < target.width(); ++x)
@@ -5961,7 +5973,7 @@ namespace {
                     qRgb(x * 255 / (target.width() - 1), y * 255 / (target.height() - 1),
                         (x + y) % 256));
         check(target.save(path, "JPEG", 99), "Could not save tonal fixture.");
-        exerciseHighlightsShadows(path);
+        exerciseTonalControls(path, {}, true, chroma);
     }
 
     void checkCrop(const QTemporaryDir& root, const QString& screenshots = {}, bool study = false)
@@ -6758,15 +6770,16 @@ int main(int argc, char** argv)
             std::cout << "Straightening reference and lifecycle checks passed.\n";
             return 0;
         }
-        if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--highlights-shadows-check") {
+        const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
+        if (argc == 2 && (command == "--highlights-shadows-check" || command == "--saturation-vibrance-check")) {
             QTemporaryDir fixtures;
             check(fixtures.isValid(), "Could not create tonal fixtures.");
-            checkHighlightsShadows(fixtures);
-            std::cout << "Highlights and shadows lifecycle checks passed.\n";
+            checkTonalControls(fixtures, command == "--saturation-vibrance-check");
+            std::cout << "Tonal control lifecycle checks passed.\n";
             return 0;
         }
         if ((argc == 4 || (argc == 5 && QString::fromLocal8Bit(argv[4]) == "--no-straightening"))
-            && QString::fromLocal8Bit(argv[1]) == "--highlights-shadows-study") {
+            && (command == "--highlights-shadows-study" || command == "--saturation-vibrance-study")) {
 #ifdef _WIN32
             const auto font = QFontDatabase::addApplicationFont(
                 QDir(qEnvironmentVariable("SystemRoot"))
@@ -6775,8 +6788,8 @@ int main(int argc, char** argv)
             if (!families.empty())
                 QApplication::setFont(QFont(families.front(), 9));
 #endif
-            exerciseHighlightsShadows(
-                QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]), argc == 4);
+            exerciseTonalControls(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]),
+                argc == 4, command == "--saturation-vibrance-study");
             return 0;
         }
         if (argc == 4 && QString::fromLocal8Bit(argv[1]) == "--straightening-study") {
@@ -6955,7 +6968,8 @@ int main(int argc, char** argv)
         checkNavigationView();
         checkCrop(root);
         checkStraightening(root);
-        checkHighlightsShadows(root);
+        checkTonalControls(root);
+        checkTonalControls(root, true);
         checkMaximumJpegExport(root);
         checkThumbnailCache(root);
         checkColorManagement(window, root);

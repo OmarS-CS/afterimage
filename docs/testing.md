@@ -518,3 +518,21 @@ The Windows Release study uses `--highlights-shadows-study <source> <existing-ou
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 218 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
 
 The initial complete matrix passed. After inspection of the draft color-conversion and fit paths, both Windows Release builds, Windows x64 Debug and Windows 7 were rebuilt or rerun for the final revision. Windows x86 Debug and both Ubuntu configurations had already tested that revision. All six final configurations and the final Windows 7 runtime checks passed. No dependency or platform configuration changes were required.
+
+## Non-destructive Saturation and Vibrance v1
+
+The independent Qt-free tests cover neutral replay, monochrome endpoints, ROMM luminance and chromatic direction, monotonic chroma response, signed/HDR samples, invalid inputs, and operation ordering. The Qt fixture `--saturation-vibrance-check` exercises keyboard and drag edits, native navigation, independent reset, save rollback, source-revision rejection, stale drafts, catalog reopen, variant copies, histogram, native export and edited-thumbnail equivalence. Schema 25 migration preserves the previous tonal recipe with new controls set to zero. The independent straightening reference also runs with both new controls nonneutral.
+
+Use `--saturation-vibrance-study <source> <existing-output-directory> [--no-straightening]` in the Release lifecycle binary to repeat the photographic and performance study. [Model, qualification and measurements](saturation-vibrance.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 224 tests passed |
+| Windows 11 x86, MSVC v142, Release | 224 tests passed |
+| Windows 11 x64, MSVC v142, Debug | 224 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 224 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Release | 225 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Debug | 225 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 222 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+All six build/test configurations and Windows 7 runtime checks passed. The initial Windows x64 build caught a missing include in the lifecycle fixture. The corrected build and test matrix used the established toolchains and dependencies.

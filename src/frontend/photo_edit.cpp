@@ -26,9 +26,9 @@ namespace afterimage::frontend {
 
         QImage legacyRender(
             QImage image, ExposureAdjustment exposure, imaging::RgbHistogram* histogram,
-            UserRotation rotation, HighlightsShadows controls)
+            UserRotation rotation, HighlightsShadows controls, SaturationVibrance chroma)
         {
-            const bool preserveOriginal = exposure.tenths() == 0 && controls.neutral();
+            const bool preserveOriginal = exposure.tenths() == 0 && controls.neutral() && chroma.neutral();
             const bool rotated = rotation != UserRotation::Identity;
             if (preserveOriginal && !histogram && !rotated) {
                 return image;
@@ -43,7 +43,7 @@ namespace afterimage::frontend {
                 const auto& red = levels[input[0]];
                 const auto& green = levels[input[1]];
                 const auto& blue = levels[input[2]];
-                if (controls.neutral()) {
+                if (controls.neutral() && chroma.neutral()) {
                     if (histogram) histogram->add(red.linear, green.linear, blue.linear);
                     if (output) {
                         output[0] = red.encoded;
@@ -55,6 +55,7 @@ namespace afterimage::frontend {
                 imaging::LinearRgb pixel { static_cast<float>(red.linear),
                     static_cast<float>(green.linear), static_cast<float>(blue.linear) };
                 imaging::applyHighlightsShadows(&pixel, 1, controls, true);
+                imaging::applySaturationVibrance(&pixel, 1, chroma, true);
                 if (histogram) histogram->add(pixel.red, pixel.green, pixel.blue);
                 output[0] = imaging::encodeSrgb8(pixel.red);
                 output[1] = imaging::encodeSrgb8(pixel.green);
@@ -261,7 +262,8 @@ namespace afterimage::frontend {
             image = image.convertedToColorSpace(srgb);
         }
         return recipe.version == RecipeVersion::Legacy
-            ? legacyRender(std::move(image), recipe.exposure, histogram, recipe.rotation, recipe.highlightsShadows)
+            ? legacyRender(std::move(image), recipe.exposure, histogram, recipe.rotation,
+                recipe.highlightsShadows, recipe.saturationVibrance)
             : linearRender(std::move(image), linearInput, recipe, histogram);
     }
 

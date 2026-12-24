@@ -595,6 +595,7 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     legacy.rotation = UserRotation::Clockwise90;
     legacy.straightening = StraighteningAngle(-153);
     legacy.highlightsShadows = HighlightsShadows(-42, 68);
+    legacy.saturationVibrance = SaturationVibrance(-25, 38);
     session->setVariantRecipe(original.key.id, legacy);
     session->setVariantRawSourceMode(original.key.id, RawSourceMode::Companion);
     const auto copy = session->createVirtualCopy(original.key.id);

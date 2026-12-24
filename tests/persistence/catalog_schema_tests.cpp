@@ -312,6 +312,7 @@ TEST(CatalogSchemaTests, MigratesSchema20CropAsIdentity)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    test::dropSaturationVibranceStorage(database);
     database.execute("ALTER TABLE photo_variants DROP COLUMN highlights_v1; ALTER TABLE photo_variants DROP COLUMN shadows_v1;"
                      "ALTER TABLE photo_variants DROP COLUMN straightening_v1;"
                      "ALTER TABLE photo_variants DROP COLUMN rotation_v1;"
@@ -337,6 +338,7 @@ TEST(CatalogSchemaTests, MigratesSchema21RotationAsIdentity)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    test::dropSaturationVibranceStorage(database);
     database.execute("ALTER TABLE photo_variants DROP COLUMN highlights_v1; ALTER TABLE photo_variants DROP COLUMN shadows_v1;"
                      "ALTER TABLE photo_variants DROP COLUMN straightening_v1;"
                      "ALTER TABLE photo_variants DROP COLUMN rotation_v1; PRAGMA user_version = 21;"
@@ -356,6 +358,7 @@ TEST(CatalogSchemaTests, MigratesSchema22StraighteningAsIdentity)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    test::dropSaturationVibranceStorage(database);
     database.execute("ALTER TABLE photo_variants DROP COLUMN highlights_v1; ALTER TABLE photo_variants DROP COLUMN shadows_v1;"
                      "ALTER TABLE photo_variants DROP COLUMN straightening_v1; PRAGMA user_version = 22;"
                      "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
@@ -375,6 +378,7 @@ TEST(CatalogSchemaTests, MigratesSchema23HighlightsShadowsAsIdentity)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    test::dropSaturationVibranceStorage(database);
     database.execute("ALTER TABLE photo_variants DROP COLUMN highlights_v1;"
                      "ALTER TABLE photo_variants DROP COLUMN shadows_v1; PRAGMA user_version = 23;"
                      "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
@@ -390,6 +394,27 @@ TEST(CatalogSchemaTests, MigratesSchema23HighlightsShadowsAsIdentity)
     EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
     EXPECT_THROW(database.execute("UPDATE photo_variants SET highlights_v1 = 101;"), std::exception);
     EXPECT_THROW(database.execute("UPDATE photo_variants SET shadows_v1 = -101;"), std::exception);
+}
+
+TEST(CatalogSchemaTests, MigratesSchema24SaturationVibranceAsIdentity)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    test::dropSaturationVibranceStorage(database);
+    database.execute("PRAGMA user_version = 24;"
+                     "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
+                     "UPDATE photo_variants SET exposure_tenths = -13, highlights_v1 = -50, shadows_v1 = 22;");
+    openExistingCatalogSchema(database);
+    auto row = database.prepare("SELECT exposure_tenths, highlights_v1, shadows_v1, saturation_v1, vibrance_v1 FROM photo_variants;");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.columnInt(0), -13);
+    EXPECT_EQ(row.columnInt(1), -50);
+    EXPECT_EQ(row.columnInt(2), 22);
+    EXPECT_EQ(row.columnInt(3), 0);
+    EXPECT_EQ(row.columnInt(4), 0);
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET saturation_v1 = 101;"), std::exception);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET vibrance_v1 = -101;"), std::exception);
 }
 
 TEST(CatalogSchemaTests, MigratesVersionOneThroughCurrentSchema)

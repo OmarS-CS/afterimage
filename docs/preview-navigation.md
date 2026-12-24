@@ -39,4 +39,4 @@ Quarter-turn user rotation resets navigation to Fit. Native inspection then uses
 
 Straightening drafts show a bounded reduced preview scaled to the final composition framing, with native inspection disabled. Committed straightened inspection uses one actual resampled output pixel per physical display pixel. [Straightening v1](straightening.md)
 
-Highlights/shadows slider drags temporarily show a reduced fit preview. Native inspection is suspended during the drag, with its prior zoom and pan centre restored on the compatible committed render. Direct numerical changes use the normal asynchronous canonical preview. [Highlights and Shadows v1](highlights-shadows.md)
+Highlights/shadows and saturation/vibrance slider drags temporarily show a reduced fit preview. Native inspection is suspended during the drag, with its prior zoom and pan centre restored on the compatible committed render. Direct numerical changes use the normal asynchronous canonical preview. [Highlights and Shadows v1](highlights-shadows.md)

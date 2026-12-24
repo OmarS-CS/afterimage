@@ -565,7 +565,8 @@ namespace afterimage::frontend {
         pending_->decoded.straightenPreparation = straightenPreparation;
         pending_->decoded.fullGeometry = variant.source.managesEncodedRgb()
             || cropDraft || straightenPreparation || variant.recipe.crop.has_value()
-            || variant.recipe.straightening.centidegrees() || !variant.recipe.highlightsShadows.neutral();
+            || variant.recipe.straightening.centidegrees() || !variant.recipe.highlightsShadows.neutral()
+            || !variant.recipe.saturationVibrance.neutral();
         startPending();
     }
 

@@ -554,8 +554,9 @@ namespace afterimage::frontend {
         tonalControls_ = new QWidget(assetPane);
         auto* tonalLayout = new QVBoxLayout(tonalControls_);
         tonalLayout->setContentsMargins(0, 0, 0, 0);
-        const std::array<QString, 2> tonalNames { tr("Highlights"), tr("Shadows") };
-        const std::array<const char*, 2> tonalIds { "highlights", "shadows" };
+        const std::array<QString, 4> tonalNames {
+            tr("Highlights"), tr("Shadows"), tr("Saturation"), tr("Vibrance") };
+        const std::array<const char*, 4> tonalIds { "highlights", "shadows", "saturation", "vibrance" };
         tonalTimer_ = new QTimer(this);
         tonalTimer_->setSingleShot(true);
         tonalTimer_->setInterval(15);
@@ -593,7 +594,7 @@ namespace afterimage::frontend {
                         tonalTimer_->start();
                 }
                 else if (!tonalSliders_[i]->isSliderDown()) {
-                    changeHighlightsShadows();
+                    changeTonalControls();
                 }
             });
             connect(input, QOverload<int>::of(&QSpinBox::valueChanged), slider, &QSlider::setValue);
@@ -2039,9 +2040,8 @@ namespace afterimage::frontend {
             return;
         }
         if (result.tonalDraft) {
-            if (tonalDraftActive_ && preview_ && result.source == preview_->source) {
-                if (result.recipe.highlightsShadows
-                    != HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value()))
+            if (tonalDraftActive_ && preview_ && selectedRecipe_ && result.source == preview_->source) {
+                if (result.recipe != tonalRecipe(*selectedRecipe_))
                     tonalTimer_->start();
                 else if (!result.image.isNull())
                     photoPreview_->showTonalDraft(result);
@@ -2267,7 +2267,9 @@ namespace afterimage::frontend {
         const bool legacy = selectedRecipe_ && selectedRecipe_->version == RecipeVersion::Legacy;
         const auto controls
             = selectedRecipe_ ? selectedRecipe_->highlightsShadows : HighlightsShadows {};
-        const std::array<int, 2> tonalValues { controls.highlights(), controls.shadows() };
+        const auto chroma = selectedRecipe_ ? selectedRecipe_->saturationVibrance : SaturationVibrance {};
+        const std::array<int, 4> tonalValues {
+            controls.highlights(), controls.shadows(), chroma.saturation(), chroma.vibrance() };
         for (std::size_t i = 0; i < tonalInputs_.size(); ++i) {
             if (!tonalDraftActive_ && !tonalSliders_[i]->isSliderDown()) {
                 const QSignalBlocker inputBlock(tonalInputs_[i]), sliderBlock(tonalSliders_[i]);
@@ -2606,10 +2608,7 @@ namespace afterimage::frontend {
     {
         if (!tonalDraftActive_ || !preview_ || !selectedRecipe_ || previewLoader_->loading())
             return;
-        auto recipe = *selectedRecipe_;
-        recipe.highlightsShadows
-            = HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value());
-        previewLoader_->render(*preview_, recipe, false, false, true);
+        previewLoader_->render(*preview_, tonalRecipe(*selectedRecipe_), false, false, true);
     }
 
     void MainWindow::finishTonalDraft()
@@ -2619,9 +2618,7 @@ namespace afterimage::frontend {
             tonalDraftActive_ = false;
             previewLoader_->clear();
         }
-        if (selectedRecipe_
-            && selectedRecipe_->highlightsShadows
-                == HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value())) {
+        if (selectedRecipe_ && *selectedRecipe_ == tonalRecipe(*selectedRecipe_)) {
             if (tonalDraftShown_ && preview_)
                 photoPreview_->showPreview(*preview_);
             tonalDraftShown_ = false;
@@ -2630,7 +2627,7 @@ namespace afterimage::frontend {
             updateEditControls();
         }
         else {
-            changeHighlightsShadows();
+            changeTonalControls();
         }
     }
 
@@ -2645,13 +2642,18 @@ namespace afterimage::frontend {
         }
     }
 
-    void MainWindow::changeHighlightsShadows()
+    EditRecipe MainWindow::tonalRecipe(EditRecipe recipe) const
+    {
+        recipe.highlightsShadows = HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value());
+        recipe.saturationVibrance = SaturationVibrance(tonalInputs_[2]->value(), tonalInputs_[3]->value());
+        return recipe;
+    }
+
+    void MainWindow::changeTonalControls()
     {
         if (!selectedRecipe_ || cropDraftActive_ || straightenDraftActive_ || tonalDraftActive_)
             return;
-        auto recipe = *selectedRecipe_;
-        recipe.highlightsShadows
-            = HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value());
+        const auto recipe = tonalRecipe(*selectedRecipe_);
         if (recipe != *selectedRecipe_)
             applyRecipe(recipe);
     }
@@ -2780,7 +2782,8 @@ namespace afterimage::frontend {
             if ((preview_->incompatibleCrop && !selectedRecipe_->crop)
                 || (!preview_->interpretation.managesEncodedRgb() && !preview_->rawRaster
                     && preview_->fullGeometry != (selectedRecipe_->crop.has_value() || selectedRecipe_->straightening.centidegrees() != 0
-                        || !selectedRecipe_->highlightsShadows.neutral()))) {
+                        || !selectedRecipe_->highlightsShadows.neutral()
+                        || !selectedRecipe_->saturationVibrance.neutral()))) {
                 previewLoader_->request(displayedAssets_,
                     Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ });
             }

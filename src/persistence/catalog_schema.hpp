@@ -4,7 +4,7 @@
 
 namespace afterimage {
 
-    inline constexpr int CATALOG_SCHEMA_VERSION = 24;
+    inline constexpr int CATALOG_SCHEMA_VERSION = 25;
     inline constexpr int CATALOG_APPLICATION_ID = 0x4444524d; // DDRM
 
     [[nodiscard]] int catalogSchemaVersion(SqliteDatabase& database);

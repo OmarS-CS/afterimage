@@ -490,7 +490,7 @@ namespace afterimage {
         constexpr std::string_view variantColumns
             = "id, photo_id, copy_number, exposure_tenths, recipe_version, "
               "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1";
+              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -517,6 +517,9 @@ namespace afterimage {
             const auto highlights = statement.columnInt64(15), shadows = statement.columnInt64(16);
             if (highlights < -100 || highlights > 100 || shadows < -100 || shadows > 100)
                 throw std::runtime_error("The variant has invalid saved highlights or shadows.");
+            const auto saturation = statement.columnInt64(17), vibrance = statement.columnInt64(18);
+            if (saturation < -100 || saturation > 100 || vibrance < -100 || vibrance > 100)
+                throw std::runtime_error("The variant has invalid saved saturation or vibrance.");
             const auto parsedCrop = crop.empty() ? std::nullopt : Crop::fromText(crop);
             if (parsedCrop && angle.centidegrees()) {
                 const auto edges = parsedCrop->edges();
@@ -528,7 +531,9 @@ namespace afterimage {
                     RenderedRgbGains {
                         statement.columnInt(5), statement.columnInt(6), statement.columnInt(7) },
                     MasterToneCurve::fromText(statement.columnText(8)),
-                    parsedCrop, rotation, angle, HighlightsShadows(static_cast<int>(highlights), static_cast<int>(shadows)) },
+                    parsedCrop, rotation, angle,
+                    HighlightsShadows(static_cast<int>(highlights), static_cast<int>(shadows)),
+                    SaturationVibrance(static_cast<int>(saturation), static_cast<int>(vibrance)) },
                 { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
                     static_cast<RawSourceMode>(statement.columnInt(10)),
                     static_cast<EncodedColorVersion>(statement.columnInt(11)) } };
@@ -787,12 +792,12 @@ namespace afterimage {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1) "
+            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1) "
             "SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
             "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
-            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1 "
+            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1 "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());
@@ -815,7 +820,7 @@ namespace afterimage {
         auto statement = database_.prepare(
             "UPDATE photo_variants SET exposure_tenths = ?2, recipe_version = ?3, "
             "rendered_red_thousandths = ?4, rendered_green_thousandths = ?5, "
-            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, straightening_v1 = ?10, highlights_v1 = ?11, shadows_v1 = ?12 "
+            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, straightening_v1 = ?10, highlights_v1 = ?11, shadows_v1 = ?12, saturation_v1 = ?13, vibrance_v1 = ?14 "
             "WHERE id = ?1 RETURNING id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
@@ -829,6 +834,8 @@ namespace afterimage {
         statement.bindInt(10, recipe.straightening.centidegrees());
         statement.bindInt(11, recipe.highlightsShadows.highlights());
         statement.bindInt(12, recipe.highlightsShadows.shadows());
+        statement.bindInt(13, recipe.saturationVibrance.saturation());
+        statement.bindInt(14, recipe.saturationVibrance.vibrance());
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.

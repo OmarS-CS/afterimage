@@ -6,8 +6,15 @@
 
 namespace afterimage::test {
 
+    inline void dropSaturationVibranceStorage(SqliteDatabase& database)
+    {
+        database.execute("ALTER TABLE photo_variants DROP COLUMN saturation_v1;"
+                         "ALTER TABLE photo_variants DROP COLUMN vibrance_v1;");
+    }
+
     inline void dropCaptureOrderStorage(SqliteDatabase& database)
     {
+        dropSaturationVibranceStorage(database);
         database.execute("ALTER TABLE photo_variants DROP COLUMN highlights_v1; ALTER TABLE photo_variants DROP COLUMN shadows_v1;"
                          "ALTER TABLE photo_variants DROP COLUMN straightening_v1;"
                          "ALTER TABLE photo_variants DROP COLUMN rotation_v1;"

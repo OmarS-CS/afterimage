@@ -326,8 +326,10 @@ namespace afterimage::frontend {
                                 return false;
                             }
                         }
-                        if (legacyLevels)
+                        if (legacyLevels) {
                             imaging::applyHighlightsShadows(pixels, stride, recipe.highlightsShadows, true);
+                            imaging::applySaturationVibrance(pixels, stride, recipe.saturationVibrance, true);
+                        }
                         else
                             edits.apply(pixels, stride, nullptr, compatibilityLinearInput.has_value());
                         if (compatibilityLinearInput)
@@ -697,9 +699,11 @@ namespace afterimage::frontend {
             }
             if (conversion && !conversion->transform.apply(row.data(), row.size()))
                 return {};
-            if (legacy)
+            if (legacy) {
                 imaging::applyHighlightsShadows(
                     row.data(), row.size(), recipe.highlightsShadows, true);
+                imaging::applySaturationVibrance(row.data(), row.size(), recipe.saturationVibrance, true);
+            }
             else
                 edits.apply(row.data(), row.size(), nullptr, compatibility);
             if (compatibility)

@@ -7,6 +7,7 @@
 #include "rotation.hpp"
 #include "straightening.hpp"
 #include "highlights_shadows.hpp"
+#include "saturation_vibrance.hpp"
 
 namespace afterimage {
 
@@ -23,6 +24,7 @@ namespace afterimage {
         UserRotation rotation { UserRotation::Identity };
         StraighteningAngle straightening {};
         HighlightsShadows highlightsShadows {};
+        SaturationVibrance saturationVibrance {};
 
         friend bool operator==(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
         {
@@ -30,7 +32,8 @@ namespace afterimage {
                 && lhs.whiteBalance == rhs.whiteBalance && lhs.masterCurve == rhs.masterCurve
                 && lhs.crop == rhs.crop && lhs.rotation == rhs.rotation
                 && lhs.straightening == rhs.straightening
-                && lhs.highlightsShadows == rhs.highlightsShadows;
+                && lhs.highlightsShadows == rhs.highlightsShadows
+                && lhs.saturationVibrance == rhs.saturationVibrance;
         }
 
         friend bool operator!=(const EditRecipe& lhs, const EditRecipe& rhs) noexcept

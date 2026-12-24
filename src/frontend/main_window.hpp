@@ -116,7 +116,8 @@ namespace afterimage::frontend {
         void updateTonalDraft();
         void finishTonalDraft();
         void clearTonalDraft();
-        void changeHighlightsShadows();
+        [[nodiscard]] EditRecipe tonalRecipe(EditRecipe recipe) const;
+        void changeTonalControls();
         void editMasterToneCurve();
         void beginCrop();
         void finishCrop(bool apply);
@@ -221,9 +222,9 @@ namespace afterimage::frontend {
         QLabel* cropDimensions_ { nullptr };
         QWidget* whiteBalanceControls_ { nullptr };
         QWidget* tonalControls_ { nullptr };
-        std::array<QSlider*, 2> tonalSliders_ {};
-        std::array<QSpinBox*, 2> tonalInputs_ {};
-        std::array<QPushButton*, 2> tonalResets_ {};
+        std::array<QSlider*, 4> tonalSliders_ {};
+        std::array<QSpinBox*, 4> tonalInputs_ {};
+        std::array<QPushButton*, 4> tonalResets_ {};
         QLabel* tonalStatus_ { nullptr };
         QTimer* tonalTimer_ { nullptr };
         QWidget* exportOptionsControls_ { nullptr };

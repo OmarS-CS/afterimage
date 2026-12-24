@@ -8,12 +8,6 @@
 #include <cmath>
 
 namespace afterimage::imaging {
-    // ROMM RGB D50 matrix Y row, pinned for Highlights/Shadows v1.
-    // Derived from the exact chromaticities of the existing working profile.
-    inline constexpr double rommLuminanceRed = 0.28807112822929337;
-    inline constexpr double rommLuminanceGreen = 0.7118432178101014;
-    inline constexpr double rommLuminanceBlue = 0.00008565396060525903;
-
     [[nodiscard]] inline double highlightsShadowsGain(double luminance, HighlightsShadows controls)
     {
         if (controls.neutral() || !std::isfinite(luminance))
@@ -40,8 +34,7 @@ namespace afterimage::imaging {
             // Historical encoded recipes still apply their existing other edits in
             // linear sRGB. A common gain commutes with the linear color transform.
             const auto rgb = linearSrgb ? linearSrgbToRomm(pixel) : pixel;
-            const double y = rommLuminanceRed * rgb.red + rommLuminanceGreen * rgb.green
-                + rommLuminanceBlue * rgb.blue;
+            const double y = rommLuminance(rgb);
             const double gain = highlightsShadowsGain(y, controls);
             pixel = { static_cast<float>(pixel.red * gain), static_cast<float>(pixel.green * gain),
                 static_cast<float>(pixel.blue * gain) };

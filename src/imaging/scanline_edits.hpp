@@ -5,6 +5,7 @@
 #include "master_tone_curve_evaluator.hpp"
 #include "rgb_histogram.hpp"
 #include "highlights_shadows.hpp"
+#include "saturation_vibrance.hpp"
 
 #include <optional>
 
@@ -29,6 +30,7 @@ namespace afterimage::imaging {
             if (curve_) {
                 curve_->apply(row, width);
             }
+            applySaturationVibrance(row, width, recipe_.saturationVibrance, linearSrgb);
             if (histogram) {
                 histogram->add(row, width);
             }
