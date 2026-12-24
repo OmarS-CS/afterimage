@@ -42,4 +42,14 @@ namespace afterimage {
         }
     };
 
+    inline EditRecipe comparisonBaseline(EditRecipe recipe)
+    {
+        recipe.exposure = ExposureAdjustment {};
+        recipe.whiteBalance = RenderedRgbGains {};
+        recipe.highlightsShadows = HighlightsShadows {};
+        recipe.masterCurve = MasterToneCurve {};
+        recipe.saturationVibrance = SaturationVibrance {};
+        return recipe;
+    }
+
 } // namespace afterimage

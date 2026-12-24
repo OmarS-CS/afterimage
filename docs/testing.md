@@ -536,3 +536,23 @@ Use `--saturation-vibrance-study <source> <existing-output-directory> [--no-stra
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 222 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
 
 All six build/test configurations and Windows 7 runtime checks passed. The initial Windows x64 build caught a missing include in the lifecycle fixture. The corrected build and test matrix used the established toolchains and dependencies.
+
+## Before-and-After Comparison v1
+
+The Qt lifecycle fixture `--comparison-check` uses a distinguishable asymmetric synthetic image and independently constructs the identity-tonal baseline while preserving crop, straightening and rotation. It compares both displayed images and actual physical-pixel paint samples, checks identity sharing and historical encoded replay, rejects temporary proxies and rejects obsolete Before work after leaving comparison. The existing managed ICC fixture also enters comparison during monitor-profile changes and exports the committed result while retaining its preview and histogram.
+
+The initial 150% physical-pixel check exposed fractional rounding in the shared pane width. The corrected layout allocates widths in integer physical pixels before converting to widget coordinates. Both architectures passed the focused checks at 100%, 125%, 150% and 200%. The first performance pass also exposed repeated Before-region work during rapid pan. The final implementation reuses overlapping display pixels in both panes through the existing inspection worker.
+
+Run `--comparison-study <source> <existing-output-directory>` with the Release Qt lifecycle executable for repeatable JPEG and native RAW comparison timings and screenshots. [Comparison semantics and measurements](comparison.md)
+
+| Configuration | Final result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 224 tests passed |
+| Windows 11 x86, MSVC v142, Release | 224 tests passed |
+| Windows 11 x64, MSVC v142, Debug | 224 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 224 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Release | 225 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Debug | 225 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 222 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+All six configurations and Windows 7 runtime checks passed. The final Windows Release runs repeated the four display-scale checks, the real-file studies and the complete regression suites after the overlap-reuse correction. Windows 7 repeated its runtime qualification using the final tested x64 Release binaries. Both Debug configurations and both Ubuntu configurations tested the final implementation. Dependency pins and supported platforms are unchanged.

@@ -35,7 +35,7 @@ namespace afterimage::frontend {
     namespace {
         constexpr int maxPreviewEdge = 1024;
 
-        void renderPreview(PhotoPreviewResult& result)
+        void renderPreview(PhotoPreviewResult& result, bool measureHistogram = true)
         {
             imaging::RgbHistogram histogram;
             if (result.proxy) {
@@ -59,7 +59,7 @@ namespace afterimage::frontend {
                 auto managed = renderManagedPhoto(result.raster,
                     result.embeddedProfile ? *result.embeddedProfile : noProfile,
                     result.rawRaster.get(), result.recipe, result.straightenPreparation ? 768 : maxPreviewEdge, true,
-                    outputVersion(result.interpretation), !result.cropDraft && !result.straightenPreparation);
+                    outputVersion(result.interpretation), measureHistogram && !result.cropDraft && !result.straightenPreparation);
                 result.image = std::move(managed.image);
                 result.canonical = std::move(managed.canonical);
                 if (result.source) {
@@ -69,7 +69,7 @@ namespace afterimage::frontend {
             }
             else if (result.recipe.straightening.centidegrees()) {
                 auto managed = renderStraightenedCompatibilityPhoto(result.raster, result.linearInput,
-                    result.recipe, maxPreviewEdge, true, !result.cropDraft);
+                    result.recipe, maxPreviewEdge, true, measureHistogram && !result.cropDraft);
                 result.image = std::move(managed.image);
                 result.canonical = std::move(managed.canonical);
                 histogram = managed.histogram;
@@ -77,7 +77,7 @@ namespace afterimage::frontend {
             else {
                 result.image
                     = renderPhoto(result.raster, result.linearInput, result.recipe,
-                        result.cropDraft || result.straightenPreparation ? nullptr : &histogram);
+                        !measureHistogram || result.cropDraft || result.straightenPreparation ? nullptr : &histogram);
                 if (result.fullGeometry
                     && std::max(result.image.width(), result.image.height()) > maxPreviewEdge) {
                     auto size = result.image.size().scaled(maxPreviewEdge, maxPreviewEdge, Qt::KeepAspectRatio);
@@ -669,6 +669,12 @@ namespace afterimage::frontend {
         QRect region;
         QRect failedRegion;
         QImage nativePixels;
+        std::shared_ptr<const PhotoPreviewResult> beforeSource;
+        QImage beforeSrgb;
+        std::shared_ptr<const WorkingPreview> beforeWorking;
+        QImage beforeImage;
+        QImage beforeNative;
+        bool beforeFailed {};
         QThread* worker {};
         std::uint64_t generation {};
         unsigned regionRenders {};
@@ -702,6 +708,7 @@ namespace afterimage::frontend {
         std::shared_ptr<const WorkingPreview> canonical,
         std::optional<imaging::InputProfileIdentity> input)
     {
+        endComparison();
         discardInspection(true);
         display_->inspectionSource.reset();
         display_->draftNavigation.reset();
@@ -711,6 +718,7 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::showPreview(const PhotoPreviewResult& result)
     {
+        endComparison();
         const auto oldSize = compositionSize();
         discardInspection(true);
         display_->inspectionSource.reset();
@@ -744,6 +752,7 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::showTonalDraft(const PhotoPreviewResult& result)
     {
+        endComparison();
         if (!display_->draftNavigation)
             display_->draftNavigation = DisplayState::DraftNavigation { compositionSize(),
                 display_->centre, display_->zoomed };
@@ -755,6 +764,95 @@ namespace afterimage::frontend {
             display_->navigationChanged();
         setPreviewPixels(result.image, {}, result.canonical,
             result.source ? result.source->inputProfile : std::nullopt);
+    }
+
+    bool PhotoPreviewView::comparing() const noexcept { return bool(display_->beforeSource); }
+
+    const QImage& PhotoPreviewView::comparisonBeforeImage() const noexcept { return display_->beforeImage; }
+
+    bool PhotoPreviewView::beginComparison(const PhotoPreviewResult& result)
+    {
+        if (comparing() || crop_ || straighteningGuides_ || display_->draftNavigation
+            || !result.complete || result.proxy || result.cropDraft || result.tonalDraft
+            || result.straightenPreparation || !result.source || !result.hasRaster()
+            || result.image.isNull() || !result.cropMatches() || image_.isNull()
+            || result.image.cacheKey() != display_->srgb.cacheKey())
+            return false;
+        auto before = std::make_shared<PhotoPreviewResult>(result);
+        before->recipe = comparisonBaseline(result.recipe);
+        before->image = {};
+        before->canonical.reset();
+        before->histogram = {};
+        discardInspection(false);
+        display_->beforeSource = std::move(before);
+        if (display_->beforeSource->recipe == result.recipe) {
+            display_->beforeSrgb = display_->srgb;
+            display_->beforeWorking = display_->working;
+            display_->beforeImage = image_;
+        }
+        setAccessibleName(tr("Before (same framing) and After comparison"));
+        update();
+        return true;
+    }
+
+    void PhotoPreviewView::endComparison()
+    {
+        if (!comparing()) return;
+        discardInspection(false);
+        display_->beforeSource.reset();
+        display_->beforeSrgb = {};
+        display_->beforeWorking.reset();
+        display_->beforeImage = {};
+        display_->beforeFailed = false;
+        display_->panning = false;
+        unsetCursor();
+        setAccessibleName(tr("Selected photo preview"));
+        if (display_->navigationChanged) display_->navigationChanged();
+        update();
+    }
+
+    void PhotoPreviewView::requestComparisonFit()
+    {
+        if (!comparing() || display_->worker || !display_->beforeSrgb.isNull() || display_->beforeFailed)
+            return;
+        auto result = std::make_shared<PhotoPreviewResult>(*display_->beforeSource);
+        const auto generation = display_->generation;
+        auto* worker = QThread::create([result] {
+            try { renderPreview(*result, false); }
+            catch (const std::exception&) { result->image = {}; }
+        });
+        worker->setParent(this);
+        display_->worker = worker;
+        connect(worker, &QThread::finished, this, [this, worker, result, generation] {
+            worker->wait();
+            worker->deleteLater();
+            display_->worker = nullptr;
+            if (generation == display_->generation && comparing()) {
+                if (result->image.isNull() || result->source != display_->beforeSource->source
+                    || result->image.size() != display_->srgb.size()) {
+                    display_->beforeFailed = true;
+                } else {
+                    display_->beforeSrgb = std::move(result->image);
+                    display_->beforeWorking = std::move(result->canonical);
+                    updateComparisonDisplay();
+                }
+            }
+            update();
+        });
+        worker->start();
+    }
+
+    void PhotoPreviewView::updateComparisonDisplay()
+    {
+        if (!comparing()) return;
+        display_->beforeImage = display_->beforeSrgb;
+        if (display_->beforeImage.isNull()) return;
+        if (display_->effectiveDestination != imaging::canonicalSrgbFingerprint()) {
+            display_->beforeImage = display_->beforeWorking && display_->conversion
+                ? transformDisplay(*display_->beforeWorking, display_->conversion->transform)
+                : display_->legacyConversion ? transformDisplay(display_->beforeSrgb, *display_->legacyConversion)
+                                             : QImage {};
+        }
     }
 
     void PhotoPreviewView::setPreviewPixels(QImage image, const QString& placeholder,
@@ -864,6 +962,7 @@ namespace afterimage::frontend {
             }
         }
         setToolTip(label.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")));
+        updateComparisonDisplay();
         update();
     }
 
@@ -890,7 +989,7 @@ namespace afterimage::frontend {
         return crop_ ? cropSource_ : image_.size();
     }
 
-    QRectF PhotoPreviewView::inspectionPane() const
+    QRectF PhotoPreviewView::alignedPane() const
     {
         const auto dpr = devicePixelRatioF();
         const auto offset = mapTo(window(), QPoint {});
@@ -898,6 +997,23 @@ namespace afterimage::frontend {
         const QPointF first(std::ceil(area.left() * dpr), std::ceil(area.top() * dpr));
         const QPointF end(std::floor(area.right() * dpr), std::floor(area.bottom() * dpr));
         return { first / dpr - QPointF(offset), end / dpr - QPointF(offset) };
+    }
+
+    QRectF PhotoPreviewView::comparisonPane(bool before) const
+    {
+        const auto area = alignedPane();
+        const auto dpr = devicePixelRatioF();
+        const auto gap = std::ceil(8 * dpr) / dpr;
+        const auto title = std::ceil((fontMetrics().height() + 8) * dpr) / dpr;
+        const auto availablePixels = qRound(area.width() * dpr) - qRound(gap * dpr);
+        const auto width = std::max(0, availablePixels / 2) / dpr;
+        const auto height = std::max(0.0, area.height() - title);
+        return { before ? area.left() : area.right() - width, area.top() + title, width, height };
+    }
+
+    QRectF PhotoPreviewView::inspectionPane() const
+    {
+        return comparing() ? comparisonPane(false) : alignedPane();
     }
 
     QRectF PhotoPreviewView::imageBounds() const
@@ -908,6 +1024,7 @@ namespace afterimage::frontend {
             return {};
         const auto dpr = devicePixelRatioF();
         const auto aligned = inspectionPane();
+        if (aligned.isEmpty()) return {};
         const auto nativeScale = 1.0 / dpr;
         if (!nativeZoom()) {
             const auto scale = std::min(aligned.width() / size.width(), aligned.height() / size.height());
@@ -989,13 +1106,15 @@ namespace afterimage::frontend {
     bool PhotoPreviewView::inspectionReady() const
     {
         return nativeZoom() && !display_->nativePixels.isNull()
+            && (!comparing() || !display_->beforeNative.isNull())
             && display_->region.contains(inspectionRect());
     }
 
     double PhotoPreviewView::inspectionCoverage() const
     {
         const auto visible = inspectionRect();
-        if (!nativeZoom() || display_->nativePixels.isNull() || visible.isEmpty())
+        if (!nativeZoom() || display_->nativePixels.isNull() || visible.isEmpty()
+            || (comparing() && display_->beforeNative.isNull()))
             return 0;
         const auto shown = visible.intersected(display_->region);
         return double(shown.width()) * shown.height() / (double(visible.width()) * visible.height());
@@ -1004,6 +1123,7 @@ namespace afterimage::frontend {
     void PhotoPreviewView::discardInspection(bool wait)
     {
         display_->nativePixels = {};
+        display_->beforeNative = {};
         display_->region = {};
         display_->failedRegion = {};
         ++display_->generation;
@@ -1018,16 +1138,18 @@ namespace afterimage::frontend {
     {
         if (!nativeZoom() || !canInspect() || display_->worker || inspectionReady())
             return;
+        if (comparing() && display_->beforeImage.isNull()) return;
         const auto visible = inspectionRect();
         if (visible.isEmpty() || visible == display_->failedRegion)
             return;
-        if (image_.size() == compositionSize()) {
+        if (image_.size() == compositionSize() && (!comparing() || display_->beforeImage.size() == compositionSize())) {
             display_->nativePixels = image_;
+            display_->beforeNative = display_->beforeImage;
             display_->region = QRect(QPoint {}, image_.size());
             return;
         }
         // RGB888 plus one in-flight result. The limit is independent of sensor size.
-        constexpr qint64 pixelLimit = sizeof(void*) == 4 ? 2'097'152 : 4'194'304;
+        const qint64 pixelLimit = (sizeof(void*) == 4 ? 2'097'152 : 4'194'304) / (comparing() ? 2 : 1);
         const auto area = [](QRect r) { return qint64(r.width()) * r.height(); };
         if (area(visible) > pixelLimit) {
             display_->failedRegion = visible;
@@ -1037,22 +1159,25 @@ namespace afterimage::frontend {
         // and reuses the monitor-correct pixels that are already in the buffer.
         const auto previous = display_->region;
         const auto priorPixels = display_->nativePixels;
+        const auto priorBefore = display_->beforeNative;
         const auto expanded = previous.isEmpty() ? visible
             : visible.adjusted(-96, -96, 96, 96).intersected(QRect(QPoint {}, compositionSize()));
         const auto region = area(expanded) <= pixelLimit ? expanded : visible;
         auto pixels = std::make_shared<QImage>();
+        auto beforePixels = std::make_shared<QImage>();
         const auto generation = display_->generation;
         auto* worker = QThread::create([source = display_->inspectionSource,
-                                           profile = display_->monitor, region, pixels,
-                                           previous, priorPixels]() mutable {
+                                           before = display_->beforeSource, beforePixels,
+                                           profile = comparing() && display_->effectiveDestination == imaging::canonicalSrgbFingerprint()
+                                               ? std::shared_ptr<const imaging::ProfileInput>{} : display_->monitor, region, pixels,
+                                           previous, priorPixels, priorBefore]() mutable {
             try {
                 const imaging::ProfileInput fallback;
                 const auto& monitor = profile ? *profile : fallback;
-                const auto retained = previous.intersected(region);
-                if (retained.isEmpty()) {
-                    *pixels = renderPreviewRegion(*source, region, monitor);
-                }
-                else {
+                const auto prepare = [&](const PhotoPreviewResult& input, const QImage& prior) -> QImage {
+                    const auto retained = prior.isNull() ? QRect {} : previous.intersected(region);
+                    if (retained.isEmpty())
+                        return renderPreviewRegion(input, region, monitor);
                     QImage combined(region.size(), QImage::Format_RGB888);
                     if (!combined.isNull()) {
                         const auto copy = [&combined](const QImage& from, QRect rect, QPoint dest) {
@@ -1061,7 +1186,7 @@ namespace afterimage::frontend {
                                     3 * rect.width(), combined.scanLine(dest.y() + row) + 3 * dest.x());
                             }
                         };
-                        copy(priorPixels, retained.translated(-previous.topLeft()),
+                        copy(prior, retained.translated(-previous.topLeft()),
                             retained.topLeft() - region.topLeft());
                         const auto right = region.right() + 1;
                         const auto bottom = region.bottom() + 1;
@@ -1075,7 +1200,8 @@ namespace afterimage::frontend {
                         for (const auto& strip : strips) {
                             if (strip.isEmpty())
                                 continue;
-                            auto part = renderPreviewRegion(*source, strip, monitor);
+                            if (interrupted()) return {};
+                            auto part = renderPreviewRegion(input, strip, monitor);
                             if (part.isNull()) {
                                 complete = false;
                                 break;
@@ -1083,8 +1209,14 @@ namespace afterimage::frontend {
                             copy(part, part.rect(), strip.topLeft() - region.topLeft());
                         }
                         if (complete)
-                            *pixels = std::move(combined);
+                            return combined;
                     }
+                    return {};
+                };
+                *pixels = prepare(*source, priorPixels);
+                if (before && !pixels->isNull() && !interrupted()) {
+                    *beforePixels = before->recipe == source->recipe ? *pixels
+                        : prepare(*before, priorBefore);
                 }
             }
             catch (const std::exception&) {
@@ -1095,15 +1227,16 @@ namespace afterimage::frontend {
         worker->setParent(this);
         display_->worker = worker;
         ++display_->regionRenders;
-        connect(worker, &QThread::finished, this, [this, worker, visible, region, generation, pixels] {
+        connect(worker, &QThread::finished, this, [this, worker, visible, region, generation, pixels, beforePixels] {
             worker->wait();
             worker->deleteLater();
             display_->worker = nullptr;
             if (generation == display_->generation && nativeZoom()) {
-                if (pixels->isNull())
+                if (pixels->isNull() || (comparing() && beforePixels->isNull()))
                     display_->failedRegion = visible;
                 else if (region.intersects(inspectionRect())) {
                     display_->nativePixels = std::move(*pixels);
+                    display_->beforeNative = std::move(*beforePixels);
                     display_->region = region;
                 }
             }
@@ -1114,6 +1247,7 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::showCrop(QSize source, CropEdges edges, StraighteningAngle angle, bool swapped)
     {
+        endComparison();
         resetNavigation();
         cropSource_ = source;
         cropStraightening_ = angle;
@@ -1181,6 +1315,7 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::setStraighteningGuides(bool enabled, QSize composition)
     {
+        if (enabled) endComparison();
         straighteningGuides_ = enabled;
         straighteningDraftSize_ = enabled ? composition : QSize {};
         update();
@@ -1307,9 +1442,52 @@ namespace afterimage::frontend {
         update();
     }
 
+    void PhotoPreviewView::paintComparison(QPainter& painter)
+    {
+        requestComparisonFit();
+        if (nativeZoom()) requestInspection();
+        const auto afterPane = comparisonPane(false);
+        for (bool before : { true, false }) {
+            const auto pane = comparisonPane(before);
+            const auto target = imageBounds().translated(pane.topLeft() - afterPane.topLeft());
+            painter.setPen(palette().color(QPalette::WindowText));
+            painter.drawText(QRectF(pane.left(), alignedPane().top(), pane.width(),
+                pane.top() - alignedPane().top()), Qt::AlignCenter,
+                before ? tr("Before (same framing)") : tr("After"));
+            painter.save();
+            painter.setClipRect(pane);
+            const auto& fit = before ? display_->beforeImage : image_;
+            const auto& native = before ? display_->beforeNative : display_->nativePixels;
+            if (!nativeZoom() && !fit.isNull()) {
+                painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                painter.drawImage(target, fit);
+            } else if (nativeZoom() && !native.isNull()) {
+                const auto dpr = devicePixelRatioF();
+                painter.drawImage(QRectF(target.topLeft() + QPointF(display_->region.topLeft()) / dpr,
+                    QSizeF(native.size()) / dpr), native);
+            }
+            if (fit.isNull() || (nativeZoom() && !inspectionReady())) {
+                const auto label = fit.isNull() ? (display_->beforeFailed || !display_->beforeSrgb.isNull()
+                    ? tr("Before unavailable") : tr("Preparing Before…"))
+                    : display_->failedRegion == inspectionRect() ? tr("100% unavailable. Try Fit.")
+                    : tr("Preparing 100% comparison…");
+                const QRectF status(pane.left(), pane.top(), pane.width(), fontMetrics().height() * 2 + 8);
+                painter.fillRect(status, QColor(0, 0, 0, 200));
+                painter.setPen(Qt::white);
+                painter.drawText(status, Qt::AlignCenter | Qt::TextWordWrap, label);
+            }
+            painter.restore();
+        }
+    }
+
     void PhotoPreviewView::paintEvent(QPaintEvent* event)
     {
         QLabel::paintEvent(event);
+        if (comparing()) {
+            QPainter painter(this);
+            paintComparison(painter);
+            return;
+        }
         if (!image_.isNull()) {
             const auto target = imageBounds();
             QPainter painter { this };

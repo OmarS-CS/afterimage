@@ -305,6 +305,15 @@ namespace afterimage::frontend {
         native->setCheckable(true);
         cropControls->addWidget(fit);
         cropControls->addWidget(native);
+        comparisonButton_ = new QPushButton(tr("Compare"), assetPane);
+        comparisonButton_->setObjectName(QStringLiteral("comparePreview"));
+        comparisonButton_->setCheckable(true);
+        cropControls->addWidget(comparisonButton_);
+        connect(comparisonButton_, &QPushButton::clicked, this, [this] {
+            if (photoPreview_->comparing()) photoPreview_->endComparison();
+            else if (previewMatchesEdit()) photoPreview_->beginComparison(*preview_);
+            updateEditControls();
+        });
         const auto refreshNavigation = [this, fit, native] {
             fit->setChecked(!photoPreview_->nativeZoom());
             native->setChecked(photoPreview_->nativeZoom());
@@ -2221,7 +2230,11 @@ namespace afterimage::frontend {
             exposureInput_->setValue(stops);
         }
         const bool geometryDraft = cropDraftActive_ || straightenDraftActive_;
-        const bool editable = selectedRecipe_ && !geometryDraft && !tonalDraftActive_
+        const bool comparing = photoPreview_->comparing();
+        comparisonButton_->setChecked(comparing);
+        comparisonButton_->setText(comparing ? tr("Exit Comparison") : tr("Compare"));
+        comparisonButton_->setEnabled(comparing || previewMatchesEdit());
+        const bool editable = selectedRecipe_ && !geometryDraft && !tonalDraftActive_ && !comparing
             && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
         exposureInput_->setEnabled(editable);
         variantSelector_->setEnabled(editVariant_ && !catalogBusy());
@@ -2297,22 +2310,22 @@ namespace afterimage::frontend {
         jpegQuality_->setEnabled(editable);
         jpegResizeEdge_->setEnabled(editable);
         exportJpegButton_->setEnabled(previewMatchesEdit());
-        cropButton_->setEnabled(previewMatchesEdit());
+        cropButton_->setEnabled(previewMatchesEdit() && !comparing);
         cropButton_->setVisible(!geometryDraft);
         applyCropButton_->setVisible(cropDraftActive_);
         applyCropButton_->setEnabled(photoPreview_->draftCrop().has_value());
         cancelCropButton_->setVisible(cropDraftActive_);
         resetCropButton_->setVisible(!geometryDraft && selectedRecipe_ && selectedRecipe_->crop);
-        resetCropButton_->setEnabled(!catalogBusy() && !exportWorker_ && !tonalDraftActive_);
+        resetCropButton_->setEnabled(!comparing && !catalogBusy() && !exportWorker_ && !tonalDraftActive_);
         rotationControls_->setVisible(!geometryDraft);
-        rotateLeftButton_->setEnabled(previewMatchesEdit());
-        rotateRightButton_->setEnabled(previewMatchesEdit());
+        rotateLeftButton_->setEnabled(previewMatchesEdit() && !comparing);
+        rotateRightButton_->setEnabled(previewMatchesEdit() && !comparing);
         resetRotationButton_->setEnabled(selectedRecipe_ && selectedRecipe_->rotation != UserRotation::Identity
-            && !geometryDraft && !tonalDraftActive_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
+            && !comparing && !geometryDraft && !tonalDraftActive_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
         straightenButton_->setVisible(!geometryDraft);
-        straightenButton_->setEnabled(previewMatchesEdit());
+        straightenButton_->setEnabled(previewMatchesEdit() && !comparing);
         resetStraightenButton_->setVisible(!geometryDraft && selectedRecipe_ && selectedRecipe_->straightening.centidegrees());
-        resetStraightenButton_->setEnabled(!geometryDraft && !tonalDraftActive_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
+        resetStraightenButton_->setEnabled(!comparing && !geometryDraft && !tonalDraftActive_ && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
         straightenControls_->setVisible(straightenDraftActive_);
         straightenSlider_->setEnabled(straightenBase_ != nullptr);
         straightenAngle_->setEnabled(straightenBase_ != nullptr);
@@ -2359,7 +2372,7 @@ namespace afterimage::frontend {
 
     void MainWindow::beginCrop()
     {
-        if (!previewMatchesEdit())
+        if (!previewMatchesEdit() || photoPreview_->comparing())
             return;
         cropDraftActive_ = true;
         photoPreview_->resetNavigation();
@@ -2464,7 +2477,7 @@ namespace afterimage::frontend {
 
     void MainWindow::beginStraightening()
     {
-        if (!previewMatchesEdit())
+        if (!previewMatchesEdit() || photoPreview_->comparing())
             return;
         straightenDraftActive_ = true;
         photoPreview_->resetNavigation();
@@ -2596,7 +2609,7 @@ namespace afterimage::frontend {
 
     void MainWindow::beginTonalDraft()
     {
-        if (!previewMatchesEdit())
+        if (!previewMatchesEdit() || photoPreview_->comparing())
             return;
         tonalDraftActive_ = true;
         tonalDraftShown_ = true;
@@ -2713,7 +2726,7 @@ namespace afterimage::frontend {
     void MainWindow::applyRecipe(EditRecipe recipe)
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
-        if (!photo || !library_ || !selectedRecipe_ || !editVariant_
+        if (photoPreview_->comparing() || !photo || !library_ || !selectedRecipe_ || !editVariant_
             || editVariant_->photoId != photo->photo.id()
             || importWorker_ || relinkWorker_ || reviewingRecovery_) {
             return;

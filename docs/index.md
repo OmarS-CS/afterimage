@@ -15,6 +15,7 @@
 | Variant-scoped orthogonal rotation and crop coordinate mapping | [Rotation v1](rotation.md) |
 | Variant-scoped straightening, trim geometry and interpolation | [Straightening v1](straightening.md) |
 | Fit, native-pixel inspection, and pan | [Preview navigation](preview-navigation.md) |
+| Read-only aligned tonal comparison | [Before-and-After Comparison v1](comparison.md) |
 | ICC source, display, and export transforms | [Color management](color-management.md) |
 | Library source-thumbnail storage and recovery | [Library thumbnail cache](library-thumbnail-cache.md) |
 | Source-thumbnail queue and verification measurements | [Source thumbnail responsiveness](source-thumbnail-responsiveness.md) |

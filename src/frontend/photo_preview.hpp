@@ -164,6 +164,10 @@ namespace afterimage::frontend {
             std::optional<imaging::InputProfileIdentity> input = { });
         void showPreview(const PhotoPreviewResult& result);
         void showTonalDraft(const PhotoPreviewResult& result);
+        bool beginComparison(const PhotoPreviewResult& result);
+        void endComparison();
+        [[nodiscard]] bool comparing() const noexcept;
+        [[nodiscard]] const QImage& comparisonBeforeImage() const noexcept;
         void setNativeZoom(bool enabled);
         void resetNavigation();
         void setNavigationChanged(std::function<void()> callback);
@@ -195,6 +199,8 @@ namespace afterimage::frontend {
     private:
         [[nodiscard]] QSize compositionSize() const;
         [[nodiscard]] QRectF inspectionPane() const;
+        [[nodiscard]] QRectF comparisonPane(bool before) const;
+        [[nodiscard]] QRectF alignedPane() const;
         [[nodiscard]] QRectF imageBounds() const;
         [[nodiscard]] QRect inspectionRect() const;
         [[nodiscard]] QPoint sourceEdge(QPointF point) const;
@@ -203,6 +209,9 @@ namespace afterimage::frontend {
             std::optional<imaging::InputProfileIdentity> input);
         void discardInspection(bool wait);
         void requestInspection();
+        void requestComparisonFit();
+        void updateComparisonDisplay();
+        void paintComparison(QPainter& painter);
         [[nodiscard]] QRectF cropBounds() const;
         void changeDraftCrop(CropEdges edges);
         struct CropDrag final {

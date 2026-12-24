@@ -3482,16 +3482,24 @@ namespace {
             "Changing the Library monitor did not remap only the display icon.");
         thumbnails->setMonitorProfileProvider(systemMonitorProfiles());
         const auto snapshot = canonical->pixels.front();
+        auto* compare = window.findChild<QPushButton*>(QStringLiteral("comparePreview"));
+        check(compare && compare->isEnabled(), "Committed comparison action unavailable.");
+        compare->click();
+        check(view->comparing() && view->comparisonBeforeImage() == view->image()
+                && exportButton->isEnabled() && histogram->histogram().totalPixels == 1260u*620u,
+            "Comparison changed the authoritative identity render or export eligibility.");
         simulated->selected = { true, workingRommProfile() };
         view->refreshDisplayProfile();
         check(view->displayProfileFingerprint() == workingRommFingerprint()
                 && view->image().pixelColor(16, 16).red() == 64
-                && view->workingPreview() == canonical && exportButton->isEnabled(),
+                && view->workingPreview() == canonical && exportButton->isEnabled()
+                && view->comparisonBeforeImage() == view->image(),
             "A simulated monitor change reused the previous transform or invalidated the render.");
         simulated->selected = { true, { 1, 2, 3 } };
         view->refreshDisplayProfile();
         check(view->displayProfileFingerprint() == canonicalSrgbFingerprint()
-                && view->image() == fallback && view->workingPreview() == canonical,
+                && view->image() == fallback && view->workingPreview() == canonical
+                && view->comparisonBeforeImage() == fallback,
             "An invalid monitor profile did not restore the sRGB fallback.");
         exportWithDialog(window, output, QStringLiteral("JPEG exported"));
         const auto exported = QImage(output);
@@ -3504,6 +3512,8 @@ namespace {
                 && histogram->histogram().totalPixels == 1260u * 620u
                 && readFixture(original) == originalBytes,
             "An output operation mutated the original, float preview, or histogram.");
+        compare->click();
+        check(!view->comparing(), "Comparison exit did not return to ordinary preview.");
         window.closeCatalog();
         makeSchemaTenFixture(catalog);
         const auto legacy
@@ -4771,6 +4781,114 @@ namespace {
         QApplication::sendEvent(&view, &event);
     }
 
+    void checkComparisonView()
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        PhotoPreviewView view(nullptr);
+        view.resize(640, 400);
+        view.show();
+        PhotoPreviewResult source;
+        source.raster = QImage(457, 301, QImage::Format_RGB32);
+        for (int y = 0; y < source.raster.height(); ++y)
+            for (int x = 0; x < source.raster.width(); ++x)
+                source.raster.setPixel(x, y, qRgb((23*x+y)%256, (3*x+41*y)%256, (x+7*y)%256));
+        source.source.emplace(SourceRevision { AssetId::generate(), hashBytes("comparison", 10),
+            PhotoFileType::Jpeg, source.interpretation });
+        source.embeddedProfile = std::make_shared<imaging::ProfileInput>();
+        source.decodedAtNativeSize = true;
+        source.recipe.exposure = ExposureAdjustment(5);
+        source.recipe.highlightsShadows = HighlightsShadows(22, -35);
+        source.recipe.saturationVibrance = SaturationVibrance(31, -21);
+        source.recipe.crop = Crop::forSource({ 11, 19, 438, 280 }, 457, 301,
+            source.source->asset, source.source->contentHash, source.interpretation);
+        source.recipe.straightening = StraighteningAngle(370);
+        source.recipe.rotation = UserRotation::Clockwise90;
+        const auto render = [&](const EditRecipe& recipe) {
+            return renderManagedPhoto(source.raster, {}, nullptr, recipe, 1024, true,
+                imaging::OutputTransformVersion::IccV1);
+        };
+        auto after = render(source.recipe);
+        source.image = after.image;
+        source.canonical = after.canonical;
+        source.source->inputProfile = after.input;
+        const auto committed = source.recipe;
+        EditRecipe neutral;
+        neutral.crop = source.recipe.crop;
+        neutral.straightening = source.recipe.straightening;
+        neutral.rotation = source.recipe.rotation;
+        auto before = render(neutral);
+        view.showPreview(source);
+        check(view.beginComparison(source), "Comparison refused committed source.");
+        waitFor([&] { return !view.comparisonBeforeImage().isNull(); }, "Before did not complete.");
+        check(view.comparisonBeforeImage() == before.image, "Before differs from independent neutral render.");
+        check(view.image() == after.image && source.recipe == committed, "Comparison changed After or saved recipe.");
+        view.setNativeZoom(true);
+        waitFor([&] { return view.inspectionReady(); }, "Comparison native panes did not complete.");
+        check(view.inspectionCoverage() == 1, "Comparison native coverage incomplete.");
+        const auto capture = view.grab().toImage();
+        const auto dpr = view.devicePixelRatioF();
+        const auto rect = QRectF(view.contentsRect());
+        const int left = qCeil(rect.left()*dpr), right = qFloor(rect.right()*dpr);
+        const int top = qCeil(rect.top()*dpr) + qCeil((view.fontMetrics().height()+8)*dpr);
+        const int bottom = qFloor(rect.bottom()*dpr);
+        const int width = (right-left-qCeil(8*dpr))/2;
+        const auto origin = [](int first, int last, int size) {
+            return size <= last-first ? qFloor((first+last-size)/2.0)
+                                      : qRound((first+last-size)/2.0);
+        };
+        for (bool original : {true, false}) {
+            const auto& expected = original ? before.image : after.image;
+            const int start = original ? left : right-width;
+            const QPoint placed(origin(start,start+width,expected.width()), origin(top,bottom,expected.height()));
+            const auto sample = QRect(placed, expected.size()).intersected(QRect(start,top,width,bottom-top)).adjusted(3,3,-3,-3);
+            check(!sample.isEmpty(), "No native comparison sample region.");
+            for (int y = sample.top(); y <= sample.bottom(); y += 9)
+                for (int x = sample.left(); x <= sample.right(); x += 11)
+                    if (capture.pixelColor(x,y) != expected.pixelColor(x-placed.x(),y-placed.y())) {
+                        std::cerr << "DPR " << dpr << " before " << original << " sample " << x << ',' << y
+                                  << " origin " << placed.x() << ',' << placed.y() << " expected "
+                                  << expected.pixelColor(x-placed.x(),y-placed.y()).name().toStdString()
+                                  << " actual " << capture.pixelColor(x,y).name().toStdString() << '\n';
+                        check(false, "Comparison paint differs from native reference.");
+                    }
+        }
+        view.endComparison();
+        check(!view.comparing() && view.nativeZoom() && view.image() == after.image,
+            "Comparison exit changed viewing state or After pixels.");
+        view.showPreview(source);
+        check(view.beginComparison(source), "Comparison restart failed.");
+        view.endComparison();
+        QApplication::processEvents();
+        check(view.comparisonBeforeImage().isNull(), "Obsolete Before survived comparison exit.");
+        source.recipe = neutral;
+        source.image = before.image;
+        source.canonical = before.canonical;
+        view.showPreview(source);
+        check(view.beginComparison(source) && view.comparisonBeforeImage() == view.image(),
+            "Identity comparison did not share the committed pixels.");
+        view.endComparison();
+        source.proxy = RawSourceMode::Embedded;
+        view.showPreview(source);
+        check(!view.beginComparison(source), "Temporary proxy was admitted to comparison.");
+        source.proxy.reset();
+        source.recipe = EditRecipe {};
+        source.recipe.version = RecipeVersion::Legacy;
+        source.recipe.exposure = ExposureAdjustment(4);
+        source.embeddedProfile.reset();
+        source.source->inputProfile.reset();
+        source.decodedAtNativeSize = false;
+        source.image = renderPhoto(source.raster, false, source.recipe);
+        source.canonical.reset();
+        view.showPreview(source);
+        check(view.beginComparison(source) && !view.canInspect(), "Scaled historical comparison availability changed.");
+        waitFor([&] { return !view.comparisonBeforeImage().isNull(); }, "Historical Before did not complete.");
+        EditRecipe legacy;
+        legacy.version = RecipeVersion::Legacy;
+        check(view.comparisonBeforeImage() == renderPhoto(source.raster, false, legacy),
+            "Historical Before changed the encoded replay semantics.");
+    }
+
     void checkNavigationView()
     {
         using namespace afterimage;
@@ -4970,7 +5088,7 @@ namespace {
         check(!view.canInspect() && !view.nativeZoom(), "A temporary proxy enabled 100%.");
     }
 
-    void measureNavigation(const QString& path, const QString& screenshots)
+    void measureNavigation(const QString& path, const QString& screenshots, bool comparison = false)
     {
         using namespace afterimage;
         using namespace afterimage::frontend;
@@ -5009,11 +5127,25 @@ namespace {
         }
         const auto initialPeak = peakWorkingSetMiB();
         const auto retained = view.workingPreview();
+        if (comparison) {
+            timer.restart();
+            check(view.beginComparison(*prepared), "Study comparison could not start.");
+            view.repaint();
+            const auto entry = timer.nsecsElapsed() / 1e6;
+            waitFor([&] { return !view.comparisonBeforeImage().isNull(); }, "Study Before did not complete.", 90000);
+            view.repaint();
+            std::cout << "Comparison entry " << entry << " ms, complete Fit paint "
+                      << timer.nsecsElapsed()/1e6 << " ms\n";
+            if (!screenshots.isEmpty())
+                check(view.grab().save(QDir(screenshots).filePath("comparison-fit.png")), "Could not save comparison Fit.");
+        }
         timer.restart();
         view.setNativeZoom(true);
         waitFor([&] { return view.inspectionReady(); }, "The study 100% view did not become ready.", 15000);
         view.repaint();
         const auto transitionMs = timer.nsecsElapsed() / 1e6;
+        if (comparison && !screenshots.isEmpty())
+            check(view.grab().save(QDir(screenshots).filePath("comparison-100.png")), "Could not save comparison 100%.");
         const auto point = view.contentsRect().center();
         const auto startRenders = view.inspectionRenderCount();
         sendPreviewMouse(view, QEvent::MouseButtonPress, point, Qt::MiddleButton);
@@ -5054,7 +5186,7 @@ namespace {
                   << "%"
                   << ", loader requests initial/navigation 1/0, peak "
                   << initialPeak << "/" << peakWorkingSetMiB() << " MiB\n";
-        if (screenshots.isEmpty())
+        if (screenshots.isEmpty() || comparison)
             return;
         view.hide();
         MainWindow window;
@@ -6763,6 +6895,10 @@ int main(int argc, char** argv)
             std::cout << "Preview navigation geometry passed.\n";
             return 0;
         }
+        if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--comparison-check") {
+            checkComparisonView();
+            return 0;
+        }
         if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--straightening-check") {
             QTemporaryDir fixtures;
             check(fixtures.isValid(),"Could not create straightening fixtures.");
@@ -6804,7 +6940,8 @@ int main(int argc, char** argv)
             measureStraightening(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
             return 0;
         }
-        if ((argc == 3 || argc == 4) && QString::fromLocal8Bit(argv[1]) == "--navigation-study") {
+        if ((argc == 3 || argc == 4) && (QString::fromLocal8Bit(argv[1]) == "--navigation-study"
+            || QString::fromLocal8Bit(argv[1]) == "--comparison-study")) {
 #ifdef _WIN32
             if (argc == 4) {
                 const auto font = QFontDatabase::addApplicationFont(
@@ -6815,7 +6952,8 @@ int main(int argc, char** argv)
             }
 #endif
             measureNavigation(QString::fromLocal8Bit(argv[2]),
-                argc == 4 ? QString::fromLocal8Bit(argv[3]) : QString {});
+                argc == 4 ? QString::fromLocal8Bit(argv[3]) : QString {},
+                QString::fromLocal8Bit(argv[1]) == "--comparison-study");
             return 0;
         }
         if ((argc == 3 || argc == 4) && QString::fromLocal8Bit(argv[1]) == "--rotation-study") {
@@ -6966,6 +7104,7 @@ int main(int argc, char** argv)
         checkJpegExportPublication(root);
         checkOrientedJpegExport(root);
         checkNavigationView();
+        checkComparisonView();
         checkCrop(root);
         checkStraightening(root);
         checkTonalControls(root);
