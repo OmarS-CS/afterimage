@@ -161,6 +161,9 @@ namespace afterimage::frontend {
         }
         if (recipe.crop && !recipe.crop->matchesGeometry(full.width(), full.height()))
             throw std::invalid_argument("Saved crop does not match the source geometry.");
+        if (recipe.negative && (!recipe.negative->matchesGeometry(full.width(),full.height())
+                || compatibilityLinearInput || qualificationRows))
+            return {};
         auto bounds
             = recipe.crop ? recipe.crop->edges() : CropEdges { 0, 0, full.width(), full.height() };
         const auto geometry = straighteningGeometry(
@@ -212,6 +215,15 @@ namespace afterimage::frontend {
         std::optional<imaging::SourceColorConversion> source;
         if (!raw && !qualificationRows && !compatibilityLinearInput) {
             source.emplace(imaging::sourceColorConversion(profile));
+        }
+        if (recipe.negative) {
+            if (source && recipe.negative->profileIdentity()!=negativeProfileKey(source->identity,false)) {
+                auto fallback=imaging::sourceColorConversion({true,{}});
+                if(recipe.negative->profileIdentity()==negativeProfileKey(fallback.identity,false))
+                    source.emplace(std::move(fallback));
+            }
+            if (recipe.negative->profileIdentity()!=negativeProfileKey(source ? std::optional(source->identity) : std::nullopt,bool(raw)))
+                return {};
         }
 
         const imaging::ScanlineEdits edits { recipe };
@@ -485,6 +497,7 @@ namespace afterimage::frontend {
                 throw std::runtime_error("The sRGB source transform produced a non-finite pixel.");
             }
             // Discard the partial image and histogram before replaying with the fallback.
+            if (recipe.negative) return {};
             source.emplace(imaging::sourceColorConversion({ true, {} }));
         }
     }
@@ -606,9 +619,48 @@ namespace afterimage::frontend {
         return result;
     }
 
+    FilmNegative::Base sampleFilmBase(const PhotoPreviewResult& source, CropEdges patch)
+    {
+        const auto size=source.fullRasterSize();
+        if(!source.source || source.proxy || !source.hasManagedRgb()
+            || (!source.rawRaster && !source.decodedAtNativeSize) || !patch.fits(size.width(),size.height()))
+            throw std::invalid_argument("Film-base sampling requires a verified full-resolution source.");
+        std::optional<imaging::SourceColorConversion> input;
+        if(!source.rawRaster) {
+            const bool fallback=source.source->inputProfile && source.source->inputProfile->status==imaging::InputProfileStatus::InvalidProfileFallbackSRGB;
+            input.emplace(imaging::sourceColorConversion(fallback ? imaging::ProfileInput{true,{}} : *source.embeddedProfile));
+            if(!source.source->inputProfile || !(input->identity == *source.source->inputProfile))
+                throw std::runtime_error("Film-base input profile does not match the verified source.");
+        }
+        FilmNegative::Base sum{};
+        Row row(patch.right-patch.left);
+        for(int y=patch.top;y<patch.bottom;++y) {
+            if(interrupted()) throw std::runtime_error("Film-base sampling cancelled.");
+            if(source.rawRaster)
+                std::copy_n(source.rawRaster->pixels.data()+std::size_t(y)*size.width()+patch.left,row.size(),row.data());
+            else {
+                for(std::size_t x=0;x<row.size();++x) {
+                    const auto rgb=source.raster.pixel(patch.left+int(x),y);
+                    row[x]={qRed(rgb)/255.f,qGreen(rgb)/255.f,qBlue(rgb)/255.f};
+                }
+                if(!input->transform.apply(row.data(),row.size())) throw std::runtime_error("Film-base input transform failed.");
+            }
+            for(const auto pixel:row) {
+                const std::array<float,3> values{pixel.red,pixel.green,pixel.blue};
+                for(std::size_t c=0;c<3;++c) {
+                    if(!std::isfinite(values[c]) || values[c]<=0) throw std::invalid_argument("Film-base patch contains a nonpositive or invalid component.");
+                    sum[c]+=values[c];
+                }
+            }
+        }
+        const double count=double(row.size())*(patch.bottom-patch.top);
+        for(auto& v:sum) v/=count;
+        return sum;
+    }
+
     ManagedRenderResult renderTonalDraft(const PhotoPreviewResult& source)
     {
-        if (!source.source || !source.hasRaster() || !source.cropMatches())
+        if (!source.source || !source.hasRaster() || !source.cropMatches() || !source.negativeMatches())
             return {};
         const auto& recipe = source.recipe;
         const auto full = source.fullRasterSize();
@@ -648,6 +700,8 @@ namespace afterimage::frontend {
                         : source.embeddedProfile        ? *source.embeddedProfile
                                                         : imaging::ProfileInput {}));
         }
+        if (recipe.negative && recipe.negative->profileIdentity()!=negativeProfileKey(
+                conversion ? std::optional(conversion->identity) : std::nullopt, bool(source.rawRaster))) return {};
         auto output = imaging::IccTransform::create(
             imaging::workingRommProfile(), imaging::canonicalSrgbProfile(), true);
         if (!output)
@@ -723,7 +777,7 @@ namespace afterimage::frontend {
     QImage renderEditedThumbnail(
         const PhotoPreviewResult& source, int edge, qint64* areaAndOutputNs)
     {
-        if (!source.source || !source.hasRaster() || edge <= 0 || !source.cropMatches())
+        if (!source.source || !source.hasRaster() || edge <= 0 || !source.cropMatches() || !source.negativeMatches())
             return { };
         // Color v1 fixes media-relative ICC with black point compensation.
         if (source.hasManagedRgb() && source.interpretation.managesEncodedRgb()) {
@@ -753,7 +807,7 @@ namespace afterimage::frontend {
     QImage qualifyStraighteningImage(const PhotoPreviewResult& source, int edge,
         imaging::StraighteningKernel kernel, qint64* interpolationNs)
     {
-        if (!source.hasManagedRgb() || !source.cropMatches() || !source.recipe.straightening.centidegrees()) return {};
+        if (!source.hasManagedRgb() || !source.cropMatches() || !source.negativeMatches() || !source.recipe.straightening.centidegrees()) return {};
         const imaging::ProfileInput empty {};
         return renderWorkingPhoto(source.raster, source.embeddedProfile ? *source.embeddedProfile : empty,
             source.rawRaster.get(), source.recipe, edge, false, true, nullptr, {}, nullptr, false,
@@ -763,7 +817,7 @@ namespace afterimage::frontend {
     QImage renderPreviewRegion(const PhotoPreviewResult& source, QRect region,
         const imaging::ProfileInput& monitor)
     {
-        if (!source.source || !source.hasRaster() || !source.cropMatches() || region.isEmpty())
+        if (!source.source || !source.hasRaster() || !source.cropMatches() || !source.negativeMatches() || region.isEmpty())
             return {};
         auto display = imaging::monitorColorConversion(monitor);
         const bool associated = display.status == imaging::MonitorProfileStatus::AssociatedProfile

@@ -10,6 +10,7 @@
 #include "frontend/thumbnail_cache.hpp"
 #include "frontend/qt_path.hpp"
 #include "frontend/managed_render.hpp"
+#include "frontend/film_negative_dialog.hpp"
 #include "frontend/monitor_profile_provider.hpp"
 #include "imaging/jpeg_icc.hpp"
 #include "imaging/romm_rgb.hpp"
@@ -3824,8 +3825,66 @@ namespace {
         return 0;
     }
 
+    void checkFilmNegativeProduction(const QTemporaryDir& root)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
+        const auto filename=root.filePath("production-negative.jpg");
+        QImage image(97,67,QImage::Format_RGB888);
+        image.fill(QColor(220,160,95));
+        for(int y=16;y<image.height();++y) for(int x=16;x<image.width();++x)
+            image.setPixelColor(x,y,QColor(40+x,35+y,25+(x+y)%60));
+        check(image.save(filename,"JPEG",100),"Could not create production negative fixture.");
+        const auto path=nativePath(filename);
+        const auto digest=Sha256FileHasher{}.hashFile(path);
+        auto library=LibrarySession::create(nativePath(root.filePath("production-negative.db")));
+        const auto imported=library->importPlan(library->previewImport({path}));
+        const auto photo=imported.imported.at(0).result.photoId;
+        const auto variant=library->variantsForPhoto(photo).at(0);
+        const auto assets=library->assetsForPhoto(photo);
+        const auto decoded=readPhotoForExport(assets,variant.recipe,variant.source);
+        check(decoded.source && decoded.hasManagedRgb() && decoded.fullRasterSize()==image.size(),"Production source unavailable.");
+        auto recipe=variant.recipe;
+        recipe.crop=Crop::forSource({16,16,90,60},97,67,decoded.source->asset,digest,decoded.interpretation);
+        recipe.rotation=UserRotation::Clockwise90;
+        recipe.exposure=ExposureAdjustment(1);
+        const CropEdges patch{0,0,8,8};
+        const auto base=sampleFilmBase(decoded,patch);
+        QTimer control;control.setInterval(15);int stage=0;QElapsedTimer deadline;deadline.start();
+        QObject::connect(&control,&QTimer::timeout,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            if(deadline.elapsed()>15000){dialog->reject();return;}
+            auto* sample=dialog->findChild<QPushButton*>("sampleFilmBase");
+            auto* apply=dialog->findChild<QPushButton*>("applyNegative");
+            if(stage==0 && sample && sample->isEnabled()) {
+                dialog->findChild<QSpinBox*>("negativeEdge2")->setValue(8);
+                dialog->findChild<QSpinBox*>("negativeEdge3")->setValue(8);
+                sample->click();stage=1;
+            } else if(stage==1 && apply && apply->isEnabled()) {apply->click();stage=2;}
+        });
+        control.start();const auto chosen=editFilmNegative(nullptr,decoded,recipe);control.stop();
+        check(stage==2 && chosen && chosen->negative,"Keyboard-addressable negative sampling and Apply failed.");
+        check(chosen->negative->patch()==patch && chosen->negative->base()==base,"Dialog sample differs from source reference.");
+        check(chosen->crop==recipe.crop && chosen->rotation==recipe.rotation && chosen->exposure.tenths()==1,"Conversion altered existing edits.");
+        check(hasEffectiveEdit(*chosen) && thumbnailRecipeFingerprint(*chosen)!=thumbnailRecipeFingerprint(recipe),"Negative cache identity missing.");
+        auto source=decoded;source.recipe=*chosen;
+        const auto result=renderManagedPhoto(decoded.raster,*decoded.embeddedProfile,nullptr,*chosen,0,true,OutputTransformVersion::IccV1);
+        check(result.image.size()==QSize(44,74) && result.histogram.totalPixels==44u*74u,"Negative geometry or histogram mismatch.");
+        check(!renderTonalDraft(source).image.isNull() && !renderEditedThumbnail(source,128).isNull(),"Negative draft or thumbnail unavailable.");
+        const auto destination=nativePath(root.filePath("production-positive.jpg"));
+        check(exportPhotoJpeg(assets,*chosen,*decoded.source,destination)==JpegExportResult::Published,"Negative native export failed.");
+        check(QImage(displayPath(destination)).size()==result.image.size(),"Negative native export dimensions differ.");
+        auto stale=source;stale.source->contentHash=hashBytes("stale",5);
+        check(!stale.negativeMatches() && renderEditedThumbnail(stale,128).isNull(),"Stale film-base binding was accepted.");
+        QTimer::singleShot(0,[] { if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()))dialog->reject(); });
+        check(!editFilmNegative(nullptr,decoded,*chosen),"Cancel unexpectedly returned an edit.");
+        check(Sha256FileHasher{}.hashFile(path)==digest,"Negative workflow modified source.");
+    }
+
     int studyFilmNegative(const QString& filename, const QString& directory,
-        const QStringList& arguments)
+        const QStringList& arguments, bool production = false)
     {
         using namespace afterimage;
         using namespace afterimage::frontend;
@@ -3887,7 +3946,7 @@ namespace {
         NegativeSettings settings;
         if (!arguments.isEmpty()) {
             check(arguments[0]=="mono" || arguments[0]=="color","Invalid film study mode.");
-            settings.mode=arguments[0]=="mono" ? NegativeMode::Monochrome : NegativeMode::Color;
+            settings.mode=arguments[0]=="mono" ? afterimage::qualification::NegativeMode::Monochrome : afterimage::qualification::NegativeMode::Color;
             settings.black=parseStops(arguments[3]); settings.white=parseStops(arguments[4]);
             const auto patch=parseRect(arguments[1]);
             FilmBaseSample sample;
@@ -3911,6 +3970,49 @@ namespace {
                 std::cout << "Neutral patch relative density=" << relativeDensity(values[0]/settings.base[0]) << ','
                     << relativeDensity(values[1]/settings.base[1]) << ',' << relativeDensity(values[2]/settings.base[2]) << '\n';
             }
+        }
+        if (production) {
+            check(!arguments.isEmpty(), "Production study requires explicit sample coordinates.");
+            const auto edges = [](QRect r) { return CropEdges{r.left(),r.top(),r.right()+1,r.bottom()+1}; };
+            const auto patch = edges(parseRect(arguments[1]));
+            timer.restart();
+            const auto sampled = sampleFilmBase(source,patch);
+            const auto sourceRevision = *source.source;
+            FilmNegative::Stops black{},white{};
+            for(std::size_t c=0;c<3;++c) {
+                check(std::abs(sampled[c]-settings.base[c])<1e-9,"Production sampling differs from independent reference.");
+                black[c]=qRound(settings.black[c]*10000);white[c]=qRound(settings.white[c]*10000);
+            }
+            std::cout << "Sampling ms=" << timer.nsecsElapsed()/1e6 << '\n';
+            auto recipe=variant.recipe;
+            recipe.negative.emplace(settings.mode==afterimage::qualification::NegativeMode::Monochrome
+                    ? afterimage::NegativeMode::Monochrome : afterimage::NegativeMode::Color,
+                sampled,black,white,patch,size.width(),size.height(),sourceRevision.asset,sourceRevision.contentHash,
+                source.interpretation,negativeProfileKey(sourceRevision.inputProfile,bool(source.rawRaster)));
+            recipe.crop=Crop::forSource(edges(frame),size.width(),size.height(),sourceRevision.asset,sourceRevision.contentHash,source.interpretation);
+            library->setVariantRecipe(variant.key.id,recipe);
+            check(library->variant(variant.key.id).recipe==recipe,"Production negative persistence mismatch.");
+            auto decoded=source;decoded.recipe=recipe;
+            std::vector<double> drafts;
+            for(int i=0;i<12;++i) {
+                timer.restart();const auto draft=renderTonalDraft(decoded);
+                check(!draft.image.isNull(),"Production negative draft failed.");
+                drafts.push_back(timer.nsecsElapsed()/1e6);
+            }
+            std::sort(drafts.begin(),drafts.end());
+            std::cout << "Draft median ms=" << drafts[6] << " p95 ms=" << drafts.back() << '\n';
+            timer.restart();
+            const auto result=renderManagedPhoto(source.raster,source.embeddedProfile ? *source.embeddedProfile : ProfileInput{},
+                source.rawRaster.get(),recipe,1024,true,outputVersion(source.interpretation));
+            check(!result.image.isNull() && result.canonical,"Production negative render failed.");
+            std::cout << "Committed ms=" << timer.nsecsElapsed()/1e6 << " peakMiB=" << peakWorkingSetMiB() << '\n';
+            check(result.image.save(output.filePath("production-positive.png")),"Could not save production positive.");
+            timer.restart();const auto thumbnail=renderEditedThumbnail(decoded,128);
+            check(!thumbnail.isNull() && thumbnail.save(output.filePath("production-thumbnail.png")),"Production negative thumbnail failed.");
+            std::cout << "Thumbnail ms=" << timer.nsecsElapsed()/1e6 << " peakMiB=" << peakWorkingSetMiB() << '\n';
+            check(comparisonBaseline(recipe).negative==recipe.negative,"Comparison lost conversion.");
+            check(Sha256FileHasher{}.hashFile(path)==digest,"Production study modified original.");
+            return 0;
         }
         // Bounded display-only box bins. Every frame pixel is evaluated at native
         // resolution and observed before output conversion. No full float copy.
@@ -7101,12 +7203,18 @@ int main(int argc, char** argv)
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
         if (argc == 4 && command == "--negative-probe")
             return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),{});
+        if (argc == 2 && command == "--negative-production-check") {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(),"Could not create negative production fixtures.");
+            checkFilmNegativeProduction(fixtures);
+            return 0;
+        }
         if (argc == 3 && command == "--negative-synthetic")
             return studySyntheticFilmNegative(QString::fromLocal8Bit(argv[2]));
-        if ((argc == 9 || argc == 10) && command == "--negative-study") {
+        if ((argc == 9 || argc == 10) && (command == "--negative-study" || command == "--negative-production-study")) {
             QStringList arguments;
             for (int i=4;i<argc;++i) arguments << QString::fromLocal8Bit(argv[i]);
-            return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),arguments);
+            return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),arguments,command == "--negative-production-study");
         }
         if (argc == 2 && (command == "--highlights-shadows-check" || command == "--saturation-vibrance-check")) {
             QTemporaryDir fixtures;
@@ -7310,6 +7418,7 @@ int main(int argc, char** argv)
         checkStraightening(root);
         checkTonalControls(root);
         checkTonalControls(root, true);
+        checkFilmNegativeProduction(root);
         checkMaximumJpegExport(root);
         checkThumbnailCache(root);
         checkColorManagement(window, root);

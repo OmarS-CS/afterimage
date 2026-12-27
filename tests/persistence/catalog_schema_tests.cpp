@@ -417,6 +417,22 @@ TEST(CatalogSchemaTests, MigratesSchema24SaturationVibranceAsIdentity)
     EXPECT_THROW(database.execute("UPDATE photo_variants SET vibrance_v1 = -101;"), std::exception);
 }
 
+TEST(CatalogSchemaTests, MigratesSchema25NegativeAsDisabled)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    database.execute("ALTER TABLE photo_variants DROP COLUMN negative_v1; PRAGMA user_version = 25;"
+                     "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
+                     "UPDATE photo_variants SET saturation_v1 = 32, exposure_tenths = -13;");
+    openExistingCatalogSchema(database);
+    auto row = database.prepare("SELECT exposure_tenths, saturation_v1, negative_v1 FROM photo_variants;");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.columnInt(0), -13);
+    EXPECT_EQ(row.columnInt(1), 32);
+    EXPECT_EQ(row.columnText(2), "");
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+}
+
 TEST(CatalogSchemaTests, MigratesVersionOneThroughCurrentSchema)
 {
     SqliteDatabase database = SqliteDatabase::inMemory();

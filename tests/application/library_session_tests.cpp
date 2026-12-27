@@ -643,6 +643,33 @@ TEST(LibrarySessionTests, VirtualCopiesShareAssetsAndRetainIndependentRecipesOnR
     }
 }
 
+TEST(LibrarySessionTests, NegativeConversionPersistsAndCopiesIndependently)
+{
+    TemporaryLibraryDirectory root;
+    const auto file=root.path/"negative.jpg", catalog=root.path/"catalog.db";
+    writeFile(file,"negative fixture");
+    auto library=LibrarySession::create(catalog);
+    const auto imported=library->importPlan(library->previewImport({file}));
+    const auto photo=imported.imported.at(0).result.photoId;
+    const auto asset=library->assetsForPhoto(photo).at(0);
+    const auto variant=library->variantsForPhoto(photo).at(0);
+    auto recipe=variant.recipe;
+    recipe.negative.emplace(NegativeMode::Color,FilmNegative::Base{.8,.4,.2},
+        FilmNegative::Stops{0,1000,2000},FilmNegative::Stops{40000,50000,60000},
+        CropEdges{2,3,8,9},16,16,asset.id(),asset.fingerprint().contentHash,variant.source,"raw");
+    recipe.exposure=ExposureAdjustment(5);
+    library->setVariantRecipe(variant.key.id,recipe);
+    const auto copy=library->createVirtualCopy(variant.key.id);
+    EXPECT_EQ(copy.recipe,recipe);
+    auto reset=recipe; reset.negative.reset();
+    library->setVariantRecipe(copy.key.id,reset);
+    library=LibrarySession::open(catalog);
+    EXPECT_EQ(library->variant(variant.key.id).recipe,recipe);
+    EXPECT_EQ(library->variant(copy.key.id).recipe,reset);
+    EXPECT_EQ(comparisonBaseline(recipe).negative,recipe.negative);
+    EXPECT_EQ(Sha256FileHasher{}.hashFile(file),asset.fingerprint().contentHash);
+}
+
 TEST(LibrarySessionTests, RelinkChecksContentsAndPreservesIdentity)
 {
     TemporaryLibraryDirectory root;

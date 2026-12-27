@@ -10,6 +10,7 @@
 #include "photo_histogram_view.hpp"
 #include "photo_preview.hpp"
 #include "managed_render.hpp"
+#include "film_negative_dialog.hpp"
 #include "thumbnail_delegate.hpp"
 #include "qt_path.hpp"
 #include "core/photo_file_type.hpp"
@@ -365,6 +366,25 @@ namespace afterimage::frontend {
         cropControls->addWidget(resetStraightenButton_);
         cropControls->addStretch(1);
         assetLayout->addLayout(cropControls);
+        auto* negativeControls=new QHBoxLayout;
+        negativeButton_=new QPushButton(tr("Film Negative…"),assetPane);
+        negativeButton_->setObjectName("filmNegative");
+        resetNegativeButton_=new QPushButton(tr("Reset Negative Conversion"),assetPane);
+        resetNegativeButton_->setObjectName("resetNegativeConversion");
+        negativeControls->addWidget(negativeButton_);negativeControls->addWidget(resetNegativeButton_);negativeControls->addStretch();
+        assetLayout->addLayout(negativeControls);
+        connect(negativeButton_,&QPushButton::clicked,this,[this]{
+            if(!preview_ || !preview_->source || !preview_->hasManagedRgb() || !selectedRecipe_ || !editVariant_
+                || previewLoader_->loading() || catalogBusy() || cropDraftActive_ || straightenDraftActive_ || tonalDraftActive_ || photoPreview_->comparing())return;
+            const auto key=editVariant_;const auto revision=preview_->source;const auto recipe=*selectedRecipe_;
+            const auto replacement=editFilmNegative(this,*preview_,recipe);
+            if(replacement && *replacement!=recipe && editVariant_==key && preview_ && preview_->source==revision
+                && selectedRecipe_ && *selectedRecipe_==recipe) applyRecipe(*replacement);
+        });
+        connect(resetNegativeButton_,&QPushButton::clicked,this,[this]{
+            if(!selectedRecipe_ || !selectedRecipe_->negative || catalogBusy() || photoPreview_->comparing())return;
+            auto recipe=*selectedRecipe_;recipe.negative.reset();applyRecipe(std::move(recipe));
+        });
         straightenControls_ = new QWidget(assetPane);
         auto* straightenLayout = new QVBoxLayout(straightenControls_);
         straightenLayout->setContentsMargins(0,0,0,0);
@@ -2147,6 +2167,12 @@ namespace afterimage::frontend {
         }
         updateEditControls();
         photoHistogram_->showHistogram({});
+        if (preview_->incompatibleNegative) {
+            photoPreview_->showPreview({}, tr("Saved film-base sample does not match this source. Resample or reset negative conversion."));
+            photoHistogram_->showHistogram({});
+            updateEditControls();
+            return;
+        }
         if (preview_->incompatibleCrop) {
             photoPreview_->showPreview({}, tr("Saved crop does not match this source. Reset Crop to continue."));
             return;
@@ -2236,6 +2262,12 @@ namespace afterimage::frontend {
         comparisonButton_->setEnabled(comparing || previewMatchesEdit());
         const bool editable = selectedRecipe_ && !geometryDraft && !tonalDraftActive_ && !comparing
             && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
+        negativeButton_->setEnabled(editable && !catalogBusy() && !exportWorker_ && !previewLoader_->loading()
+            && preview_ && preview_->complete && preview_->source && !preview_->proxy && preview_->hasManagedRgb()
+            && selectedInterpretation_.managesEncodedRgb() && selectedInterpretation_.mode==RawSourceMode::Canonical
+            && (preview_->rawRaster || preview_->decodedAtNativeSize));
+        resetNegativeButton_->setVisible(selectedRecipe_ && selectedRecipe_->negative.has_value());
+        resetNegativeButton_->setEnabled(editable && !catalogBusy() && !exportWorker_ && !previewLoader_->loading());
         exposureInput_->setEnabled(editable);
         variantSelector_->setEnabled(editVariant_ && !catalogBusy());
         createCopyButton_->setEnabled(editVariant_ && !catalogBusy());

@@ -60,6 +60,11 @@ namespace afterimage::frontend {
         }
     };
 
+    inline std::string negativeProfileKey(const std::optional<imaging::InputProfileIdentity>& input, bool raw)
+    {
+        return raw ? "raw" : input ? std::to_string(int(input->status))+":"+input->fingerprint.toHex() : "unavailable";
+    }
+
     struct PhotoPreviewResult final {
         std::vector<PreviewFileState> files;
         QImage raster;
@@ -79,6 +84,7 @@ namespace afterimage::frontend {
         bool fullGeometry { false };
         bool decodedAtNativeSize { false };
         bool incompatibleCrop { false };
+        bool incompatibleNegative { false };
         bool incompatibleStraightening { false };
         QImage image;
         imaging::RgbHistogram histogram;
@@ -100,6 +106,13 @@ namespace afterimage::frontend {
             return !recipe.crop || (source
                 && recipe.crop->matchesSource(source->asset, source->contentHash, interpretation)
                 && recipe.crop->matchesGeometry(size.width(), size.height()));
+        }
+        [[nodiscard]] bool negativeMatches() const noexcept
+        {
+            const auto size = fullRasterSize();
+            return !recipe.negative || (source && hasManagedRgb() && !proxy
+                && recipe.negative->matchesSource(source->asset,source->contentHash,interpretation)
+                && recipe.negative->matchesGeometry(size.width(),size.height()));
         }
         [[nodiscard]] QSize retainedSize() const noexcept
         {

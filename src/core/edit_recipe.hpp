@@ -8,6 +8,7 @@
 #include "straightening.hpp"
 #include "highlights_shadows.hpp"
 #include "saturation_vibrance.hpp"
+#include "film_negative.hpp"
 
 namespace afterimage {
 
@@ -25,6 +26,7 @@ namespace afterimage {
         StraighteningAngle straightening {};
         HighlightsShadows highlightsShadows {};
         SaturationVibrance saturationVibrance {};
+        std::optional<FilmNegative> negative {};
 
         friend bool operator==(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
         {
@@ -33,7 +35,7 @@ namespace afterimage {
                 && lhs.crop == rhs.crop && lhs.rotation == rhs.rotation
                 && lhs.straightening == rhs.straightening
                 && lhs.highlightsShadows == rhs.highlightsShadows
-                && lhs.saturationVibrance == rhs.saturationVibrance;
+                && lhs.saturationVibrance == rhs.saturationVibrance && lhs.negative == rhs.negative;
         }
 
         friend bool operator!=(const EditRecipe& lhs, const EditRecipe& rhs) noexcept

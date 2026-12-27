@@ -85,6 +85,7 @@ configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "metadata-notices/utf8proc.tx
 
 add_library(afterimage-core
     src/core/crop.cpp
+    src/core/film_negative.cpp
     src/core/uuid.cpp
     src/core/file_hash.cpp
     src/core/file_hasher.cpp
@@ -305,6 +306,7 @@ if(AFTERIMAGE_BUILD_DESKTOP)
         src/frontend/import_recovery_dialog.cpp
         src/frontend/import_worker.cpp
         src/frontend/main_window.cpp
+        src/frontend/film_negative_dialog.cpp
         src/frontend/managed_render.cpp
         src/frontend/monitor_profile_provider.cpp
         src/frontend/photo_edit.cpp

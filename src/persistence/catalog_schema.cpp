@@ -820,6 +820,11 @@ namespace afterimage {
                              "CHECK(vibrance_v1 BETWEEN -100 AND 100); PRAGMA user_version = 25;");
         }
 
+        void migrateVersion25To26(SqliteDatabase& database)
+        {
+            database.execute("ALTER TABLE photo_variants ADD COLUMN negative_v1 TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 26;");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -921,6 +926,8 @@ namespace afterimage {
                 schemas[22] = readSchema(reference);
                 migrateVersion24To25(reference);
                 schemas[23] = readSchema(reference);
+                migrateVersion25To26(reference);
+                schemas[24] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1087,6 +1094,9 @@ namespace afterimage {
             }
             if (version < 25) {
                 migrateVersion24To25(database);
+            }
+            if (version < 26) {
+                migrateVersion25To26(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

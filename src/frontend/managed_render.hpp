@@ -32,6 +32,7 @@ namespace afterimage::frontend {
     [[nodiscard]] ManagedRenderResult renderStraighteningDraft(const WorkingPreview& base,
         QSize fullCrop, StraighteningAngle angle, UserRotation rotation);
     [[nodiscard]] ManagedRenderResult renderTonalDraft(const PhotoPreviewResult& source);
+    [[nodiscard]] FilmNegative::Base sampleFilmBase(const PhotoPreviewResult& source, CropEdges patch);
     [[nodiscard]] QImage qualifyStraighteningImage(const PhotoPreviewResult& source,
         int edge, imaging::StraighteningKernel kernel, qint64* interpolationNs = nullptr);
     [[nodiscard]] QImage qualifyAhdThumbnailRows(QSize size,

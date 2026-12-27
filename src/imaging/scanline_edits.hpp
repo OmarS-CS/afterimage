@@ -6,6 +6,7 @@
 #include "rgb_histogram.hpp"
 #include "highlights_shadows.hpp"
 #include "saturation_vibrance.hpp"
+#include "film_negative.hpp"
 
 #include <optional>
 
@@ -14,6 +15,7 @@ namespace afterimage::imaging {
     public:
         explicit ScanlineEdits(const EditRecipe& recipe) : recipe_ { recipe }
         {
+            if (recipe_.negative) negative_.emplace(*recipe_.negative);
             if (recipe_.version == RecipeVersion::MasterPointCurve) {
                 curve_.emplace(recipe_.masterCurve);
             }
@@ -21,6 +23,10 @@ namespace afterimage::imaging {
 
         void apply(LinearRgb* row, std::size_t width, RgbHistogram* histogram, bool linearSrgb = false) const
         {
+            if (negative_) {
+                if (linearSrgb) throw std::invalid_argument("Film-negative conversion requires managed ROMM RGB.");
+                negative_->apply(row,width);
+            }
             if (recipe_.version == RecipeVersion::RenderedRgbWhiteBalance
                 || recipe_.version == RecipeVersion::MasterPointCurve) {
                 applyRenderedRgbWhiteBalance(row, width, recipe_.whiteBalance);
@@ -39,5 +45,6 @@ namespace afterimage::imaging {
     private:
         EditRecipe recipe_;
         std::optional<MasterToneCurveEvaluator> curve_;
+        std::optional<FilmNegativeEvaluator> negative_;
     };
 } // namespace afterimage::imaging

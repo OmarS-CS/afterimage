@@ -18,6 +18,7 @@
 | Fit, native-pixel inspection, and pan | [Preview navigation](preview-navigation.md) |
 | Read-only aligned tonal comparison | [Before-and-After Comparison v1](comparison.md) |
 | Test-only individual negative inversion qualification | [Film-negative algorithm qualification](film-negative-qualification.md) |
+| Variant-scoped film-base sampling and negative conversion | [Individual Film-Negative Processing v1](film-negative.md) |
 | ICC source, display, and export transforms | [Color management](color-management.md) |
 | Library source-thumbnail storage and recovery | [Library thumbnail cache](library-thumbnail-cache.md) |
 | Source-thumbnail queue and verification measurements | [Source thumbnail responsiveness](source-thumbnail-responsiveness.md) |

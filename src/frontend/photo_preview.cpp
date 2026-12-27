@@ -42,6 +42,8 @@ namespace afterimage::frontend {
                 result.image = result.raster;
                 return;
             }
+            result.incompatibleNegative = result.recipe.negative && !result.negativeMatches();
+            if (result.incompatibleNegative) return;
             if (result.tonalDraft) {
                 auto draft = renderTonalDraft(result);
                 result.image = std::move(draft.image);
@@ -64,6 +66,13 @@ namespace afterimage::frontend {
                 result.canonical = std::move(managed.canonical);
                 if (result.source) {
                     result.source->inputProfile = std::move(managed.input);
+                }
+                if (result.recipe.negative && result.source && result.recipe.negative->profileIdentity()
+                        != negativeProfileKey(result.source->inputProfile,bool(result.rawRaster))) {
+                    result.incompatibleNegative = true;
+                    result.image = {};
+                    result.canonical.reset();
+                    return;
                 }
                 histogram = managed.histogram;
             }
@@ -723,7 +732,7 @@ namespace afterimage::frontend {
         discardInspection(true);
         display_->inspectionSource.reset();
         if (result.complete && !result.proxy && result.source && !result.image.isNull()
-            && (result.rawRaster || result.decodedAtNativeSize) && result.cropMatches()) {
+            && (result.rawRaster || result.decodedAtNativeSize) && result.cropMatches() && result.negativeMatches()) {
             auto source = std::make_shared<PhotoPreviewResult>();
             source->raster = result.raster;
             source->rawRaster = result.rawRaster;
@@ -775,7 +784,7 @@ namespace afterimage::frontend {
         if (comparing() || crop_ || straighteningGuides_ || display_->draftNavigation
             || !result.complete || result.proxy || result.cropDraft || result.tonalDraft
             || result.straightenPreparation || !result.source || !result.hasRaster()
-            || result.image.isNull() || !result.cropMatches() || image_.isNull()
+            || result.image.isNull() || !result.cropMatches() || !result.negativeMatches() || image_.isNull()
             || result.image.cacheKey() != display_->srgb.cacheKey())
             return false;
         auto before = std::make_shared<PhotoPreviewResult>(result);
@@ -1453,7 +1462,7 @@ namespace afterimage::frontend {
             painter.setPen(palette().color(QPalette::WindowText));
             painter.drawText(QRectF(pane.left(), alignedPane().top(), pane.width(),
                 pane.top() - alignedPane().top()), Qt::AlignCenter,
-                before ? tr("Before (same framing)") : tr("After"));
+                before ? (display_->beforeSource->recipe.negative ? tr("Before (converted, same framing)") : tr("Before (same framing)")) : tr("After"));
             painter.save();
             painter.setClipRect(pane);
             const auto& fit = before ? display_->beforeImage : image_;

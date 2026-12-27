@@ -8,6 +8,8 @@ Before preparation shares the existing inspection worker and verified raster. It
 
 Comparison is ephemeral. It cannot establish a new authoritative render, alter the committed histogram, change the recipe or write a persistent thumbnail. It uses the existing catalog schema, EditRecipe semantics and cache identities. Editing controls are disabled while comparing. Selection changes and new committed results close comparison. Source changes are detected through existing source verification, including export verification.
 
+For an enabled Film-Negative v1 recipe, both sides preserve the committed conversion and its sampled source binding. The baseline is labeled Before (converted, same framing). This compares the ordinary positive-image adjustments using the same inversion. [Film-Negative Processing v1](film-negative.md)
+
 ## Qualification method
 
 The lifecycle fixture `--comparison-check` constructs an asymmetric JPEG-domain raster, compares Before against an independently constructed identity-tonal recipe retaining crop, straightening and quarter-turn rotation, and measures actual painted physical pixels. It also checks the neutral identity, scaled historical replay, proxy refusal and cancellation. The existing color integration fixture checks comparison during monitor changes and export.

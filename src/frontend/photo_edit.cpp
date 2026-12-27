@@ -328,6 +328,9 @@ namespace afterimage::frontend {
         if (recipe.crop && !recipe.crop->matchesSource(previewSource.asset,
                 previewSource.contentHash, previewSource.interpretation))
             return JpegExportResult::SourceChanged;
+        if (recipe.negative && (!recipe.negative->matchesSource(previewSource.asset,previewSource.contentHash,previewSource.interpretation)
+                || recipe.negative->profileIdentity()!=negativeProfileKey(previewSource.inputProfile,previewSource.decoder==PhotoFileType::Raw)))
+            return JpegExportResult::SourceChanged;
         const auto destination = std::filesystem::absolute(path);
         std::error_code error;
         const auto status = std::filesystem::symlink_status(destination, error);
@@ -370,7 +373,7 @@ namespace afterimage::frontend {
             if (decoded.source->asset != previewSource.asset) return JpegExportResult::CompanionChanged;
             if (!decoded.source->matchesFile(previewSource))
                 return JpegExportResult::SourceChanged;
-            if (!decoded.cropMatches())
+            if (!decoded.cropMatches() || !decoded.negativeMatches())
                 return JpegExportResult::SourceChanged;
             if (managed && decoded.hasManagedRgb()) {
                 auto rendered = renderManagedPhoto(decoded.raster,

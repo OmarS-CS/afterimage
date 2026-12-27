@@ -1,4 +1,7 @@
 #include "film_negative_candidate.hpp"
+#include "imaging/film_negative.hpp"
+#include "core/file_hasher.hpp"
+#include "core/edit_recipe.hpp"
 
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -59,6 +62,67 @@ TEST(FilmNegativeQualification, IndependentReferenceAndMonotonicity)
         EXPECT_GT(diagnostics.aboveWhite, 0u);
         EXPECT_GT(diagnostics.belowBlack, 0u);
         EXPECT_EQ(diagnostics.invalid, 0u);
+    }
+}
+
+TEST(FilmNegativeProduction, IndependentReferenceExtremeEndpointsAndBinding)
+{
+    using afterimage::FilmNegative;
+    const auto asset = afterimage::AssetId::generate();
+    const auto digest = afterimage::hashBytes("negative", 8);
+    const FilmNegative::Base base{.5,.25,.125};
+    const FilmNegative::Stops black{-40000,158750,0}, white{160000,160000,40000};
+    const FilmNegative settings(afterimage::NegativeMode::Color,base,black,white,{1,2,5,6},8,9,asset,digest,{},"raw");
+    EXPECT_EQ(FilmNegative::fromText(settings.toText()),settings);
+    EXPECT_TRUE(settings.matchesSource(asset,digest,{}));
+    EXPECT_FALSE(settings.matchesSource(asset,afterimage::hashBytes("changed",7),{}));
+    EXPECT_THROW(FilmNegative::fromText(settings.toText()+" extra"),std::invalid_argument);
+    afterimage::imaging::FilmNegativeEvaluator evaluator(settings);
+    auto previous=LinearRgb{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
+    for(int i=0;i<=10000;++i) {
+        const double ratio=-.01+i*.00021;
+        const LinearRgb input{float(base[0]*ratio),float(base[1]*ratio),float(base[2]*ratio)};
+        auto output=input;
+        evaluator.apply(&output,1);
+        const auto actual=components(output), source=components(input), preceding=components(previous);
+        for(std::size_t c=0;c<3;++c) {
+            const auto expected=double(reference(NegativeModel::SoftDensity,source[c],base[c],black[c]/10000.L,white[c]/10000.L));
+            EXPECT_NEAR(actual[c],expected,2e-6*std::max(1.,std::abs(expected)));
+            EXPECT_LE(actual[c],preceding[c]);
+        }
+        previous=output;
+    }
+    EXPECT_THROW((FilmNegative(afterimage::NegativeMode::Color,base,{0,0,0},{1249,40000,40000},{1,2,5,6},8,9,asset,digest,{},"raw")),std::invalid_argument);
+    const FilmNegative monochrome(afterimage::NegativeMode::Monochrome,base,{0,0,0},{40000,40000,40000},{1,2,5,6},8,9,asset,digest,{},"raw");
+    afterimage::imaging::FilmNegativeEvaluator mono(monochrome);
+    LinearRgb p{.125f,.0625f,.03125f};
+    mono.apply(&p,1);
+    EXPECT_EQ(p.red,p.green);
+    EXPECT_EQ(p.green,p.blue);
+    EXPECT_NEAR(p.red,double(reference(NegativeModel::SoftDensity,.25L,1.L,0.L,4.L)),2e-6);
+    p={0,0,0}; mono.apply(&p,1); EXPECT_GT(p.red,1.f);
+    p={std::numeric_limits<float>::infinity(),0,0}; EXPECT_THROW(mono.apply(&p,1),std::runtime_error);
+}
+
+TEST(FilmNegativeProduction, SyntheticColorTargetAndEndpoints)
+{
+    using afterimage::FilmNegative;
+    const FilmNegative::Base base{.75,.375,.1875};
+    const FilmNegative::Stops black{-2000,2000,5000}, white{50000,60000,80000};
+    const FilmNegative settings(afterimage::NegativeMode::Color,base,black,white,{0,0,4,4},8,8,
+        afterimage::AssetId::generate(),afterimage::hashBytes("target",6),{},"raw");
+    const afterimage::imaging::FilmNegativeEvaluator evaluator(settings);
+    for(const std::array<double,3> target : {std::array<double,3>{0,0,0},{1,1,1},{.18,.18,.18},{.8,.1,.3},{.02,.5,.95}}) {
+        std::array<float,3> encoded{};
+        for(std::size_t c=0;c<3;++c) {
+            const auto b=std::asinh(256.*std::exp2(-black[c]/10000.));
+            const auto w=std::asinh(256.*std::exp2(-white[c]/10000.));
+            encoded[c]=float(base[c]*std::sinh(b-target[c]*(b-w))/256.);
+        }
+        LinearRgb rgb{encoded[0],encoded[1],encoded[2]};
+        evaluator.apply(&rgb,1);
+        const auto actual=components(rgb);
+        for(std::size_t c=0;c<3;++c) EXPECT_NEAR(actual[c],target[c],2e-6);
     }
 }
 

@@ -201,6 +201,8 @@ namespace afterimage::frontend {
         QPushButton* fitPreviewButton_ { nullptr };
         QPushButton* cropButton_ { nullptr };
         QPushButton* comparisonButton_ { nullptr };
+        QPushButton* negativeButton_ { nullptr };
+        QPushButton* resetNegativeButton_ { nullptr };
         QPushButton* applyCropButton_ { nullptr };
         QPushButton* cancelCropButton_ { nullptr };
         QPushButton* resetCropButton_ { nullptr };

@@ -490,7 +490,7 @@ namespace afterimage {
         constexpr std::string_view variantColumns
             = "id, photo_id, copy_number, exposure_tenths, recipe_version, "
               "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1";
+              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -533,7 +533,8 @@ namespace afterimage {
                     MasterToneCurve::fromText(statement.columnText(8)),
                     parsedCrop, rotation, angle,
                     HighlightsShadows(static_cast<int>(highlights), static_cast<int>(shadows)),
-                    SaturationVibrance(static_cast<int>(saturation), static_cast<int>(vibrance)) },
+                    SaturationVibrance(static_cast<int>(saturation), static_cast<int>(vibrance)),
+                    statement.columnText(19).empty() ? std::nullopt : std::optional<FilmNegative>(FilmNegative::fromText(statement.columnText(19))) },
                 { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
                     static_cast<RawSourceMode>(statement.columnInt(10)),
                     static_cast<EncodedColorVersion>(statement.columnInt(11)) } };
@@ -792,12 +793,12 @@ namespace afterimage {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1) "
+            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1) "
             "SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
             "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
-            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1 "
+            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1 "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());
@@ -820,7 +821,7 @@ namespace afterimage {
         auto statement = database_.prepare(
             "UPDATE photo_variants SET exposure_tenths = ?2, recipe_version = ?3, "
             "rendered_red_thousandths = ?4, rendered_green_thousandths = ?5, "
-            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, straightening_v1 = ?10, highlights_v1 = ?11, shadows_v1 = ?12, saturation_v1 = ?13, vibrance_v1 = ?14 "
+            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, straightening_v1 = ?10, highlights_v1 = ?11, shadows_v1 = ?12, saturation_v1 = ?13, vibrance_v1 = ?14, negative_v1 = ?15 "
             "WHERE id = ?1 RETURNING id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
@@ -836,6 +837,7 @@ namespace afterimage {
         statement.bindInt(12, recipe.highlightsShadows.shadows());
         statement.bindInt(13, recipe.saturationVibrance.saturation());
         statement.bindInt(14, recipe.saturationVibrance.vibrance());
+        statement.bindText(15, recipe.negative ? recipe.negative->toText() : std::string {});
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.
