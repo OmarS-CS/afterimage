@@ -2,6 +2,7 @@
 
 | Topic | Guide |
 | --- | --- |
+| Approved milestone scope and MVP sequence | [Project roadmap](roadmap.md) |
 | Build and platform requirements | [Compatibility](compatibility.md) |
 | Windows build and packaging menu | [Developer tools](dev-tools.md) |
 | Code organization and threading | [Architecture](architecture.md) |
