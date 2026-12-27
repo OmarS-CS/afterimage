@@ -825,6 +825,28 @@ namespace afterimage {
             database.execute("ALTER TABLE photo_variants ADD COLUMN negative_v1 TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 26;");
         }
 
+        void migrateVersion26To27(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                CREATE TABLE film_rolls (
+                    id TEXT PRIMARY KEY NOT NULL CHECK(darkroom_uuid_v1(id)),
+                    name TEXT NOT NULL CHECK(length(trim(name)) > 0 AND length(CAST(name AS BLOB)) <= 256),
+                    stock TEXT NOT NULL CHECK(length(CAST(stock AS BLOB)) <= 256),
+                    format TEXT NOT NULL CHECK(length(CAST(format AS BLOB)) <= 256),
+                    nominal_iso INTEGER CHECK(nominal_iso BETWEEN 1 AND 2147483647),
+                    notes TEXT NOT NULL CHECK(length(CAST(notes AS BLOB)) <= 4096)
+                ) STRICT;
+                CREATE TABLE film_roll_memberships (
+                    photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE CHECK(darkroom_uuid_v1(photo_id)),
+                    roll_id TEXT NOT NULL REFERENCES film_rolls(id) ON DELETE CASCADE,
+                    frame_number INTEGER CHECK(frame_number BETWEEN 0 AND 2147483647),
+                    UNIQUE(roll_id, frame_number)
+                ) STRICT;
+                CREATE INDEX film_roll_membership_order ON film_roll_memberships(roll_id, frame_number, photo_id);
+                PRAGMA user_version = 27;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -928,6 +950,8 @@ namespace afterimage {
                 schemas[23] = readSchema(reference);
                 migrateVersion25To26(reference);
                 schemas[24] = readSchema(reference);
+                migrateVersion26To27(reference);
+                schemas[25] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1097,6 +1121,9 @@ namespace afterimage {
             }
             if (version < 26) {
                 migrateVersion25To26(database);
+            }
+            if (version < 27) {
+                migrateVersion26To27(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

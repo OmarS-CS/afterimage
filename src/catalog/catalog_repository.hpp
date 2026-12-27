@@ -3,6 +3,7 @@
 #include "core/asset.hpp"
 #include "core/asset_metadata.hpp"
 #include "core/collection.hpp"
+#include "core/film_roll.hpp"
 #include "core/metadata_filter.hpp"
 #include "core/photo.hpp"
 #include "core/variant.hpp"
@@ -55,6 +56,7 @@ namespace afterimage {
         std::optional<Asset> primaryAsset;
         std::vector<CatalogAssetPath> companions;
         std::string localCaptureKey { };
+        std::optional<int> frameNumber;
 
         [[nodiscard]] CatalogPhotoCursor cursor() const { return { photo.id(), localCaptureKey }; }
     };
@@ -66,6 +68,7 @@ namespace afterimage {
         MetadataFilter metadata;
         std::optional<CollectionId> collection { };
         LibraryPhotoOrder order { LibraryPhotoOrder::ByPhotoId };
+        std::optional<RollId> roll;
 
         [[nodiscard]] bool matchesCulling(const Photo& photo) const noexcept
         {
@@ -76,7 +79,7 @@ namespace afterimage {
         [[nodiscard]] bool active() const noexcept
         {
             return rating.has_value() || favouritesOnly || pickState.has_value()
-                || metadata.active() || collection.has_value();
+                || metadata.active() || collection.has_value() || roll.has_value();
         }
     };
 
@@ -161,7 +164,7 @@ namespace afterimage {
             throw std::logic_error("This catalog does not support metadata filtering.");
         }
         [[nodiscard]] virtual std::vector<std::string> metadataFacetOptions(
-            MetadataField, const std::optional<CollectionId>& = { })
+            MetadataField, const std::optional<CollectionId>& = { }, const std::optional<RollId>& = {})
         {
             return { };
         }
@@ -191,6 +194,16 @@ namespace afterimage {
         {
             throw std::logic_error("This catalog does not support collections.");
         }
+
+        [[nodiscard]] virtual std::vector<FilmRoll> listFilmRolls() { return {}; }
+        [[nodiscard]] virtual FilmRoll createFilmRoll(FilmRollMetadata) { throw std::logic_error("Film rolls are unsupported."); }
+        virtual bool updateFilmRoll(const RollId&, FilmRollMetadata) { throw std::logic_error("Film rolls are unsupported."); }
+        virtual bool deleteFilmRoll(const RollId&) { throw std::logic_error("Film rolls are unsupported."); }
+        [[nodiscard]] virtual std::vector<FilmRollMember> filmRollMembers(const RollId&) { return {}; }
+        [[nodiscard]] virtual std::optional<FilmRollMember> filmRollMember(const PhotoId&) { return {}; }
+        virtual void assignFilmRoll(const RollId&, const std::vector<PhotoId>&, bool) { throw std::logic_error("Film rolls are unsupported."); }
+        virtual void removeFilmRollPhotos(const RollId&, const std::vector<PhotoId>&) { throw std::logic_error("Film rolls are unsupported."); }
+        virtual void setFilmRollFrames(const RollId&, const std::vector<FrameAssignment>&) { throw std::logic_error("Film rolls are unsupported."); }
 
         [[nodiscard]] virtual std::vector<Asset> findAssetsForPhoto(const PhotoId& photoId) = 0;
         [[nodiscard]] virtual std::optional<AssetMetadataSnapshot> findAssetMetadata(const AssetId&)

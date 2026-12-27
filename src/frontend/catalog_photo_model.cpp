@@ -39,9 +39,10 @@ namespace afterimage::frontend {
                                     : tr("No primary asset is recorded.");
         }
         if (role == Qt::DisplayRole) {
-            return summary->primary
+            auto name = summary->primary
                 ? displayPath(summary->primary->path.filename())
                 : tr("Photo %1").arg(QString::fromStdString(summary->photo.id().toString()));
+            return summary->frameNumber ? tr("Frame %1 · %2").arg(*summary->frameNumber).arg(name) : name;
         }
         if (role == Qt::AccessibleDescriptionRole) {
             QStringList marks;
@@ -74,7 +75,7 @@ namespace afterimage::frontend {
                 photo.primaryAsset ? std::optional { CatalogAssetPath {
                                          photo.primaryAsset->id(), photo.primaryAsset->path() } }
                                    : std::nullopt,
-                photo.companions, photo.localCaptureKey });
+                photo.companions, photo.localCaptureKey, photo.frameNumber });
         }
         return rows;
     }

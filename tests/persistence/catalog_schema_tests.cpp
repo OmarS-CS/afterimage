@@ -421,7 +421,8 @@ TEST(CatalogSchemaTests, MigratesSchema25NegativeAsDisabled)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
-    database.execute("ALTER TABLE photo_variants DROP COLUMN negative_v1; PRAGMA user_version = 25;"
+    database.execute("DROP TABLE film_roll_memberships; DROP TABLE film_rolls;"
+                     "ALTER TABLE photo_variants DROP COLUMN negative_v1; PRAGMA user_version = 25;"
                      "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
                      "UPDATE photo_variants SET saturation_v1 = 32, exposure_tenths = -13;");
     openExistingCatalogSchema(database);
@@ -431,6 +432,29 @@ TEST(CatalogSchemaTests, MigratesSchema25NegativeAsDisabled)
     EXPECT_EQ(row.columnInt(1), 32);
     EXPECT_EQ(row.columnText(2), "");
     EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+}
+
+TEST(CatalogSchemaTests, MigratesSchema26FilmRollsEmpty)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    database.execute("DROP TABLE film_roll_memberships; DROP TABLE film_rolls; PRAGMA user_version=26;"
+                     "INSERT INTO photos(id,rating) VALUES ('550e8400-e29b-41d4-a716-446655440000',4);");
+    openExistingCatalogSchema(database);
+    auto row = database.prepare("SELECT rating,(SELECT count(*) FROM film_rolls),(SELECT count(*) FROM film_roll_memberships) FROM photos");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.columnInt(0),4); EXPECT_EQ(row.columnInt(1),0); EXPECT_EQ(row.columnInt(2),0);
+    EXPECT_EQ(catalogSchemaVersion(database),CATALOG_SCHEMA_VERSION);
+    (void)row.step();
+    EXPECT_THROW(database.execute("INSERT INTO film_rolls VALUES ('zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz','Roll','','',NULL,'');"),SqliteError);
+    database.execute("INSERT INTO film_rolls VALUES ('550e8400-e29b-41d4-a716-446655440001','Roll','','',NULL,'');"
+                     "INSERT INTO film_roll_memberships VALUES ('550e8400-e29b-41d4-a716-446655440000','550e8400-e29b-41d4-a716-446655440001',0);");
+    EXPECT_THROW(database.execute("UPDATE film_roll_memberships SET frame_number=-1;"),SqliteError);
+    EXPECT_THROW(database.execute("INSERT INTO film_roll_memberships VALUES ('550e8400-e29b-41d4-a716-446655440002','550e8400-e29b-41d4-a716-446655440001',1);"),SqliteError);
+    database.execute("DELETE FROM photos WHERE id='550e8400-e29b-41d4-a716-446655440000';");
+    auto memberships = database.prepare("SELECT count(*) FROM film_roll_memberships");
+    ASSERT_TRUE(memberships.step());
+    EXPECT_EQ(memberships.columnInt(0),0);
 }
 
 TEST(CatalogSchemaTests, MigratesVersionOneThroughCurrentSchema)

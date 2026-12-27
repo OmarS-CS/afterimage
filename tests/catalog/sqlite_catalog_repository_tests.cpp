@@ -58,6 +58,68 @@ TEST(SqliteCatalogRepositoryTests, PhotoRoundTrips)
     EXPECT_EQ(loaded->pickState(), PickState::Picked);
 }
 
+TEST(FilmRollTests, MembershipAndAtomicOverlappingNumbering)
+{
+    SqliteCatalogRepository repo{SqliteDatabase::inMemory()};
+    const auto roll = repo.createFilmRoll({"Roll 1", "HP5", "35 mm", 400, "Developed"});
+    const auto other = repo.createFilmRoll({"Roll 2", {}, {}, {}, {}});
+    const auto empty = repo.createFilmRoll({"Empty", {}, {}, {}, {}});
+    EXPECT_TRUE(repo.deleteFilmRoll(empty.id));
+    EXPECT_FALSE(repo.deleteFilmRoll(empty.id));
+    EXPECT_TRUE(repo.filmRollMembers(roll.id).empty());
+    EXPECT_TRUE(repo.updateFilmRoll(roll.id, {"Renamed", "HP5", "35 mm", 800, "Notes"}));
+    EXPECT_THROW((void)repo.createFilmRoll({"  ", {}, {}, {}, {}}), std::invalid_argument);
+    const Photo a{PhotoId::generate()}, b{PhotoId::generate()}, c{PhotoId::generate()}, d{PhotoId::generate()};
+    for (const auto& photo : {a,b,c,d}) repo.addPhotoWithAssets(photo, {makePrimaryAsset(photo.id())});
+    const auto variant = repo.findVariantsForPhoto(a.id()).front();
+    const auto copy = repo.createVirtualCopy(variant.key.id);
+    repo.assignFilmRoll(roll.id, {a.id(),b.id(),c.id(),d.id()}, false);
+    repo.setFilmRollFrames(roll.id, {{a.id(),{},1}, {b.id(),{},2}, {c.id(),{},5}});
+    repo.setFilmRollFrames(roll.id, {{a.id(),1,2}, {b.id(),2,1}});
+    EXPECT_EQ(repo.filmRollMember(a.id())->frame, 2);
+    EXPECT_EQ(repo.filmRollMember(b.id())->frame, 1);
+    EXPECT_EQ(repo.filmRollMember(c.id())->frame, 5);
+    EXPECT_THROW(repo.setFilmRollFrames(roll.id, {{a.id(),2,4},{b.id(),1,5}}), std::invalid_argument);
+    EXPECT_THROW(repo.setFilmRollFrames(roll.id, {{a.id(),1,8}}), std::invalid_argument);
+    EXPECT_THROW(repo.setFilmRollFrames(roll.id, {{a.id(),2,-1}}), std::invalid_argument);
+    EXPECT_THROW(repo.setFilmRollFrames(roll.id, {{a.id(),2,6},{b.id(),1,6}}), std::invalid_argument);
+    EXPECT_EQ(repo.filmRollMember(a.id())->frame, 2);
+    EXPECT_EQ(repo.filmRollMember(b.id())->frame, 1);
+    CatalogPhotoFilter filter;
+    filter.roll = roll.id;
+    filter.order = LibraryPhotoOrder::CaptureNewestFirst;
+    const auto page = repo.listPhotoSummaries(2, {}, filter);
+    ASSERT_EQ(page.size(),2u);
+    EXPECT_EQ(page[0].photo.id(),b.id()); EXPECT_EQ(page[1].photo.id(),a.id());
+    EXPECT_EQ(page[0].frameNumber,1);
+    const auto remaining = repo.listPhotoSummaries(2,page.back().cursor(),filter);
+    ASSERT_EQ(remaining.size(),2u);
+    EXPECT_EQ(remaining[0].photo.id(),c.id()); EXPECT_EQ(remaining[1].photo.id(),d.id());
+    EXPECT_FALSE(remaining[1].frameNumber);
+    EXPECT_EQ(repo.countPhotosThrough(c.id(),filter),3u);
+    EXPECT_EQ(repo.countPhotosThrough(d.id(),filter),4u);
+    (void)repo.updatePhotoCulling(a.id(),{4,{},{}});
+    filter.rating=4;
+    EXPECT_EQ(repo.listPhotoSummaries(10,{},filter).size(),1u);
+    EXPECT_THROW(repo.assignFilmRoll(other.id,{d.id(), a.id()},false),std::invalid_argument);
+    EXPECT_EQ(repo.filmRollMember(d.id())->roll,roll.id);
+    EXPECT_THROW(repo.assignFilmRoll(other.id,{d.id(),PhotoId::generate()},true),std::exception);
+    EXPECT_EQ(repo.filmRollMember(d.id())->roll,roll.id);
+    repo.assignFilmRoll(other.id,{a.id(),d.id()},true);
+    EXPECT_FALSE(repo.filmRollMember(a.id())->frame);
+    EXPECT_EQ(repo.filmRollMember(b.id())->frame,1);
+    repo.removeFilmRollPhotos(other.id,{d.id()});
+    EXPECT_FALSE(repo.filmRollMember(d.id()));
+    EXPECT_TRUE(repo.deleteFilmRoll(roll.id));
+    EXPECT_FALSE(repo.filmRollMember(b.id()));
+    EXPECT_EQ(repo.filmRollMember(a.id())->roll,other.id);
+    EXPECT_TRUE(repo.findPhoto(b.id()));
+    EXPECT_EQ(repo.findVariant(variant.key.id)->recipe,variant.recipe);
+    EXPECT_EQ(repo.findVariant(copy->key.id)->recipe,copy->recipe);
+    EXPECT_EQ(repo.findAssetsForPhoto(a.id()).size(),1u);
+}
+
+
 TEST(SqliteCatalogRepositoryTests, CropGeometryAndVariantSnapshots)
 {
     SqliteCatalogRepository repository { SqliteDatabase::inMemory() };

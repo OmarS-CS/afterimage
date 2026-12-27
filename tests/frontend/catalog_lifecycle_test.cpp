@@ -294,6 +294,72 @@ namespace {
         window.closeCatalog();
     }
 
+    void checkManualFilmRolls(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        const auto catalog = root.filePath("film-rolls.db");
+        auto library = LibrarySession::create(nativePath(catalog));
+        std::vector<std::filesystem::path> paths;
+        for(int i=0;i<4;++i) {
+            const auto path = root.filePath(QStringLiteral("roll-%1.jpg").arg(i));
+            QImage image(17,13,QImage::Format_RGB32);
+            image.fill(QColor(30*i,50,120));
+            check(image.save(path,"JPEG"),"Could not create roll fixture.");
+            paths.push_back(nativePath(path));
+        }
+        check(library->importPlan(library->previewImport(paths)).imported.size()==4,"Roll fixture import failed.");
+        const auto roll=library->createFilmRoll({"Roll A","HP5","35 mm",400,{}});
+        const auto photos=library->listPhotos();
+        library->assignFilmRoll(roll.id,{photos[0].photo.id(),photos[1].photo.id(),photos[2].photo.id()},false);
+        library->setFilmRollFrames(roll.id,{{photos[0].photo.id(),{},7},{photos[1].photo.id(),{},8}});
+        checkSuccess(window.openCatalog(catalog),"Open roll fixture");
+        auto* scope=window.findChild<QComboBox*>("filmRollScope");
+        auto* list=window.findChild<QListView*>("photoList");
+        auto* model=dynamic_cast<CatalogPhotoModel*>(list->model());
+        auto* sort=window.findChild<QComboBox*>("librarySort");
+        auto* command=window.findChild<QAction*>("numberSelectedFrames");
+        check(scope && model && sort && command && scope->count()==2,"Film-roll navigation unavailable.");
+        scope->setCurrentIndex(1);
+        check(model->rowCount()==3 && !sort->isEnabled(),"Film-roll scope did not use frame order.");
+        check(model->photoAt(model->index(0,0))->frameNumber==7 && model->photoAt(model->index(1,0))->frameNumber==8,
+            "Existing frames are not in numeric order.");
+        const auto first=model->photoAt(model->index(0,0))->photo.id();
+        const auto third=model->photoAt(model->index(2,0))->photo.id();
+        auto* selection=list->selectionModel();
+        selection->clearSelection();
+        selection->select(model->index(2,0),QItemSelectionModel::Select);
+        selection->select(model->index(0,0),QItemSelectionModel::Select);
+        check(command->isEnabled(),"Sequential frame action unavailable for two selected members.");
+        const auto number=[&](int start,bool apply,bool expectedPreview) {
+            QTimer timer;timer.setInterval(10);int stage=0;
+            QObject::connect(&timer,&QTimer::timeout,&window,[&] {
+                auto* modal=QApplication::activeModalWidget();
+                if(stage==0) {
+                    if(auto* input=qobject_cast<QInputDialog*>(modal)) { input->setIntValue(start);input->accept(); stage=1; }
+                } else if(stage==1 && modal && modal->objectName()=="filmFrameAssignmentPreview") {
+                    auto* preview=qobject_cast<QDialog*>(modal);stage=2;
+                    if(apply)preview->accept();else preview->reject();
+                }
+            });
+            timer.start();command->trigger();timer.stop();
+            check(stage==(expectedPreview?2:1),"Unexpected sequential numbering preview state.");
+        };
+        number(1,false,true);
+        check(library->filmRollMember(first)->frame==7 && !library->filmRollMember(third)->frame,"Cancel changed frame numbers.");
+        number(8,true,false);
+        check(library->filmRollMember(first)->frame==7,"Conflicting frame number changed a selected photo.");
+        number(1,true,true);
+        check(library->filmRollMember(first)->frame==1 && library->filmRollMember(third)->frame==2,
+            "Sequential numbering used selection-click order instead of Library order.");
+        check(library->filmRollMember(photos[1].photo.id())->frame==8,"Sequential numbering modified an unselected frame.");
+        check(model->photoAt(model->index(0,0))->photo.id()==first && model->photoAt(model->index(1,0))->photo.id()==third,
+            "Roll did not refresh in frame order.");
+        scope->setCurrentIndex(0);
+        check(model->rowCount()==4 && sort->isEnabled(),"Leaving roll did not restore All Photos.");
+        window.closeCatalog();
+    }
+
     void checkManualCollections(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
     {
         using namespace afterimage;
@@ -7201,6 +7267,14 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
+        if(argc==2 && command=="--film-roll-check") {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(),"Could not create film roll fixtures.");
+            afterimage::frontend::MainWindow window;
+            window.show();
+            checkManualFilmRolls(window,fixtures);
+            return 0;
+        }
         if (argc == 4 && command == "--negative-probe")
             return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),{});
         if (argc == 2 && command == "--negative-production-check") {
@@ -7389,6 +7463,7 @@ int main(int argc, char** argv)
         checkBrowser(window, root, second);
         checkAssetMetadata(window, root);
         checkManualCollections(window, root);
+        checkManualFilmRolls(window, root);
         checkBatchMetadata(window, root);
         checkImportPreview(window, root, first);
         checkImportExecution(window, root, second);

@@ -34,7 +34,7 @@ namespace afterimage {
         [[nodiscard]] MetadataFilterCounts metadataFilterCounts(
             const CatalogPhotoFilter& filter) override;
         [[nodiscard]] std::vector<std::string> metadataFacetOptions(
-            MetadataField field, const std::optional<CollectionId>& collection = { }) override;
+            MetadataField field, const std::optional<CollectionId>& collection = { }, const std::optional<RollId>& roll = {}) override;
         [[nodiscard]] std::vector<Collection> listCollections() override;
         [[nodiscard]] Collection createCollection(std::string_view name) override;
         [[nodiscard]] bool renameCollection(const CollectionId& id, std::string_view name) override;
@@ -44,6 +44,15 @@ namespace afterimage {
         void removeCollectionPhotos(
             const CollectionId& id, const std::vector<PhotoId>& photos) override;
         [[nodiscard]] std::int64_t collectionPhotoCount(const CollectionId& id) override;
+        std::vector<FilmRoll> listFilmRolls() override;
+        FilmRoll createFilmRoll(FilmRollMetadata) override;
+        bool updateFilmRoll(const RollId&, FilmRollMetadata) override;
+        bool deleteFilmRoll(const RollId&) override;
+        std::vector<FilmRollMember> filmRollMembers(const RollId&) override;
+        std::optional<FilmRollMember> filmRollMember(const PhotoId&) override;
+        void assignFilmRoll(const RollId&, const std::vector<PhotoId>&, bool) override;
+        void removeFilmRollPhotos(const RollId&, const std::vector<PhotoId>&) override;
+        void setFilmRollFrames(const RollId&, const std::vector<FrameAssignment>&) override;
         void setAssetMetadataUnavailable(const Asset& asset, bool unavailable) override;
         [[nodiscard]] bool isAssetMetadataUnavailable(const AssetId& id) override;
 

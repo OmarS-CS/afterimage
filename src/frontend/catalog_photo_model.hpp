@@ -21,6 +21,7 @@ namespace afterimage::frontend {
             std::optional<CatalogAssetPath> primary;
             std::vector<CatalogAssetPath> companions;
             std::string localCaptureKey { };
+            std::optional<int> frameNumber;
 
             [[nodiscard]] CatalogPhotoCursor cursor() const
             {

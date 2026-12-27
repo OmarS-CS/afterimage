@@ -17,3 +17,5 @@ Photo-level resolution selects camera identity, capture time, and capture settin
 An XMP sidecar is an independent descriptive metadata source associated with an Asset path and tracked by its own digest. Its properties can overlay embedded descriptions without changing photographic identity. [XMP sidecars](xmp-sidecars.md)
 
 A manual `Collection` has a stable `CollectionId`, a display name, and a normalized name key. Membership relates a Collection to a Photo by ID and can span multiple collections. All Photos is the catalog-wide Library scope. [Manual collections](manual-collections.md)
+
+A `FilmRoll` has a stable `RollId`, a user-readable name and optional stock, format, nominal ISO and notes. A Photo may belong to one roll and may have an optional nonnegative frame number unique within that roll. Membership and frame order are organizational state shared by all Variants of the Photo. [Manual film rolls](film-rolls.md)

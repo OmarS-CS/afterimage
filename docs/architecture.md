@@ -32,6 +32,8 @@ Fit uses the display preview. At 100%, a bounded monitor-correct region comes fr
 
 Comparison copies the committed recipe in memory and neutralizes its tonal and color controls. It shares the verified raster, geometry and display worker, and divides the native inspection budget across the synchronized panes. Its results stay within the view. [Before-and-After Comparison v1](comparison.md)
 
+Manual film rolls form a Photo-level Library scope. The catalog query applies membership before its existing metadata filters and descriptive search, orders the scope by frame number, and retains the shared paginated model. Frame assignments validate the previewed membership and existing values, then change selected rows in one transaction. [Manual film rolls](film-rolls.md)
+
 Individual film-negative conversion is an optional independently versioned Variant component. Film-base sampling reads the verified upright, unedited source by rows and retains its source and ICC binding. The regularized density operator runs in the canonical scanline evaluator before positive-image controls. A temporary modal edit dialog uses the shared source raster and reduced draft evaluation. Comparison preserves committed conversion on both sides. [Film-Negative Processing v1](film-negative.md)
 
 Descriptive search uses the Library's paged repository query and shared Unicode normalization. SQLite registers a Afterimage FTS5 tokenizer and indexes a rebuildable projection of resolved Photo metadata. Search and facets combine their evaluation states before returning matches and incomplete counts. [Descriptive search](descriptive-search.md)

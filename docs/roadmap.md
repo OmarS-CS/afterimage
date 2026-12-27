@@ -12,7 +12,7 @@ The original five-milestone roadmap and the subsequent approved MVP scope decisi
 
 ## M3 and M4 MVP scope
 
-The existing RAW editing capabilities satisfy the M3 MVP toolset, subject to final workflow qualification. Additional editing operators remain on the roadmap for M5. The approved M4 critical path is individual film-negative conversion, film roll management, copy/paste and batch editing, batch JPEG export, and MVP integration. Each phase requires separate architectural approval. Individual film-negative conversion is implemented with functional validation across the supported platforms and the recorded performance and photographic limitations. Film roll management is the next proposed phase and requires approval. [Qualification](film-negative-qualification.md) · [Production design and results](film-negative.md)
+The existing RAW editing capabilities satisfy the M3 MVP toolset, subject to final workflow qualification. Additional editing operators remain on the roadmap for M5. The approved M4 critical path is individual film-negative conversion, film roll management, copy/paste and batch editing, batch JPEG export, and MVP integration. Each phase requires separate architectural approval. Individual film-negative conversion and Manual Film Roll Management v1, including sequential frame numbering, are implemented with functional validation across the supported platforms and recorded limitations. Copy/Paste and Batch Editing v1 is the next proposed phase and requires approval. [Production negative conversion](film-negative.md) · [Manual film rolls](film-rolls.md)
 
 ## M5 expanded scope
 

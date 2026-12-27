@@ -61,6 +61,7 @@ namespace afterimage::frontend {
     private:
         enum class CatalogOperation { Create, Open };
         enum class CollectionAction { Create, Rename, Delete, Add, Remove };
+        enum class RollAction { Create, Edit, Delete, Assign, Remove, Frame, Sequential };
         static constexpr std::uint32_t pageSize = 100;
 
         struct PendingImport final {
@@ -98,6 +99,8 @@ namespace afterimage::frontend {
         void syncCollectionSelector();
         void updateCollectionActions();
         void manageCollection(CollectionAction action);
+        void manageFilmRoll(RollAction action);
+        void syncFilmRollSelector();
         [[nodiscard]] std::vector<PhotoId> selectedPhotoIds() const;
         void refreshMetadataFacetOptions();
         void refreshCatalogState();
@@ -166,6 +169,7 @@ namespace afterimage::frontend {
         std::unique_ptr<PhotoPreviewResult> straightenBase_;
         CatalogPhotoFilter photoFilter_;
         std::vector<Collection> collections_;
+        std::vector<FilmRoll> filmRolls_;
         MetadataFilterCounts metadataCounts_;
         std::int64_t collectionMembers_ { };
         bool suppressMetadataDiscovery_ { false };
@@ -257,6 +261,8 @@ namespace afterimage::frontend {
         QPushButton* metadataFilterToggle_ { nullptr };
         QLineEdit* descriptiveSearch_ { nullptr };
         QComboBox* collectionScope_ { nullptr };
+        QComboBox* filmRollScope_ { nullptr };
+        std::array<QAction*, 7> filmRollActions_ { };
         QComboBox* librarySort_ { nullptr };
         std::array<QAction*, 5> collectionActions_ { };
         QCheckBox* filterFavourites_;

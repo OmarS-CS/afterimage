@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -60,9 +61,19 @@ namespace afterimage {
 
         const char* collectionScopeJoin(const CatalogPhotoFilter& filter)
         {
+            if (filter.collection && filter.roll)
+                throw std::invalid_argument("Choose one Library scope.");
+            if (filter.roll)
+                return " JOIN film_roll_memberships rm ON rm.roll_id = ?17 AND rm.photo_id = photos.id";
             return filter.collection
                 ? " JOIN collection_memberships cm ON cm.collection_id = ?17 AND cm.photo_id = photos.id"
                 : "";
+        }
+
+        std::string rollOrderKey(const char* alias)
+        {
+            const auto frame = std::string(alias) + ".frame_number";
+            return "(CASE WHEN " + frame + " IS NULL THEN '1' ELSE '0' || printf('%010d', " + frame + ") END)";
         }
 
         enum class MetadataEvaluation { Match, KnownNonMatch, Unknown, Unavailable, Malformed };
@@ -236,6 +247,8 @@ namespace afterimage {
         {
             if (filter.collection)
                 statement.bindText(17, filter.collection->toString());
+            if (filter.roll)
+                statement.bindText(17, filter.roll->toString());
             if (filter.rating) {
                 statement.bindInt(2, *filter.rating);
             }
@@ -891,7 +904,11 @@ namespace afterimage {
     {
         std::string from = "SELECT COUNT(*) FROM photos";
         std::string boundary = "photos.id <= ?1";
-        if (captureOrder(filter.order)) {
+        if (filter.roll) {
+            from += " JOIN film_roll_memberships anchor ON anchor.photo_id = ?1 AND anchor.roll_id = ?17";
+            const auto key = rollOrderKey("rm"), anchor = rollOrderKey("anchor");
+            boundary = "(" + key + " < " + anchor + " OR (" + key + " = " + anchor + " AND photos.id <= ?1))";
+        } else if (captureOrder(filter.order)) {
             from += " JOIN photo_capture_order_v1 o ON o.photo_id = photos.id"
                     " JOIN photo_capture_order_v1 anchor ON anchor.photo_id = ?1";
             const char* before
@@ -922,8 +939,13 @@ namespace afterimage {
         const CatalogPhotoFilter& filter)
     {
         // Limit photos before looking up assets, and keep photos with no primary in the page.
-        const bool chronological = captureOrder(filter.order);
-        const auto page = chronological ? capturePageSql(filter, after)
+        const bool chronological = !filter.roll && captureOrder(filter.order);
+        const auto page = filter.roll ? std::string("WITH page AS (SELECT photos.id, rating, favourite, pick_state, ")
+                + rollOrderKey("rm") + " AS local_time, rm.frame_number FROM photos"
+                + collectionScopeJoin(filter) + metadataSourcesJoin(filter.metadata)
+                + " WHERE (" + rollOrderKey("rm") + " > ?18 OR (" + rollOrderKey("rm") + " = ?18 AND photos.id > ?1))"
+                + photoFilterSql + metadataMatchSql(filter.metadata) + " ORDER BY local_time, photos.id LIMIT ?5)"
+            : chronological ? capturePageSql(filter, after)
                                         : std::string { R"sql(
             WITH page AS (
                 SELECT id, rating, favourite, pick_state, '' AS local_time FROM photos)sql" }
@@ -933,8 +955,8 @@ namespace afterimage {
         auto statement = database_.prepare(page + R"sql(
             SELECT p.id, p.rating, p.favourite, p.pick_state,
                    a.id, a.photo_id, a.path, a.role, a.availability, a.size_bytes,
-                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path, c.id, p.local_time
-            FROM page p
+                   a.modified_time_utc_ns, a.hash_algorithm, a.content_hash, c.path, c.id, p.local_time, )sql"
+            + (filter.roll ? "p.frame_number" : "NULL") + R"sql( FROM page p
             LEFT JOIN assets a ON a.id = (
                 SELECT candidate.id FROM assets candidate
                 WHERE candidate.photo_id = p.id AND candidate.role = ?6
@@ -942,13 +964,15 @@ namespace afterimage {
             )
             LEFT JOIN assets c ON c.photo_id = p.id AND c.role = ?7
             ORDER BY )sql"
-            + (chronological
+            + (filter.roll ? std::string("p.local_time, ") : chronological
                     ? std::string("p.undated, p.local_time") + timeDirection(filter.order) + ", "
                     : std::string { })
             + "p.id, c.id;");
         statement.bindText(1, after ? after->photo.toString() : std::string { });
         if (chronological && after && !after->localCaptureKey.empty())
             statement.bindText(18, after->localCaptureKey);
+        if (filter.roll)
+            statement.bindText(18, after ? after->localCaptureKey : std::string{});
         bindPhotoFilter(statement, filter);
         bindMetadataFilter(statement, filter.metadata);
         statement.bindInt64(5, limit);
@@ -962,6 +986,8 @@ namespace afterimage {
             if (photos.empty() || id != previousId) {
                 CatalogPhotoSummary summary { deserializePhoto(statement), std::nullopt, { } };
                 summary.localCaptureKey = statement.columnText(15);
+                if (!statement.columnIsNull(16))
+                    summary.frameNumber = statement.columnInt(16);
                 if (!statement.columnIsNull(4)) {
                     summary.primaryAsset = deserializeAsset(statement, 4);
                 }
@@ -1041,16 +1067,19 @@ namespace afterimage {
     }
 
     std::vector<std::string> SqliteCatalogRepository::metadataFacetOptions(
-        MetadataField field, const std::optional<CollectionId>& collection)
+        MetadataField field, const std::optional<CollectionId>& collection, const std::optional<RollId>& roll)
     {
         if (field != MetadataField::CameraMake && field != MetadataField::CameraModel
             && field != MetadataField::Keyword) {
             return { };
         }
-        const std::string scope = collection
+        if (collection && roll) throw std::invalid_argument("Choose one Library scope.");
+        const std::string scope = roll
+            ? " JOIN film_roll_memberships rm ON rm.roll_id = ?2 AND rm.photo_id = "
+            : collection
             ? " JOIN collection_memberships cm ON cm.collection_id = ?2 AND cm.photo_id = "
             : "";
-        const auto join = [&](const char* photo) { return collection ? scope + photo : scope; };
+        const auto join = [&](const char* photo) { return collection || roll ? scope + photo : scope; };
         const auto keywords = std::string(R"sql(
             SELECT min(value), darkroom_metadata_key_v1(17, value) AS key FROM (
                 SELECT v.value FROM photo_xmp_v1 s
@@ -1077,6 +1106,8 @@ namespace afterimage {
             query.bindInt(1, static_cast<int>(field));
         if (collection)
             query.bindText(2, collection->toString());
+        if (roll)
+            query.bindText(2, roll->toString());
         std::vector<std::string> values;
         while (query.step())
             values.push_back(query.columnText(0));
@@ -1143,16 +1174,15 @@ namespace afterimage {
     }
 
     namespace {
-        void writeCollectionMembership(SqliteDatabase& database, const CollectionId& id,
+        void writeMembership(SqliteDatabase& database, std::string_view id,
             const std::vector<PhotoId>& photos, const char* sql)
         {
             if (photos.empty())
                 return;
             SqliteTransaction transaction(database);
             auto query = database.prepare(sql);
-            const auto collection = id.toString();
             for (const auto& photo : photos) {
-                query.bindText(1, collection);
+                query.bindText(1, id);
                 query.bindText(2, photo.toString());
                 (void)query.step();
                 query.reset();
@@ -1164,7 +1194,7 @@ namespace afterimage {
     void SqliteCatalogRepository::addCollectionPhotos(
         const CollectionId& id, const std::vector<PhotoId>& photos)
     {
-        writeCollectionMembership(database_, id, photos,
+        writeMembership(database_, id.toString(), photos,
             "INSERT INTO collection_memberships VALUES (?1, ?2)"
             " ON CONFLICT(collection_id, photo_id) DO NOTHING");
     }
@@ -1172,7 +1202,7 @@ namespace afterimage {
     void SqliteCatalogRepository::removeCollectionPhotos(
         const CollectionId& id, const std::vector<PhotoId>& photos)
     {
-        writeCollectionMembership(database_, id, photos,
+        writeMembership(database_, id.toString(), photos,
             "DELETE FROM collection_memberships WHERE collection_id = ?1 AND photo_id = ?2");
     }
 
@@ -1184,6 +1214,162 @@ namespace afterimage {
         if (!query.step())
             throw std::runtime_error("The catalog did not return a collection count.");
         return query.columnInt64(0);
+    }
+
+    namespace {
+        FilmRollMetadata validatedRollMetadata(FilmRollMetadata metadata)
+        {
+            const auto first = metadata.name.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+                throw std::invalid_argument("Enter a roll name.");
+            metadata.name = metadata.name.substr(first, metadata.name.find_last_not_of(" \t\r\n") - first + 1);
+            const auto validate = [](const std::string& text, std::size_t limit) {
+                if (text.size() > limit || text.find('\0') != std::string::npos
+                    || (!text.empty() && !metadataTextKeyV1(text)))
+                    throw std::invalid_argument("Invalid film roll text or length.");
+            };
+            validate(metadata.name, 256);
+            validate(metadata.stock, 256);
+            validate(metadata.format, 256);
+            validate(metadata.notes, 4096);
+            if (metadata.nominalIso && *metadata.nominalIso <= 0)
+                throw std::invalid_argument("Nominal ISO must be positive.");
+            return metadata;
+        }
+
+        FilmRollMember readRollMember(SqliteStatement& row)
+        {
+            const auto photo = PhotoId::parse(row.columnText(0));
+            const auto roll = RollId::parse(row.columnText(1));
+            if (!photo || !roll) throw std::runtime_error("Invalid film roll membership identity.");
+            return {*photo, *roll, row.columnIsNull(2) ? std::nullopt : std::optional<int>{row.columnInt(2)}};
+        }
+
+        void bindRollMetadata(SqliteStatement& query, const RollId& id, const FilmRollMetadata& metadata)
+        {
+            query.bindText(1, id.toString());
+            query.bindText(2, metadata.name);
+            query.bindText(3, metadata.stock);
+            query.bindText(4, metadata.format);
+            if (metadata.nominalIso) query.bindInt(5, *metadata.nominalIso);
+            query.bindText(6, metadata.notes);
+        }
+    }
+
+    std::vector<FilmRoll> SqliteCatalogRepository::listFilmRolls()
+    {
+        auto query = database_.prepare("SELECT id,name,stock,format,nominal_iso,notes FROM film_rolls ORDER BY name,id");
+        std::vector<FilmRoll> result;
+        while (query.step()) {
+            const auto id = RollId::parse(query.columnText(0));
+            if (!id) throw std::runtime_error("Invalid film roll identity.");
+            result.push_back({*id, {query.columnText(1), query.columnText(2), query.columnText(3),
+                query.columnIsNull(4) ? std::nullopt : std::optional<int>{query.columnInt(4)}, query.columnText(5)}});
+        }
+        return result;
+    }
+
+    FilmRoll SqliteCatalogRepository::createFilmRoll(FilmRollMetadata metadata)
+    {
+        FilmRoll roll{RollId::generate(), validatedRollMetadata(std::move(metadata))};
+        auto query = database_.prepare("INSERT INTO film_rolls VALUES (?1,?2,?3,?4,?5,?6)");
+        bindRollMetadata(query, roll.id, roll.metadata);
+        (void)query.step();
+        return roll;
+    }
+
+    bool SqliteCatalogRepository::updateFilmRoll(const RollId& id, FilmRollMetadata metadata)
+    {
+        auto query = database_.prepare("UPDATE film_rolls SET name=?2,stock=?3,format=?4,nominal_iso=?5,notes=?6 WHERE id=?1 RETURNING id");
+        bindRollMetadata(query, id, validatedRollMetadata(std::move(metadata)));
+        const bool updated = query.step();
+        if (updated) (void)query.step();
+        return updated;
+    }
+
+    bool SqliteCatalogRepository::deleteFilmRoll(const RollId& id)
+    {
+        auto query = database_.prepare("DELETE FROM film_rolls WHERE id=?1 RETURNING id");
+        query.bindText(1, id.toString());
+        const bool removed = query.step();
+        if (removed) (void)query.step();
+        return removed;
+    }
+
+    std::vector<FilmRollMember> SqliteCatalogRepository::filmRollMembers(const RollId& id)
+    {
+        auto query = database_.prepare("SELECT photo_id,roll_id,frame_number FROM film_roll_memberships WHERE roll_id=?1 ORDER BY frame_number IS NULL,frame_number,photo_id");
+        query.bindText(1, id.toString());
+        std::vector<FilmRollMember> result;
+        while(query.step()) result.push_back(readRollMember(query));
+        return result;
+    }
+
+    std::optional<FilmRollMember> SqliteCatalogRepository::filmRollMember(const PhotoId& id)
+    {
+        auto query = database_.prepare("SELECT photo_id,roll_id,frame_number FROM film_roll_memberships WHERE photo_id=?1");
+        query.bindText(1, id.toString());
+        if (!query.step()) return {};
+        return readRollMember(query);
+    }
+
+    void SqliteCatalogRepository::assignFilmRoll(const RollId& roll, const std::vector<PhotoId>& photos, bool allowMove)
+    {
+        if (photos.empty()) return;
+        SqliteTransaction transaction(database_);
+        auto query = database_.prepare("INSERT INTO film_roll_memberships(photo_id,roll_id) VALUES(?1,?2)"
+            " ON CONFLICT(photo_id) DO UPDATE SET roll_id=excluded.roll_id, frame_number=NULL WHERE roll_id<>excluded.roll_id");
+        for (const auto& photo : photos) {
+            const auto existing = filmRollMember(photo);
+            if (existing && existing->roll != roll && !allowMove)
+                throw std::invalid_argument("A selected photo belongs to another roll. Confirm moving it first.");
+            query.bindText(1, photo.toString());
+            query.bindText(2, roll.toString());
+            (void)query.step();
+            query.reset();
+        }
+        transaction.commit();
+    }
+
+    void SqliteCatalogRepository::removeFilmRollPhotos(const RollId& roll, const std::vector<PhotoId>& photos)
+    {
+        writeMembership(database_, roll.toString(), photos,
+            "DELETE FROM film_roll_memberships WHERE roll_id=?1 AND photo_id=?2");
+    }
+
+    void SqliteCatalogRepository::setFilmRollFrames(const RollId& roll, const std::vector<FrameAssignment>& frames)
+    {
+        if (frames.empty()) return;
+        SqliteTransaction transaction(database_);
+        std::set<std::string> selected;
+        std::set<int> numbers;
+        for (const auto& frame : frames) {
+            const auto existing = filmRollMember(frame.photo);
+            if (!existing || existing->roll != roll || existing->frame != frame.previous
+                || !selected.insert(frame.photo.toString()).second)
+                throw std::invalid_argument("Frame assignments changed or contain invalid membership. Preview again.");
+            if (frame.frame && (*frame.frame < 0 || !numbers.insert(*frame.frame).second))
+                throw std::invalid_argument("Frame numbers must be nonnegative and unique.");
+        }
+        for (const auto& member : filmRollMembers(roll)) {
+            if (member.frame && numbers.count(*member.frame) && !selected.count(member.photo.toString()))
+                throw std::invalid_argument("A proposed frame number belongs to an unselected photo.");
+        }
+        auto clear = database_.prepare("UPDATE film_roll_memberships SET frame_number=NULL WHERE photo_id=?1");
+        auto assign = database_.prepare("UPDATE film_roll_memberships SET frame_number=?2 WHERE photo_id=?1");
+        for (const auto& frame : frames) {
+            clear.bindText(1, frame.photo.toString());
+            (void)clear.step();
+            clear.reset();
+        }
+        for (const auto& frame : frames) {
+            if (!frame.frame) continue;
+            assign.bindText(1, frame.photo.toString());
+            assign.bindInt(2, *frame.frame);
+            (void)assign.step();
+            assign.reset();
+        }
+        transaction.commit();
     }
 
     std::optional<AssetMetadataSnapshot> SqliteCatalogRepository::findAssetMetadata(

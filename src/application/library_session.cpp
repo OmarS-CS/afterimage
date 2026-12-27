@@ -59,9 +59,9 @@ namespace afterimage {
     }
 
     std::vector<std::string> LibrarySession::metadataFacetOptions(
-        MetadataField field, const std::optional<CollectionId>& collection) const
+        MetadataField field, const std::optional<CollectionId>& collection, const std::optional<RollId>& roll) const
     {
-        return repository_->metadataFacetOptions(field, collection);
+        return repository_->metadataFacetOptions(field, collection, roll);
     }
 
     std::vector<Collection> LibrarySession::listCollections() const
@@ -100,6 +100,16 @@ namespace afterimage {
     {
         return repository_->collectionPhotoCount(id);
     }
+
+    std::vector<FilmRoll> LibrarySession::listFilmRolls() const { return repository_->listFilmRolls(); }
+    FilmRoll LibrarySession::createFilmRoll(FilmRollMetadata metadata) const { return repository_->createFilmRoll(std::move(metadata)); }
+    bool LibrarySession::updateFilmRoll(const RollId& id, FilmRollMetadata metadata) const { return repository_->updateFilmRoll(id, std::move(metadata)); }
+    bool LibrarySession::deleteFilmRoll(const RollId& id) const { return repository_->deleteFilmRoll(id); }
+    std::vector<FilmRollMember> LibrarySession::filmRollMembers(const RollId& id) const { return repository_->filmRollMembers(id); }
+    std::optional<FilmRollMember> LibrarySession::filmRollMember(const PhotoId& id) const { return repository_->filmRollMember(id); }
+    void LibrarySession::assignFilmRoll(const RollId& id, const std::vector<PhotoId>& photos, bool allowMove) const { repository_->assignFilmRoll(id, photos, allowMove); }
+    void LibrarySession::removeFilmRollPhotos(const RollId& id, const std::vector<PhotoId>& photos) const { repository_->removeFilmRollPhotos(id, photos); }
+    void LibrarySession::setFilmRollFrames(const RollId& id, const std::vector<FrameAssignment>& frames) const { repository_->setFilmRollFrames(id, frames); }
 
     Photo LibrarySession::updatePhotoCulling(
         const PhotoId& id, const PhotoCullingChange& change) const

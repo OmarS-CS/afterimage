@@ -670,6 +670,51 @@ TEST(LibrarySessionTests, NegativeConversionPersistsAndCopiesIndependently)
     EXPECT_EQ(Sha256FileHasher{}.hashFile(file),asset.fingerprint().contentHash);
 }
 
+TEST(LibrarySessionTests, FilmRollPersistsWithCompanionAndIndependentVariant)
+{
+    TemporaryLibraryDirectory root;
+    const auto raw=root.path/"frame.nef", jpeg=root.path/"frame.jpg", catalog=root.path/"roll.db";
+    writeFile(raw,"RAW film scan"); writeFile(jpeg,"JPEG companion");
+    auto library=LibrarySession::create(catalog);
+    const auto imported=library->importPlan(library->previewImport({raw,jpeg}));
+    ASSERT_EQ(imported.imported.size(),1u);
+    const auto photo=imported.imported.front().result.photoId;
+    const auto assets=library->assetsForPhoto(photo);
+    ASSERT_EQ(assets.size(),2u);
+    const auto variant=library->variantsForPhoto(photo).front();
+    const auto copy=library->createVirtualCopy(variant.key.id);
+    auto converted=variant.recipe;
+    const auto primary=std::find_if(assets.begin(),assets.end(),[](const Asset& asset){return asset.role()==AssetRole::Primary;});
+    ASSERT_NE(primary,assets.end());
+    converted.negative.emplace(NegativeMode::Monochrome,FilmNegative::Base{.5,.5,.5},
+        FilmNegative::Stops{0,0,0},FilmNegative::Stops{60000,60000,60000},
+        CropEdges{0,0,4,4},8,8,primary->id(),primary->fingerprint().contentHash,variant.source,"raw");
+    library->setVariantRecipe(variant.key.id,converted);
+    const auto roll=library->createFilmRoll({"Roll 1","Ektar","35 mm",100,"First roll"});
+    library->assignFilmRoll(roll.id,{photo},false);
+    library->setFilmRollFrames(roll.id,{{photo,{},12}});
+    {
+        SqliteDatabase database(catalog);
+        database.execute("CREATE TRIGGER fixture_frame_failure BEFORE UPDATE OF frame_number ON film_roll_memberships"
+                         " WHEN NEW.frame_number = 13 BEGIN SELECT RAISE(ABORT, 'fixture frame failure'); END;");
+        EXPECT_THROW(library->setFilmRollFrames(roll.id,{{photo,12,13}}),SqliteError);
+        EXPECT_EQ(library->filmRollMember(photo)->frame,12);
+        database.execute("DROP TRIGGER fixture_frame_failure;");
+    }
+    library=LibrarySession::open(catalog);
+    ASSERT_EQ(library->listFilmRolls().size(),1u);
+    EXPECT_EQ(library->listFilmRolls().front().id,roll.id);
+    EXPECT_EQ(library->listFilmRolls().front().metadata.stock,"Ektar");
+    EXPECT_EQ(library->filmRollMember(photo)->frame,12);
+    EXPECT_EQ(library->variant(variant.key.id).recipe,converted);
+    EXPECT_EQ(library->variant(copy.key.id).recipe,copy.recipe);
+    EXPECT_TRUE(library->deleteFilmRoll(roll.id));
+    EXPECT_FALSE(library->filmRollMember(photo));
+    EXPECT_EQ(library->assetsForPhoto(photo).size(),2u);
+    EXPECT_EQ(library->variantsForPhoto(photo).size(),2u);
+    for(const auto& asset:assets) EXPECT_EQ(Sha256FileHasher{}.hashFile(asset.path()),asset.fingerprint().contentHash);
+}
+
 TEST(LibrarySessionTests, RelinkChecksContentsAndPreservesIdentity)
 {
     TemporaryLibraryDirectory root;

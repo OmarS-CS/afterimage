@@ -2,6 +2,8 @@
 
 The **Library scope** selector opens All Photos or a manual collection. All Photos is the whole catalog and the starting scope when a catalog opens. Newly imported Photos appear there and can be added to a collection explicitly after import.
 
+The dedicated Film Rolls selector provides an alternative Library scope with frame order. A Photo can belong to manual collections and a film roll at the same time. Selecting one scope replaces the active scope selection while retaining the existing filters. [Manual film rolls](film-rolls.md)
+
 Use the **Collections** menu to create a collection, rename or delete the current collection, and add or remove selected Photos. Use Ctrl or Shift to select multiple Photos. Creating a collection keeps the current scope and selection so the selected Photos can be added to it. Deleting a collection requires confirmation and returns to All Photos.
 
 ## Names and identity

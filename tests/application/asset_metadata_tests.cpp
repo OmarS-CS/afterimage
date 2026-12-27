@@ -778,6 +778,26 @@ TEST(ManualCollections, MigratesAndMutatesOnlyOrganizationalState)
     EXPECT_EQ(library->collectionPhotoCount(two.id), 1);
 }
 
+TEST(FilmRollTests, ScopeSearchFacetsAndUnknownCounts)
+{
+    SqliteCatalogRepository repo(SqliteDatabase::inMemory());
+    const Photo a{PhotoId::generate()}, b{PhotoId::generate()}, c{PhotoId::generate()};
+    const auto aa=testAsset(a,"roll-a.jpg"), ba=testAsset(b,"roll-b.jpg"), ca=testAsset(c,"outside.jpg");
+    repo.addPhotoWithAssets(a,{aa}); repo.addPhotoWithAssets(b,{ba}); repo.addPhotoWithAssets(c,{ca});
+    saveFixture(repo,aa,{metadataValue(Field::Title,"Winter sunset"),metadataValue(Field::Keyword,"Street"),metadataValue(Field::CameraMake,"Nikon")});
+    saveFixture(repo,ca,{metadataValue(Field::Title,"Winter sunset"),metadataValue(Field::Keyword,"Outside"),metadataValue(Field::CameraMake,"Canon")});
+    const auto roll=repo.createFilmRoll({"Test roll",{},{},{},{}});
+    repo.assignFilmRoll(roll.id,{a.id(),b.id()},false);
+    CatalogPhotoFilter filter;filter.roll=roll.id;
+    filter.metadata.descriptive=DescriptiveSearch("winter sunset");
+    const auto page=repo.listPhotoSummaries(10,{},filter);
+    ASSERT_EQ(page.size(),1u);EXPECT_EQ(page.front().photo.id(),a.id());
+    const auto counts=repo.metadataFilterCounts(filter);
+    EXPECT_EQ(counts.matched,1);EXPECT_EQ(counts.unknown,1);
+    EXPECT_EQ(repo.metadataFacetOptions(Field::Keyword,{},roll.id),(std::vector<std::string>{"Street"}));
+    EXPECT_EQ(repo.metadataFacetOptions(Field::CameraMake,{},roll.id),(std::vector<std::string>{"Nikon"}));
+}
+
 TEST(ManualCollections, ScopesPagingFacetsSearchAndUnknownCounts)
 {
     SqliteCatalogRepository repo(SqliteDatabase::inMemory());
@@ -1207,6 +1227,30 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
     }
     std::cout << "Metadata filter, 10,000 photos, first 100 results: " << micros(paged - start)
               << " us, complete counts: " << micros(counted - paged) << " us\n";
+
+    const auto roll = catalog.createFilmRoll({"36-frame roll", "HP5", "35 mm", 400, {}});
+    const std::vector<PhotoId> rollPhotos(members[0].begin(), members[0].begin()+36);
+    const auto rollStart = std::chrono::steady_clock::now();
+    catalog.assignFilmRoll(roll.id, rollPhotos, false);
+    std::vector<FrameAssignment> assignments;
+    for(std::size_t i=0;i<rollPhotos.size();++i)
+        assignments.push_back({rollPhotos[i], {}, static_cast<int>(i+1)});
+    catalog.setFilmRollFrames(roll.id, assignments);
+    const auto rollNumbered = std::chrono::steady_clock::now();
+    filter = {};
+    filter.roll = roll.id;
+    const auto rollPage = catalog.listPhotoSummaries(36, {}, filter);
+    const auto rollPaged = std::chrono::steady_clock::now();
+    filter.metadata.descriptive = DescriptiveSearch("sunset");
+    EXPECT_EQ(catalog.metadataFilterCounts(filter).matched,36);
+    EXPECT_EQ(catalog.listPhotoSummaries(36,{},filter).size(),36u);
+    const auto rollSearched = std::chrono::steady_clock::now();
+    ASSERT_EQ(rollPage.size(),36u);
+    EXPECT_EQ(rollPage.front().photo.id(),rollPhotos.front());
+    EXPECT_EQ(rollPage.back().photo.id(),rollPhotos.back());
+    std::cout << "Film roll, 10,000 photos, assign and number 36: " << micros(rollNumbered-rollStart)
+              << " us, browse: " << micros(rollPaged-rollNumbered)
+              << " us, search and count: " << micros(rollSearched-rollPaged) << " us\n";
 }
 
 TEST(RawMetadataResolution, ResolvesEachFieldAndRetainsCompanionCandidates)

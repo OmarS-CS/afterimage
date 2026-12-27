@@ -44,6 +44,10 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QSpinBox>
+#include <QDialogButtonBox>
+#include <QDialog>
+#include <QFormLayout>
+#include <QPlainTextEdit>
 #include <QSlider>
 #include <QThread>
 #include <QSplitter>
@@ -55,6 +59,7 @@
 #include <atomic>
 #include <exception>
 #include <set>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -77,6 +82,16 @@ namespace afterimage::frontend {
             std::optional<JpegExportResult> result;
             QString error;
         };
+
+        QString filmRollDisplayName(const FilmRoll& roll, const std::vector<FilmRoll>& rolls)
+        {
+            auto label = QString::fromStdString(roll.metadata.name);
+            const auto duplicates = std::count_if(rolls.begin(), rolls.end(),
+                [&](const FilmRoll& candidate) { return candidate.metadata.name == roll.metadata.name; });
+            if (duplicates > 1)
+                label += QStringLiteral(" [%1]").arg(QString::fromStdString(roll.id.toString()));
+            return label;
+        }
     } // namespace
 
     MainWindow::MainWindow()
@@ -785,6 +800,7 @@ namespace afterimage::frontend {
         pendingImport_.reset();
         photoFilter_ = { };
         collections_.clear();
+        filmRolls_.clear();
         syncCollectionSelector();
         metadataFilterToggle_->setChecked(false);
         syncPhotoFilters();
@@ -824,12 +840,14 @@ namespace afterimage::frontend {
         std::unique_ptr<LibrarySession> replacement;
         std::vector<CatalogPhotoSummary> photos;
         std::vector<Collection> collections;
+        std::vector<FilmRoll> filmRolls;
         try {
             const auto file = nativePath(path);
             replacement = operation == CatalogOperation::Create ? LibrarySession::create(file)
                                                                 : LibrarySession::open(file);
             photos = replacement->listPhotos(pageSize + 1);
             collections = replacement->listCollections();
+            filmRolls = replacement->listFilmRolls();
         }
         catch (const std::filesystem::filesystem_error& error) {
             if (error.code() == std::errc::filename_too_long) {
@@ -854,6 +872,7 @@ namespace afterimage::frontend {
         pendingImport_.reset();
         photoFilter_ = { };
         collections_ = std::move(collections);
+        filmRolls_ = std::move(filmRolls);
         syncCollectionSelector();
         metadataFilterToggle_->setChecked(false);
         syncPhotoFilters();
@@ -1136,11 +1155,13 @@ namespace afterimage::frontend {
                 if (!library_ || catalogBusy() || showingImported_)
                     return;
                 auto filter = photoFilter_;
+                filter.roll.reset();
                 filter.collection = index > 0
                     ? std::optional { collections_[static_cast<std::size_t>(index - 1)].id }
                     : std::nullopt;
                 try {
                     reloadPhotoScope(std::move(filter));
+                    syncCollectionSelector();
                 }
                 catch (const std::exception& error) {
                     syncCollectionSelector();
@@ -1152,6 +1173,38 @@ namespace afterimage::frontend {
         connect(photoList_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             &MainWindow::updateCollectionActions);
         collectionScope_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        auto* rollRow = new QHBoxLayout;
+        filterLayout->addLayout(rollRow);
+        filmRollScope_ = new QComboBox(photoFilters_);
+        filmRollScope_->setObjectName("filmRollScope");
+        auto* rollLabel = new QLabel(tr("Film Rolls"), photoFilters_);
+        rollLabel->setBuddy(filmRollScope_);
+        auto* rollButton = new QPushButton(tr("Manage Rolls"), photoFilters_);
+        auto* rollMenu = new QMenu(rollButton);
+        rollButton->setMenu(rollMenu);
+        rollRow->addWidget(rollLabel);
+        rollRow->addWidget(filmRollScope_, 1);
+        rollRow->addWidget(rollButton);
+        const std::array rollLabels{tr("New Film Roll…"), tr("Edit Roll Information…"), tr("Delete Film Roll…"),
+            tr("Assign or Move Selected Photos…"), tr("Remove Selected Photos from Roll"),
+            tr("Edit Frame Number…"), tr("Number Selected Frames…")};
+        const std::array<const char*, 7> rollNames{"createFilmRoll","editFilmRoll","deleteFilmRoll","assignFilmRoll",
+            "removeFilmRollPhotos","editFilmFrame","numberSelectedFrames"};
+        for (std::size_t i = 0; i < filmRollActions_.size(); ++i) {
+            auto* action = rollMenu->addAction(rollLabels[i]);
+            action->setObjectName(QString::fromLatin1(rollNames[i]));
+            filmRollActions_[i] = action;
+            connect(action, &QAction::triggered, this, [this, i] { manageFilmRoll(static_cast<RollAction>(i)); });
+        }
+        connect(filmRollScope_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            if (!library_ || catalogBusy() || showingImported_ || index < 0) return;
+            auto filter = photoFilter_;
+            filter.collection.reset();
+            filter.roll = index > 0 ? std::optional{filmRolls_.at(static_cast<std::size_t>(index - 1)).id} : std::nullopt;
+            try { reloadPhotoScope(std::move(filter)); }
+            catch (const std::exception& error) { statusBar()->showMessage(QString::fromUtf8(error.what()), 7000); }
+            syncCollectionSelector();
+        });
         syncCollectionSelector();
         auto* filters = new QHBoxLayout;
         filterLayout->addLayout(filters);
@@ -1336,7 +1389,7 @@ namespace afterimage::frontend {
             for (std::size_t i = 0; i < fields.size(); ++i) {
                 QStringList values;
                 for (const auto& value :
-                    library_->metadataFacetOptions(fields[i], photoFilter_.collection)) {
+                    library_->metadataFacetOptions(fields[i], photoFilter_.collection, photoFilter_.roll)) {
                     values.push_back(QString::fromStdString(value));
                 }
                 auto* model
@@ -1392,6 +1445,7 @@ namespace afterimage::frontend {
             collectionScope_->addItem(QString::fromStdString(collection.name.display));
         }
         collectionScope_->setCurrentIndex(active);
+        syncFilmRollSelector();
         updateCollectionActions();
     }
 
@@ -1405,6 +1459,18 @@ namespace afterimage::frontend {
         collectionActions_[2]->setEnabled(manual);
         collectionActions_[3]->setEnabled(selected && !collections_.empty());
         collectionActions_[4]->setEnabled(manual && selected);
+        if (filmRollActions_[0]) {
+            filmRollScope_->setEnabled(enabled);
+            const bool roll = enabled && photoFilter_.roll.has_value();
+            filmRollActions_[0]->setEnabled(enabled);
+            filmRollActions_[1]->setEnabled(roll);
+            filmRollActions_[2]->setEnabled(roll);
+            filmRollActions_[3]->setEnabled(selected && !filmRolls_.empty());
+            filmRollActions_[4]->setEnabled(roll && selected);
+            const auto count = photoList_->selectionModel()->selectedIndexes().size();
+            filmRollActions_[5]->setEnabled(selected && count == 1 && !filmRolls_.empty());
+            filmRollActions_[6]->setEnabled(selected && count > 1 && !filmRolls_.empty());
+        }
         updateMetadataBatchControls();
     }
 
@@ -1482,6 +1548,167 @@ namespace afterimage::frontend {
         }
     }
 
+    void MainWindow::syncFilmRollSelector()
+    {
+        if (!filmRollScope_) return;
+        const QSignalBlocker blocker(filmRollScope_);
+        filmRollScope_->clear();
+        filmRollScope_->addItem(tr("All Photos / Collections"));
+        int active = 0;
+        for (const auto& roll : filmRolls_) {
+            if (photoFilter_.roll == roll.id) active = filmRollScope_->count();
+            filmRollScope_->addItem(filmRollDisplayName(roll, filmRolls_));
+        }
+        filmRollScope_->setCurrentIndex(active);
+        librarySort_->setEnabled(!photoFilter_.roll);
+        librarySort_->setToolTip(photoFilter_.roll ? tr("Film rolls use frame-number order.") : QString{});
+    }
+
+    void MainWindow::manageFilmRoll(RollAction action)
+    {
+        if (!library_ || catalogBusy() || showingImported_) return;
+        try {
+            const auto active = photoFilter_.roll;
+            const auto roll = std::find_if(filmRolls_.begin(), filmRolls_.end(),
+                [&](const FilmRoll& candidate) { return active == candidate.id; });
+            auto selected = photoList_->selectionModel()->selectedIndexes();
+            std::sort(selected.begin(), selected.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+            const auto photos = selectedPhotoIds();
+            if (action == RollAction::Create || action == RollAction::Edit) {
+                if (action == RollAction::Edit && roll == filmRolls_.end()) return;
+                const auto metadata = action == RollAction::Create ? FilmRollMetadata{} : roll->metadata;
+                QDialog dialog(this);
+                dialog.setObjectName("filmRollMetadataDialog");
+                dialog.setWindowTitle(action == RollAction::Create ? tr("New Film Roll") : tr("Edit Film Roll"));
+                auto* form = new QFormLayout(&dialog);
+                auto* name = new QLineEdit(QString::fromStdString(metadata.name), &dialog);
+                name->setObjectName("filmRollName");
+                auto* stock = new QLineEdit(QString::fromStdString(metadata.stock), &dialog);
+                auto* format = new QLineEdit(QString::fromStdString(metadata.format), &dialog);
+                auto* iso = new QSpinBox(&dialog);
+                iso->setRange(0, std::numeric_limits<int>::max());
+                iso->setSpecialValueText(tr("Unspecified"));
+                iso->setValue(metadata.nominalIso.value_or(0));
+                auto* notes = new QPlainTextEdit(QString::fromStdString(metadata.notes), &dialog);
+                form->addRow(tr("Roll name"), name);
+                form->addRow(tr("Film stock"), stock);
+                form->addRow(tr("Film format"), format);
+                form->addRow(tr("Nominal ISO"), iso);
+                form->addRow(tr("Notes"), notes);
+                auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+                form->addRow(buttons);
+                connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+                connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+                if (dialog.exec() != QDialog::Accepted) return;
+                FilmRollMetadata changed{name->text().toUtf8().toStdString(), stock->text().toUtf8().toStdString(),
+                    format->text().toUtf8().toStdString(), iso->value() ? std::optional<int>{iso->value()} : std::nullopt,
+                    notes->toPlainText().toUtf8().toStdString()};
+                if (action == RollAction::Create) (void)library_->createFilmRoll(std::move(changed));
+                else if (!library_->updateFilmRoll(roll->id, std::move(changed))) throw std::runtime_error("Film roll no longer exists.");
+                filmRolls_ = library_->listFilmRolls();
+                syncCollectionSelector();
+                return;
+            }
+            if (action == RollAction::Delete) {
+                if (roll == filmRolls_.end()) return;
+                if (QMessageBox::question(this, tr("Delete Film Roll"),
+                    tr("Delete '%1' and its membership? Photos and files will remain in the catalog.")
+                        .arg(QString::fromStdString(roll->metadata.name)), QMessageBox::Yes | QMessageBox::Cancel,
+                    QMessageBox::Cancel) != QMessageBox::Yes) return;
+                (void)library_->deleteFilmRoll(roll->id);
+                filmRolls_ = library_->listFilmRolls();
+                auto filter = photoFilter_;
+                filter.roll.reset();
+                reloadPhotoScope(std::move(filter));
+                syncCollectionSelector();
+                return;
+            }
+            if (photos.empty()) return;
+            if (action == RollAction::Assign) {
+                if (filmRolls_.empty()) return;
+                QStringList labels;
+                for (const auto& item : filmRolls_)
+                    labels << filmRollDisplayName(item, filmRolls_);
+                bool accepted = false;
+                const auto choice = QInputDialog::getItem(this, tr("Assign or Move Selected Photos"), tr("Film roll"),
+                    labels, std::max(0, filmRollScope_->currentIndex() - 1), false, &accepted);
+                if (!accepted) return;
+                const auto target = filmRolls_.at(static_cast<std::size_t>(labels.indexOf(choice))).id;
+                bool moving = false;
+                for (const auto& photo : photos) {
+                    const auto member = library_->filmRollMember(photo);
+                    moving = moving || (member && member->roll != target);
+                }
+                if (moving && QMessageBox::question(this, tr("Move Photos Between Rolls"),
+                    tr("Move selected photos that belong to other rolls? Their previous frame numbers will be cleared."),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+                library_->assignFilmRoll(target, photos, moving);
+            } else if (action == RollAction::Remove) {
+                if (!active) return;
+                library_->removeFilmRollPhotos(*active, photos);
+            } else {
+                const bool sequential = action == RollAction::Sequential;
+                if ((!sequential && selected.size() != 1) || (sequential && selected.size() < 2)) return;
+                std::vector<FilmRollMember> members;
+                QStringList selectedLabels;
+                for (const auto& index : selected) {
+                    const auto* photo = photoModel_->photoAt(index);
+                    if (!photo) throw std::runtime_error("Selected photo is unavailable.");
+                    const auto member = library_->filmRollMember(photo->photo.id());
+                    if (!member || (!members.empty() && members.front().roll != member->roll))
+                        throw std::invalid_argument("Select photos belonging to the same film roll.");
+                    members.push_back(*member);
+                    selectedLabels << photoModel_->data(index, Qt::DisplayRole).toString();
+                }
+                const auto target = members.front().roll;
+                const int maximum = std::numeric_limits<int>::max() - (sequential ? selected.size() - 1 : 0);
+                bool accepted = false;
+                const int start = QInputDialog::getInt(this, sequential ? tr("Number Selected Frames") : tr("Edit Frame Number"),
+                    sequential ? tr("Starting frame") : tr("Frame number (-1 clears)"),
+                    sequential ? 1 : members.front().frame.value_or(-1), sequential ? 0 : -1, maximum, 1, &accepted);
+                if (!accepted) return;
+                std::vector<FrameAssignment> assignments;
+                std::set<std::string> selectedIds;
+                std::set<int> proposed;
+                QStringList preview;
+                bool replacing = false;
+                for (int i = 0; i < selected.size(); ++i) {
+                    const auto& member = members.at(static_cast<std::size_t>(i));
+                    const auto number = start < 0 ? std::nullopt : std::optional<int>{start + (sequential ? i : 0)};
+                    assignments.push_back({member.photo, member.frame, number});
+                    selectedIds.insert(member.photo.toString());
+                    if (number) proposed.insert(*number);
+                    replacing = replacing || (member.frame && member.frame != number);
+                    preview << tr("%1: %2 → %3")
+                        .arg(selectedLabels[i])
+                        .arg(member.frame ? QString::number(*member.frame) : tr("Unnumbered"))
+                        .arg(number ? QString::number(*number) : tr("Unnumbered"));
+                }
+                for (const auto& member : library_->filmRollMembers(target))
+                    if (member.frame && proposed.count(*member.frame) && !selectedIds.count(member.photo.toString()))
+                        throw std::invalid_argument("An unselected member already has a proposed frame number.");
+                QDialog confirmation(this);
+                confirmation.setObjectName("filmFrameAssignmentPreview");
+                confirmation.setWindowTitle(tr("Confirm Frame Assignments"));
+                auto* layout = new QVBoxLayout(&confirmation);
+                layout->addWidget(new QLabel(replacing ? tr("Confirm replacing existing frame numbers on the selected photos.")
+                    : tr("Confirm these frame assignments in Library display order."), &confirmation));
+                auto* listing = new QPlainTextEdit(preview.join('\n'), &confirmation);
+                listing->setReadOnly(true);
+                layout->addWidget(listing);
+                auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &confirmation);
+                layout->addWidget(buttons);
+                connect(buttons, &QDialogButtonBox::accepted, &confirmation, &QDialog::accept);
+                connect(buttons, &QDialogButtonBox::rejected, &confirmation, &QDialog::reject);
+                if (confirmation.exec() != QDialog::Accepted) return;
+                library_->setFilmRollFrames(target, assignments);
+            }
+            reloadPhotoScope(photoFilter_);
+        } catch (const std::exception& error) {
+            statusBar()->showMessage(tr("Could not change film rolls. %1").arg(QString::fromUtf8(error.what())), 7000);
+        }
+    }
+
     void MainWindow::applyPhotoFilters()
     {
         if (!library_ || catalogBusy() || showingImported_) {
@@ -1490,6 +1717,7 @@ namespace afterimage::frontend {
         }
         CatalogPhotoFilter filter;
         filter.collection = photoFilter_.collection;
+        filter.roll = photoFilter_.roll;
         filter.order = photoFilter_.order;
         if (filterRating_->currentIndex() > 0) {
             filter.rating = filterRating_->currentIndex() - 1;
@@ -1527,8 +1755,9 @@ namespace afterimage::frontend {
         const auto counts = filter.metadata.active() ? library_->metadataFilterCounts(filter)
                                                      : MetadataFilterCounts { };
         const auto members
-            = filter.collection ? library_->collectionPhotoCount(*filter.collection) : 0;
-        const bool scopeChanged = filter.collection != photoFilter_.collection;
+            = filter.roll ? static_cast<std::int64_t>(library_->filmRollMembers(*filter.roll).size())
+                : filter.collection ? library_->collectionPhotoCount(*filter.collection) : 0;
+        const bool scopeChanged = filter.collection != photoFilter_.collection || filter.roll != photoFilter_.roll;
         photoFilter_ = std::move(filter);
         metadataCounts_ = counts;
         collectionMembers_ = members;
@@ -1549,6 +1778,8 @@ namespace afterimage::frontend {
                 metadataCounts_ = library_->metadataFilterCounts(photoFilter_);
             if (photoFilter_.collection)
                 collectionMembers_ = library_->collectionPhotoCount(*photoFilter_.collection);
+            if (photoFilter_.roll)
+                collectionMembers_ = static_cast<std::int64_t>(library_->filmRollMembers(*photoFilter_.roll).size());
             showCatalogPage(library_->listPhotos(pageSize + 1, std::nullopt, photoFilter_));
             updatePageControls();
         }
@@ -1822,6 +2053,11 @@ namespace afterimage::frontend {
                                .arg(metadataCounts_.malformed);
             }
             browserMessage_->setText(message);
+            browserMessage_->show();
+        }
+        else if (!showingImported_ && photoFilter_.roll) {
+            browserMessage_->setText(collectionMembers_ == 0 ? tr("This film roll is empty.")
+                    : empty ? tr("No roll members match the filters.") : tr("Roll members: %1").arg(collectionMembers_));
             browserMessage_->show();
         }
         else if (!showingImported_ && photoFilter_.collection) {
