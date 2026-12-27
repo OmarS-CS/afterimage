@@ -23,6 +23,7 @@
 #include "application/metadata_discovery_batch.hpp"
 #include "../persistence/catalog_schema_fixture.hpp"
 #include "../application/metadata_fixture.hpp"
+#include "../imaging/film_negative_candidate.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -3823,6 +3824,197 @@ namespace {
         return 0;
     }
 
+    int studyFilmNegative(const QString& filename, const QString& directory,
+        const QStringList& arguments)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
+        using namespace afterimage::qualification;
+        const QDir output(directory);
+        check(output.exists(), "Create the film qualification output directory first.");
+        QTemporaryDir temporary;
+        check(temporary.isValid(), "Could not create qualification catalog.");
+        const auto path = nativePath(filename);
+        const auto digest = Sha256FileHasher {}.hashFile(path);
+        auto library = LibrarySession::create(nativePath(temporary.filePath("study.db")));
+        const auto imported = library->importPlan(library->previewImport({path}));
+        const auto photo = imported.imported.at(0).result.photoId;
+        const auto variant = library->variantsForPhoto(photo).front();
+        QElapsedTimer timer;
+        timer.start();
+        const auto source = readPhotoForExport(library->assetsForPhoto(photo), variant.recipe, variant.source);
+        std::cout << "Source decode ms=" << timer.nsecsElapsed()/1e6 << " peakMiB=" << peakWorkingSetMiB() << '\n';
+        if (!source.source || !source.hasRaster() || source.proxy) {
+            std::cout << "Source unavailable; RAW status=" << (source.rawStatus ? int(*source.rawStatus) : -1) << '\n';
+            return 2;
+        }
+        check(source.source->contentHash == digest, "Qualification source revision mismatch.");
+        const auto size = source.fullRasterSize();
+        std::cout << "Upright source=" << size.width() << 'x' << size.height() << " SHA256=" << digest.toHex() << '\n';
+        std::optional<SourceColorConversion> input;
+        if (!source.rawRaster) input.emplace(sourceColorConversion(source.embeddedProfile ? *source.embeddedProfile : ProfileInput {}));
+        const auto readRow = [&](int y, int x, std::vector<LinearRgb>& row) {
+            if (source.rawRaster) {
+                std::copy_n(source.rawRaster->pixels.data() + std::size_t(y)*size.width()+x, row.size(), row.data());
+                return;
+            }
+            for (std::size_t i=0; i<row.size(); ++i) {
+                const auto code = source.raster.pixel(x+int(i),y);
+                row[i] = {qRed(code)/255.f,qGreen(code)/255.f,qBlue(code)/255.f};
+            }
+            check(input->transform.apply(row.data(),row.size()), "Source ICC transform failed; study cannot silently change interpretation.");
+        };
+        const auto parseRect = [&](const QString& value) {
+            const auto parts = value.split(',');
+            check(parts.size()==4,"Rectangle needs x,y,width,height.");
+            std::array<int,4> n{};
+            for (int i=0;i<4;++i) { bool ok=false; n[i]=parts[i].toInt(&ok); check(ok,"Invalid rectangle coordinate."); }
+            check(n[0]>=0 && n[1]>=0 && n[2]>0 && n[3]>0 && n[0]<=size.width()-n[2]
+                && n[1]<=size.height()-n[3],"Rectangle outside upright source.");
+            return QRect(n[0],n[1],n[2],n[3]);
+        };
+        const auto parseStops = [&](const QString& value) {
+            const auto parts=value.split(',');
+            check(parts.size()==3,"Density endpoints need three comma-separated stops.");
+            std::array<double,3> n{};
+            for (int i=0;i<3;++i) { bool ok=false; n[i]=parts[i].toDouble(&ok); check(ok,"Invalid endpoint."); }
+            return n;
+        };
+        check(arguments.isEmpty() || arguments.size()==5 || arguments.size()==6,
+            "Invalid film study arguments.");
+        const QRect frame = arguments.isEmpty() ? QRect(QPoint{},size) : parseRect(arguments[2]);
+        NegativeSettings settings;
+        if (!arguments.isEmpty()) {
+            check(arguments[0]=="mono" || arguments[0]=="color","Invalid film study mode.");
+            settings.mode=arguments[0]=="mono" ? NegativeMode::Monochrome : NegativeMode::Color;
+            settings.black=parseStops(arguments[3]); settings.white=parseStops(arguments[4]);
+            const auto patch=parseRect(arguments[1]);
+            FilmBaseSample sample;
+            std::vector<LinearRgb> row(patch.width());
+            for (int y=patch.top();y<=patch.bottom();++y) {
+                readRow(y,patch.left(),row);
+                for (const auto pixel:row) check(sample.add(pixel),"Invalid film-base sample.");
+            }
+            settings.base=sample.mean();
+            std::cout << "Base ROMM=" << settings.base[0] << ',' << settings.base[1] << ',' << settings.base[2]
+                << " sample pixels=" << qint64(patch.width())*patch.height() << '\n';
+            if (arguments.size()==6) {
+                const auto neutral=parseRect(arguments[5]);
+                FilmBaseSample neutralSample;
+                row.resize(neutral.width());
+                for(int y=neutral.top();y<=neutral.bottom();++y) {
+                    readRow(y,neutral.left(),row);
+                    for(const auto pixel:row) check(neutralSample.add(pixel),"Invalid neutral reference patch.");
+                }
+                const auto values=neutralSample.mean();
+                std::cout << "Neutral patch relative density=" << relativeDensity(values[0]/settings.base[0]) << ','
+                    << relativeDensity(values[1]/settings.base[1]) << ',' << relativeDensity(values[2]/settings.base[2]) << '\n';
+            }
+        }
+        // Bounded display-only box bins. Every frame pixel is evaluated at native
+        // resolution and observed before output conversion. No full float copy.
+        const auto render = [&](const char* label, const NegativeCandidate* candidate) {
+            const auto target=frame.size().scaled(1024,1024,Qt::KeepAspectRatio).boundedTo(frame.size()).expandedTo({1,1});
+            WorkingPreview preview {target,std::vector<LinearRgb>(std::size_t(target.width())*target.height())};
+            std::vector<LinearRgb> row(frame.width());
+            std::vector<std::array<double,3>> sums(target.width());
+            std::vector<unsigned> counts(target.width());
+            NegativeDiagnostics diagnostics;
+            std::array<double,3> lowest,highest;
+            lowest.fill(std::numeric_limits<double>::infinity()); highest.fill(-lowest[0]);
+            qint64 sourceNs=0, operatorNs=0;
+            int outputY=0;
+            const auto flush=[&] {
+                for (int x=0;x<target.width();++x) {
+                    check(counts[x]!=0,"Empty display bin.");
+                    preview.pixels[std::size_t(outputY)*target.width()+x]={float(sums[x][0]/counts[x]),float(sums[x][1]/counts[x]),float(sums[x][2]/counts[x])};
+                    sums[x]={};counts[x]=0;
+                }
+                ++outputY;
+            };
+            timer.restart();
+            for (int y=0;y<frame.height();++y) {
+                if (y*target.height()/frame.height()!=outputY) flush();
+                auto start=timer.nsecsElapsed();
+                readRow(frame.top()+y,frame.left(),row);
+                sourceNs+=timer.nsecsElapsed()-start;
+                start=timer.nsecsElapsed();
+                if(candidate) for(auto& pixel:row) {
+                    LinearRgb converted{};
+                    check(candidate->convert(pixel,converted,diagnostics),"Invalid conversion sample.");
+                    pixel=converted;
+                }
+                operatorNs+=timer.nsecsElapsed()-start;
+                for (int x=0;x<frame.width();++x) {
+                    const auto bin=x*target.width()/frame.width();
+                    const auto rgb=components(row[x]);
+                    for (std::size_t c=0;c<3;++c) {
+                        sums[bin][c]+=rgb[c];
+                        lowest[c]=std::min(lowest[c],rgb[c]);highest[c]=std::max(highest[c],rgb[c]);
+                    }
+                    ++counts[bin];
+                }
+            }
+            flush();
+            check(outputY==target.height(),"Incomplete display bins.");
+            auto transform=monitorColorConversion({});
+            auto image=transformDisplay(preview,transform.transform);
+            std::array<std::uint64_t,3> encodedBoundary{};
+            for(int y=0;y<image.height();++y) for(int x=0;x<image.width();++x) {
+                const auto color=image.pixel(x,y);
+                const std::array<int,3> code {qRed(color),qGreen(color),qBlue(color)};
+                for(std::size_t c=0;c<3;++c) encodedBoundary[c]+=code[c]==0 || code[c]==255;
+            }
+            const auto elapsed=timer.nsecsElapsed()/1e6;
+            // Inspect the same destination transform before quantization. An
+            // ICC profile can itself bound channels, so endpoint codes alone
+            // are not proof of out-of-gamut clipping.
+            std::array<std::uint64_t,3> destinationOutside{};
+            for (int y=0;y<target.height();++y) {
+                auto* pixels=preview.pixels.data()+std::size_t(y)*target.width();
+                check(transform.transform.apply(pixels,target.width()),"Destination diagnostic transform failed.");
+                for(int x=0;x<target.width();++x) {
+                    const auto rgb=components(pixels[x]);
+                    for(std::size_t c=0;c<3;++c) destinationOutside[c]+=rgb[c]<0 || rgb[c]>1;
+                }
+            }
+            check(!image.isNull() && image.save(output.filePath(QString::fromLatin1(label)+".png")),"Could not save qualification image.");
+            std::cout << label << " pixels=" << qint64(frame.width())*frame.height() << " totalMs=" << elapsed
+                << " inputMs=" << sourceNs/1e6 << " operatorMs=" << operatorNs/1e6 << " peakMiB=" << peakWorkingSetMiB()
+                << " range=" << lowest[0] << ':' << highest[0] << ',' << lowest[1] << ':' << highest[1]
+                << ',' << lowest[2] << ':' << highest[2] << " nonpositive=" << diagnostics.nonpositive
+                << " aboveBase=" << diagnostics.aboveBase << " extended=" << diagnostics.extended
+                << " belowBlack=" << diagnostics.belowBlack << " aboveWhite=" << diagnostics.aboveWhite
+                << " destinationOutsideRGB=" << destinationOutside[0] << ',' << destinationOutside[1] << ',' << destinationOutside[2]
+                << " outputBoundaryRGB=" << encodedBoundary[0] << ',' << encodedBoundary[1] << ',' << encodedBoundary[2]
+                << '/' << qint64(image.width())*image.height() << '\n';
+        };
+        render("negative",nullptr);
+        if(!arguments.isEmpty()) {
+            NegativeCandidate linear(NegativeModel::Linear,settings), density(NegativeModel::Density,settings);
+            NegativeCandidate soft(NegativeModel::SoftDensity,settings);
+            render("linear",&linear); render("density",&density); render("soft-density",&soft);
+        }
+        check(Sha256FileHasher {}.hashFile(path)==digest,"Qualification modified original bytes.");
+        return 0;
+    }
+
+    int studySyntheticFilmNegative(const QString& directory)
+    {
+        const QDir output(directory);
+        check(output.exists(), "Create the synthetic qualification directory first.");
+        const auto filename=output.filePath("synthetic-negative.dng");
+        constexpr int width=2048,height=1280;
+        constexpr quint32 pattern=0x02010100;
+        writeFixture(filename,makeRawPreviewFixture(true,pattern,6,[width,height,pattern](int x,int y) {
+            const auto border=x<64 || y<64 || x>=width-64 || y>=height-64;
+            const double density=border ? 0.0 : 1.0+5.0*(x-64)/double(width-128);
+            return calibratedSample(pattern,x,y,.7*std::exp2(-density));
+        },4095,{}, {},"Afterimage","Synthetic negative",width,height));
+        return studyFilmNegative(filename,directory,{"mono","16,16,32,32","64,64,1152,1920","0,0,0","6,6,6"});
+    }
+
     int runHalfSizeQualification(const QString& input, const QString& directory, const QString& mode)
     {
         using namespace afterimage;
@@ -6907,6 +7099,15 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
+        if (argc == 4 && command == "--negative-probe")
+            return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),{});
+        if (argc == 3 && command == "--negative-synthetic")
+            return studySyntheticFilmNegative(QString::fromLocal8Bit(argv[2]));
+        if ((argc == 9 || argc == 10) && command == "--negative-study") {
+            QStringList arguments;
+            for (int i=4;i<argc;++i) arguments << QString::fromLocal8Bit(argv[i]);
+            return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),arguments);
+        }
         if (argc == 2 && (command == "--highlights-shadows-check" || command == "--saturation-vibrance-check")) {
             QTemporaryDir fixtures;
             check(fixtures.isValid(), "Could not create tonal fixtures.");

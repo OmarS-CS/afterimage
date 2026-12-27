@@ -556,3 +556,19 @@ Run `--comparison-study <source> <existing-output-directory>` with the Release Q
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 222 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
 
 All six configurations and Windows 7 runtime checks passed. The final Windows Release runs repeated the four display-scale checks, the real-file studies and the complete regression suites after the overlap-reuse correction. Windows 7 repeated its runtime qualification using the final tested x64 Release binaries. Both Debug configurations and both Ubuntu configurations tested the final implementation. Dependency pins and supported platforms are unchanged.
+
+## Film-negative algorithm qualification
+
+The five `FilmNegativeQualification.*` tests are test-only independent reference and invariant checks for film-base normalized linear inversion, density inversion, and regularized density inversion. They cover monotonically decreasing response in negative input, exact anchors, signed and extended values, invalid samples, base sensitivity, residual endpoint correction, and the failure of physical ratio equivalence after RGB channel mixing. The opt-in `--negative-probe`, `--negative-study`, and `--negative-synthetic` lifecycle commands exercise existing full-resolution JPEG and RAW source interpretation with bounded display preparation. [Parameters, fixture provenance, results and production proposal](film-negative-qualification.md)
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 229 tests passed |
+| Windows 11 x86, MSVC v142, Release | 229 tests passed |
+| Windows 11 x64, MSVC v142, Debug | 229 tests passed |
+| Windows 11 x86, MSVC v142, Debug | 228 tests passed in the concurrent suite, and the timed-out Qt lifecycle test passed on a serial retry |
+| Ubuntu 24.04 x64, GCC 13, Release | 230 tests passed |
+| Ubuntu 24.04 x64, GCC 13, Debug | 230 tests passed |
+| Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 227 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
+
+The initial synthetic-fixture build needed explicit lambda captures for MSVC v142. After that correction both Release qualification studies passed. The concurrent Windows x86 Debug lifecycle test exceeded its established 220-second timeout while the large-catalog benchmark ran. All other tests passed. The same lifecycle binary passed the serial retry in approximately 130 seconds with the original timeout. No test timeouts or production behavior were changed. The five new numerical cases passed in every configuration, including the Windows 7 backend run. The final JPEG and synthetic RAW qualification PNGs were byte-identical across the two Windows architectures, and both large real RAW negatives were rejected on x86 by existing admission limits.

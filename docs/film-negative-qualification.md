@@ -1,0 +1,108 @@
+# Individual Film-Negative Processing V1 — algorithm qualification
+
+This is a test-only investigation. The three candidate evaluators live in `tests/imaging/film_negative_candidate.hpp` and are exercised by the independent numerical tests and the Qt lifecycle executable's opt-in study commands. The application, catalog schema, EditRecipe, rendering identities, persistent caches and source interpretation are unchanged.
+
+## Mathematical candidates
+
+Let `s` be one component of a verified, unedited, upright signed linear ROMM RGB pixel and `B` the corresponding mean component of a manually selected clear developed film-base patch. Both use the existing working-space units. Define the dimensionless ratio `r = s / B`. This is a ratio between interpreted RGB values whose physical transmittance interpretation has not been established. Negative values can occur after the camera matrix or ICC transform. A linear color mixing transform generally does not commute with per-channel division or a nonlinear inversion. In the test's two-channel example, base values 0.8 and 0.2 with physical ratios 0.125 and 0.75 and mixture weights 0.7 and 0.3 yield a normalized mixed ratio of approximately 0.1855. This differs from 0.125 by more than half a relative density stop.
+
+The endpoint controls `b` and `w` represent relative density stops. Their proposed range is −4 through +16, with `w − b >= 0.125`. A ratio `2^-b` yields positive black (0) and `2^-w` yields positive white (1). Every candidate uses the same two input-ratio anchors and evaluates `p = (F(r) − F(2^-b)) / (F(2^-w) − F(2^-b))`.
+
+| Candidate | Coordinate `F(r)` | Meaning |
+| --- | --- | --- |
+| Film-base normalized linear baseline | `−r` | Linear inverted ratio, with explicit endpoint mapping |
+| Density | `−log2(r)` for `r >= 2^-16`, otherwise `16 − (r − 2^-16)/(2^-16 ln(2))` | Relative log ratio with continuous first derivative and a signed tangent continuation |
+| Regularized density | `[asinh(1/k) − asinh(r/k)] / ln(2)`, `k = 1/256` | Logarithmic asymptotics with bounded derivative and smooth signed continuation |
+
+The regularized candidate has derivative `−1/(ln(2) sqrt(r²+k²))`. Its coordinate is strictly decreasing and finite for finite normally representable ratios, including zero and signed inputs. With the ordered anchors the mapped response is monotonic. `k` is an explicit qualification parameter chosen to reduce the numerical amplification close to zero. Positive ratios much larger than the scale approximate ordinary log density. Dense values below that scale have a compressed response, retaining distinctions without a hard floor or discontinuity. Float storage can still merge sufficiently close values, and output quantization or profile bounding can hide retained working-space differences. Clamped or quantized source measurements cannot be recovered by any of the candidates.
+
+All three models retain negative positive-image values when the source ratio exceeds the black anchor, along with values above one past the white anchor. No working-space clipping or special black substitution is applied. Non-finite input, invalid parameters and results that cannot be represented as finite float values are failures. Diagnostics count nonpositive input ratios, ratios above base, the density continuation or soft-scale region, below-black and above-white output, and invalid evaluations. Endpoint counts are expressed per working component, except the monochrome mode, which evaluates one scalar per pixel.
+
+Black-and-white uses `r = Y(s) / Y(B)` with the pinned ROMM luminance coefficients. It writes the same value to all three channels. Color evaluates each component with its own base and anchors. Per-channel endpoints serve as explicit residual color correction. Common endpoints provide a baseline, while manually selected different endpoints can correct an observed residual cast. There is no automatic white-point or film-profile estimator in the harness.
+
+## Sampling and qualification method
+
+The source is imported Leave In Place into a disposable temporary catalog and loaded using `readPhotoForExport` with the default Variant source interpretation. The study checks its digest against the verified source and rechecks the file after the render. RAW rows come from the existing native oriented float raster. JPEG rows use full-resolution upright bytes and the same source ICC transform. The study rejects a failed input transform, a proxy or a rejected decode. It never substitutes a different source or a reduced raster for the sampling coordinates.
+
+Choose a rectangle in the full upright raster, expressed as integer `x,y,width,height`. `FilmBaseSample` computes a double-precision mean and rejects the entire sample if any component is nonpositive or non-finite. This is a conservative experimental validity rule. A clean film border is expected. A future production implementation should retain sample extent, count, channel spread, and warnings about saturation or poor uniformity. A user can explicitly select a different patch. Sampling must not depend on committed crop or later geometry.
+
+The qualification display uses a manually specified individual frame rectangle. It evaluates every native frame pixel, accumulates bounded integer display bins of up to 1024 pixels on either axis, and converts their mean working values to pinned sRGB using the existing ICC display path. Display bins are a study presentation approximation, not the proposed production area-weighted rendering algorithm. The image is written as PNG only to the qualification output directory. The study reports operator-only time, input transform time, total display preparation time (excluding the second diagnostic transform and PNG write), peak process working set, working ranges, counts outside the endpoint range, post-ICC float ranges outside `[0,1]` and encoded endpoint counts. A destination profile can bound values internally. Final byte endpoints alone do not establish that a component was clipped by quantization.
+
+The numerical tests compare against an independently expressed long-double reference, with tolerance `2e-6 * max(1, abs(reference))` after float storage. MSVC's `long double` has double precision on these builds. They cover dense ramps, endpoints, negative and above-base inputs, monochrome neutrality, base sensitivity, rejected inputs and a synthetic three-channel density patch recovery with residual correction. The mixing counterexample demonstrates the limits of interpreted RGB as a physical film measurement. The synthetic camera fixture adds a rotated, calibrated Bayer DNG with a known density ramp and clear border. This qualifies the existing decode and sampling coordinate path, separately from the operator's independent numerical reference.
+
+## Photographic fixtures
+
+The real source files and derived studies are kept locally under the ignored `out/film-negative-v1` directory. No third-party photographic material is committed. The listed licenses govern their reuse. The original sources have been preserved.
+
+| Local fixture | Source and attribution | SHA-256 |
+| --- | --- | --- |
+| `ektar-strip.jpg` | LoMit, Kodak Ektar 100 photographed against daylight, CC BY 4.0. [Wikimedia source](https://commons.wikimedia.org/wiki/File:Color_print_film_strip_01_-_negative.jpg) · [License](https://creativecommons.org/licenses/by/4.0/) | `81c418e851728447c4a7ba1945c1bb6fb9335b84d47828183271f304b062a526` |
+| `double-x.jpg` | Wiley.andrew.r, Eastman Kodak Double-X Regular 8 negative scan, CC0. [Wikimedia source](https://commons.wikimedia.org/wiki/File:Eastman_Kodak_Double-X_Regular_8_Negative.jpg) · [License](https://creativecommons.org/publicdomain/zero/1.0/) | `19e8f6717a626e48412ecfc04738ee4449557790cab16e6a0a65d304422ad9b5` |
+| `superia.arw` | Ngoc To, Fujifilm Superia Premium 400 camera digitization, CC BY-NC-SA 4.0. [Play Raw source](https://discuss.pixls.us/t/autumn-scene-inversion-of-a-negative-scan-by-mirrorless-camera/38713) · [License](https://creativecommons.org/licenses/by-nc-sa/4.0/) | `88d2600ee239f73fee6300f9caacdb6612d825b21a2eade28a6238b40193dccf` |
+| `bw.nef` | Antonio Piepoli, B&W negative believed to be HP5, developed in Rodinal 1:50, CC BY-SA 4.0. [Play Raw source](https://discuss.pixls.us/t/bw-negative-conversion/50597) · [License](https://creativecommons.org/licenses/by-sa/4.0/) | `f1f8087db461a6c9c1ff151a0cebf70e91e89d3b30c8ac5b8bb23efac980640f` |
+
+The first two photographs contain film strips. Only one manually selected frame is used. No frame detection or extraction feature is implemented. The Ektar JPEG is already camera-processed and has nonuniform illumination. The Double-X scan has severe grain and limited sampling of an individual small frame. Neither is a calibrated scanner target. The RAW negatives have no independently measured reference positive or known color patches. The photographic judgment is therefore about usable conversion and artifacts, not colorimetric reconstruction accuracy.
+
+The corrected study arguments are reproducible with `afterimage-qt-shell-test -platform offscreen --negative-study <source> <existing-output-directory> <mono|color> <base-rect> <frame-rect> <black-r,g,b> <white-r,g,b> [neutral-rect]`. The optional neutral patch reports relative density of its average but does not alter the endpoints. `--negative-probe <source> <existing-output-directory>` displays the unedited whole source for choosing coordinates. `--negative-synthetic <existing-output-directory>` produces and evaluates the calibrated, rotated synthetic RAW.
+
+| Fixture | Base rectangle | Frame rectangle | Black stops | White stops |
+| --- | --- | --- | --- | --- |
+| Ektar | `1770,1450,20,100` | `1825,1165,1760,1150` | `-0.0944,0.0482,0.0377` | `2.6222,4.0825,7.9930` |
+| Double-X | `1284,700,15,40` | `500,670,740,520` | `-0.4,-0.4,-0.4` | `7.8,7.8,7.8` |
+| Superia | `2900,470,60,25` | `610,520,4550,3000` | `-0.12,-0.12,-0.10` | `4,4.2,4.7` |
+| B&W RAW | `850,180,60,60` | `610,420,3300,2180` | `-0.2,-0.2,-0.2` | `3.5,3.5,3.5` |
+
+The Ektar correction uses two manually judged neutral patches, `2930,1890,30,30` and `2170,1380,30,30`, mapping their soft-density coordinates near working levels 0.25 and 0.5. They are photographic reference assumptions, not known neutral calibration standards. The black/white codes are rounded recommendations for this experiment. The Superia endpoints were selected manually after inspecting its source and uncorrected outputs.
+
+## Preliminary photographic findings
+
+The linear baseline tends toward overly bright, flat positive midtones on the monochrome and Ektar samples. Density mapping retains better visible separation in the B&W highlights. The common-endpoint Ektar output has a strong cyan cast. Per-channel residual correction produces a recognizable positive but some endpoint choices introduce red false-color shadows. A low-clipping alternative shows a residual magenta cast. Two-reference correction produces a warmer image with recognizable vegetation and sky, with remaining warm cast and some high positive red headroom. These observations do not establish an accurate film-stock profile.
+
+The Superia RAW showed seven nonpositive working components in its frame. A first pure logarithmic run with tangent continuation produced values above 400. With the revised base and endpoints the ordinary density model still reached about 319, versus about 2.53 for the regularized model. Both preserved the signed data and recorded the problematic components. The regularized result retains a visually plausible positive with visible colored shadow noise and some destination excursions. The B&W RAW gives a coherent neutral positive, including foliage and sky separation. Its camera-recorded upright raster is upside down relative to the photographed scene, and existing user rotation would address this in a production workflow.
+
+Changing the Superia sample from the initial patch `525,2000,25,100` to `2900,470,60,25` changed the interpreted base from approximately `(0.547,0.292,0.187)` to `(0.602,0.322,0.201)`. On the same frame the above-base component count dropped from about 17.1 million to 8.34 million. This is direct evidence of sampling and illumination sensitivity. Neither patch is a measured physical reference. The mathematical log candidate also gives a black-anchor shift of `log2(1.01)/6` in a six-stop span for a 1% base perturbation, which the independent test verifies.
+
+## Final Windows Release results
+
+The results below are medians of three standalone runs for each admitted source and architecture. Source decode time covers the existing full-resolution source loader. Operator-only time covers the individual native frame pixels after source interpretation. Complete display time includes input color conversion, operator, bin accumulation and the bounded destination image, excluding source decode, PNG save and the second diagnostic transform. Peak working set is the measured process high-water value, including source interpretation. It is not a theoretical allocation or a private-memory measurement.
+
+| Architecture and fixture | Native upright dimensions | Frame pixels | Decode ms | Linear / density / regularized operator ms | Regularized display ms | Peak before / after MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 Ektar JPEG | 5845 × 3520 | 2,024,000 | 492 | 114 / 280 / 350 | 1,342 | 133.7 / 133.7 |
+| x64 Double-X JPEG | 2572 × 4820 | 384,800 | 643 | 15 / 28 / 32 | 300 | 111.7 / 111.7 |
+| x64 Superia ARW | 6024 × 4024 | 13,650,000 | 6,906 | 801 / 2,156 / 2,411 | 2,953 | 550.8 / 550.8 |
+| x64 B&W NEF | 4284 × 2844 | 7,194,000 | 3,610 | 297 / 503 / 590 | 939 | 284.7 / 284.7 |
+| x64 synthetic DNG | 1280 × 2048 | 2,211,840 | 852 | 92 / 159 / 180 | 394 | 77.9 / 77.9 |
+| x86 Ektar JPEG | 5845 × 3520 | 2,024,000 | 651 | 139 / 530 / 489 | 2,215 | 133.5 / 133.5 |
+| x86 Double-X JPEG | 2572 × 4820 | 384,800 | 737 | 16 / 41 / 39 | 468 | 111.6 / 111.6 |
+| x86 synthetic DNG | 1280 × 2048 | 2,211,840 | 924 | 99 / 223 / 220 | 578 | 77.8 / 77.8 |
+
+The two real RAW negatives returned the existing `TooLarge` status on x86. Superia was rejected in 53 ms at 41.4 MiB, and the B&W RAW in 27 ms at 28.4 MiB. The study did not attempt another decoder or develop at reduced resolution. The rotated synthetic RAW exercises the admitted x86 path. JPEG color transformation was the largest measured input cost. On x64 the regularized color operator took roughly 2.41 seconds on the 13.65-million-pixel Superia frame. This requires careful interactive-preview qualification before a production control is enabled. All three candidates preserve the source decoder's memory policy. The process high-water mark did not increase measurably after decode on these fixtures.
+
+### Extended-value and destination findings
+
+These are counts from the final x64 regularized runs. The same admitted JPEG and synthetic outputs were reproduced byte-identically on x86.
+
+| Source | Working output min / max | Nonpositive input | Above-base input | Below black / above white | Encoded boundary R/G/B per output channel |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ektar | −0.011 / 1.601 | 0 | 4,595 | 56 / 8,330 | 23,561 / 118 / 0 of 685,056 |
+| Double-X mono | −0.153 / 0.990 | 0 | 27,047 | 10,645 / 0 | 10,681 / 10,681 / 10,681 of 384,800 |
+| Superia | −0.064 / 2.534 | 7 | 8,344,731 | 1,591,886 / 12,241 | 8,060 / 4,653 / 48,862 of 691,200 |
+| B&W RAW | −0.011 / 1.294 | 0 | 622,098 | 127 / 636 | 64 / 64 / 64 of 692,224 |
+| Synthetic mono | 0.115 / 1.044 | 0 | 0 | 0 / 2 | 3,068 / 3,069 / 3,068 of 628,736 |
+
+The regularized candidate retained finite signed and extended output on every admitted frame. The pinned destination transform returned no components outside `[0,1]` in the bounded output diagnostic. Endpoint codes still occurred, including a substantial blue boundary count on the Superia. The output transform can bound according to its profile, and these counts do not distinguish all gamut clipping from genuinely black or white values. The working-stage excursions remained available for subsequent positive-image development. Already quantized JPEG samples and sensor or scan clipping cannot be reconstructed by inversion. The interpreted RAW raster does not establish the per-channel physical sensor-transmittance clipping state.
+
+The original four fixture SHA-256 values were verified after the photographic runs. The generated synthetic DNG digest and all four PNG files (`negative`, `linear`, `density`, `soft-density`) for Ektar, Double-X and synthetic RAW matched byte-for-byte across Windows x64 and x86. This is evidence for the evaluated fixtures, not a general cross-architecture pixel identity guarantee. Final study images are in `out/film-negative-v1/final/<architecture>-<case>/`. Earlier manual correction trials are retained in the same qualification output tree with the attribution and licensing above.
+
+## Proposed production V1, for review
+
+Recommend the regularized density candidate as a bounded, monotonic working-space conversion with manually adjustable endpoints. Its explicit signed continuation avoids the extreme highlight amplification seen in the ordinary density experiment. This is a recommendation for a subsequent production qualification phase and does not certify universal color-negative reconstruction. Confirm an additional controlled camera-digitized color target and representative film stocks, especially neutral and saturated colors, before pinning production semantics. If residual color correction remains inadequate, review access to pre-matrix camera/scanner channels and a separately versioned source-space inversion path. RGB matrix mixing, camera WB and source transfer characteristics can make post-interpretation component ratios fundamentally different from film transmittance. No existing source interpretation was changed during the study.
+
+Such a source-space investigation would need an explicitly versioned supplementary representation of normalized, demosaiced camera channels before color mixing, with calibrated illumination and film-base sampling in that same representation. Positive-image characterization after inversion would require independent qualification. The existing source revision, orientation, admission policy and historical RAW path would remain the reference. A JPEG has already undergone encoded-image processing, so this architecture could not recreate its unavailable camera channels. Review this separately if controlled color targets reveal a material failure of working-space correction.
+
+The proposed production controls are Disabled, B&W and Color, a manual film-base patch picker on the verified full upright source, and shared black/white density endpoints. Color may expose per-channel endpoint adjustments with resets to the common endpoints. Use the experimental limits −4 to +16 stops and minimum separation 0.125, subject to review, with endpoints persisted as integer ten-thousandths of a stop and ordinary control steps of 0.01 stop. Film-base values should retain full double precision with explicit validation. Positive finite values above one are legitimate working-space headroom. A very weak base can amplify measurement noise, and a valid signal-strength threshold requires acquisition evidence. The persisted conversion record should include its own semantic version, mode, endpoints, sample rectangle and derived base values, Asset ID, source hash, source interpretation and effective input ICC identity where applicable, plus reference geometry. Source changes require explicit revalidation or re-sampling of the conversion. Disabled mode must execute an exact bypass with compatible historical fingerprints.
+
+The proposed operation order is authoritative source interpretation, optional negative conversion, existing positive-image white balance/exposure/highlights/shadows/tone/chroma, then existing geometry. B&W output is neutral before ordinary positive edits. Sampling operates before conversion and crop in the full upright source. Apply the approved conversion through the same canonical scanline/geometry evaluation used by authoritative preview, histogram, export and edited thumbnails. Include enabled conversion semantics and binding in the cache key. Source Thumbnail v1 stays independent and may show the film negative until the positive edited-thumbnail result is available. The proposed same-framing tonal comparison would preserve enabled negative conversion in both panes, so it compares positive-image tonal development. A dedicated source-negative comparison would require a separate interaction decision. Legacy encoded recipes require an explicit compatibility decision before enabling conversion, since their historical interpretation is distinct.
+
+Production acceptance should reproduce the numerical reference tolerance, monotonicity, exact anchors and neutral preservation, and check signed inputs, invalid sample rejection, source revision mismatches, independent Variant copies, historical disabled replay and exact histogram/preview/export/thumbnail agreement. Use bounded rows with checked memory and cooperative cancellation. Full-resolution RAW already has proactive admission limits, which must be preserved. The study's bounded display preparation does not demonstrate a responsive production slider, so measure full pipeline and draft cost before UI and cache integration. Color qualification should include independent photographic reference material with known neutral/saturated patches and controlled acquisition. Review the signed near-zero continuation and dense-tone compression explicitly before approving it as permanent semantics.
