@@ -39,6 +39,8 @@
 | Read-only XMP sidecar association, revision, and precedence | [XMP sidecars](xmp-sidecars.md) |
 | Native and offscreen testing | [Testing](testing.md) |
 
+The [validation policy](testing.md#validation-policy-going-forward) defines the ordinary feature, risk-based additional, and full milestone or release checks. Consult it when planning and reporting validation for each change.
+
 ## Commits
 
 Use a concise, imperative subject. A prefix such as `fix:` or `feat:` may identify the change. Add a blank line before a body, and wrap prose at about 72 columns. Explain why the change is needed and record the verification that matters. Keep formatting-only changes separate when practical.

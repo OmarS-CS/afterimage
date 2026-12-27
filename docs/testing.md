@@ -2,6 +2,21 @@
 
 The project-name change to Afterimage updates build and test identifiers. The project owner confirmed that all six builds passed their full test suites across the supported compatibility matrix: Windows 11 x86 and x64 Debug and Release, Ubuntu x64 Debug and Release, and Windows 7 SP1 runtime validation. The qualification results below record the earlier feature-specific measurements and configurations.
 
+## Validation policy going forward
+
+Select validation according to the development stage and the risk of the change. The supported platforms and compatibility requirements remain those in [Compatibility](compatibility.md).
+
+| Development stage | Required validation |
+| --- | --- |
+| During implementation | Build the affected code and run focused regression tests for the behavior being changed. |
+| Ordinary feature completion | Run the complete Windows 11 x64 Release and x86 Release test suites. |
+| Persistence, dependency or platform-sensitive changes | Run the ordinary feature-completion checks and any additional Debug, Ubuntu or Windows 7 configurations relevant to the affected behavior. Document the additional checks selected. |
+| Milestone completion or release qualification | Run the full compatibility matrix defined below. |
+
+An approved phase or feature prompt may explicitly require the full matrix at any stage. Otherwise, use the stage-appropriate default above. Milestone and release qualification always require the full matrix, including Windows 7 SP1. Documentation-only changes require review of the changed material.
+
+Retain the reduced local CPU workload and configured two compiler jobs unless the developer authorizes a change. Prefer serial regression execution when multitasking or host contention is a concern. Record the actual build configurations and tests run, relevant configurations deferred, failures, retries, and timeout limitations. Keep established test deadlines and report a missed deadline even if a direct functional retry succeeds.
+
 Build with `AFTERIMAGE_BUILD_TESTS=ON` and run CTest from the build tree:
 
 ```sh
@@ -25,7 +40,9 @@ The RAW-native tests exercise independently persisted source versions and modes,
 
 The color tests exercise embedded ICC v2 and v4, sRGB, Display P3, Adobe RGB, and linear ROMM profiles, distinct missing and invalid fallbacks, malformed/truncated/oversized profile input, and JPEG APP2 reassembly. The numerical cases compare reference color patches and signed working-coordinate round trips. The lifecycle test switches simulated monitor targets and validates display colors, canonical and histogram retention, the exact destination ICC bytes in the export, and schema-10 compatibility. [Reference tolerances](color-management.md#export-and-precision)
 
-Use these configurations when validating platform-sensitive changes:
+## Full compatibility matrix
+
+Use the following complete configuration set for milestone completion, release qualification, and explicitly requested full-matrix feature validation. Select additional individual configurations from this set when the risk of an ordinary feature change warrants them.
 
 | Host | Configurations |
 | --- | --- |
