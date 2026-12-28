@@ -29,7 +29,7 @@ See the [Alpha quick-start](alpha-quick-start.md), [qualification report](mvp-al
 
 ## Release manifest
 
-Proposed prerelease tag `v0.1.0-alpha.1`. All three archives use the recorded candidate source revision `10bf1fa5b2ac08a1b6d1284ebe885b9211c37321` (QtBase 5.15.19 and LibRaw 0.22.3). Detailed build provenance and binary identities are in the qualification report.
+Proposed prerelease tag `v0.1.0-alpha.1`, identifying the exact packaged candidate source revision `10bf1fa5b2ac08a1b6d1284ebe885b9211c37321` (QtBase 5.15.19 and LibRaw 0.22.3). Detailed build provenance and binary identities are in the qualification report.
 
 | Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -37,4 +37,4 @@ Proposed prerelease tag `v0.1.0-alpha.1`. All three archives use the recorded ca
 | `afterimage-0.1.0-alpha.1-Windows-x86-Release-20261228-164849-a1090c97.zip` | 63,847,311 | `131de67362036c192bc64720268ff251f085a494517554519e43c92ca1310c51` |
 | `afterimage-0.1.0-alpha.1-Linux-x64-Release-20261228-161811-e58c113f.zip` | 66,362,143 | `b8b40f3488f6a51c9b5a0bc2ca468d4944c8e3cc53887c0aafbd6e41165ddc5c` |
 
-The three ZIPs and the companion `afterimage-0.1.0-alpha.1-SHA256SUMS.txt` are prepared for prerelease publication, pending final qualification review and explicit approval.
+The full compatibility qualification is complete. The three verified ZIPs and the companion `afterimage-0.1.0-alpha.1-SHA256SUMS.txt` are prepared for prerelease publication, pending explicit approval.

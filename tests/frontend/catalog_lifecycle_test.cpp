@@ -3511,7 +3511,8 @@ namespace {
             "A maximum-size JPEG did not export at its full dimensions.");
     }
 
-    void checkColorManagement(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
+    void checkColorManagement(afterimage::frontend::MainWindow& window, const QTemporaryDir& root,
+        bool readinessOnly = false, const QString& previousCatalog = {})
     {
         using namespace afterimage;
         using namespace afterimage::frontend;
@@ -3551,14 +3552,35 @@ namespace {
         auto* exportButton = window.findChild<QPushButton*>(QStringLiteral("exportJpeg"));
         auto* histogram = dynamic_cast<PhotoHistogramView*>(
             window.findChild<QWidget*>(QStringLiteral("photoHistogram")));
-        check(view && exportButton && histogram,
+        auto* loader = dynamic_cast<PhotoPreviewLoader*>(
+            window.findChild<QObject*>(QStringLiteral("photoPreviewLoader")));
+        check(view && exportButton && histogram && loader,
             "The color integration test needs the preview controls.");
+        if (!previousCatalog.isEmpty()) {
+            checkSuccess(window.openCatalog(previousCatalog), "Opening the previous source catalog");
+            check(loader->loading(), "Expected an in-flight previous source request.");
+        }
         auto monitor = std::make_unique<SimulatedMonitor>();
         auto* simulated = monitor.get();
         view->setMonitorProfileProvider(std::move(monitor));
+        const auto sourceLoads = loader->sourceLoadCount();
         checkSuccess(window.openCatalog(catalog), "Opening the color-managed catalog");
-        waitFor([&] { return exportButton->isEnabled(); },
+        QElapsedTimer readiness;
+        readiness.start();
+        bool authorizedDuringPreparation = false;
+        // Bound asynchronous preparation in this fixture, then check authority immediately.
+        // The x86 Debug worker can correctly finish after the generic five-second test wait.
+        waitFor([&] {
+            const bool loading = loader->loading();
+            if (loading && exportButton->isEnabled())
+                authorizedDuringPreparation = true;
+            return !loading;
+        }, "The ICC source preparation did not finish.", 10000);
+        check(!authorizedDuringPreparation && loader->sourceLoadCount() == sourceLoads + 1
+                && exportButton->isEnabled(),
             "The ICC source did not become authoritative.");
+        std::cout << "ICC source authority ready in " << readiness.elapsed()
+                  << " ms, one source load\n";
         const auto canonical = view->workingPreview();
         check(canonical && canonical->size.width() == 1024 && !canonical->pixels.empty()
                 && std::abs(canonical->pixels.front().red - 64.0f / 255.0f) < .00005f
@@ -3569,6 +3591,12 @@ namespace {
                 && view->displayProfileFingerprint() == canonicalSrgbFingerprint()
                 && view->toolTip().contains(QStringLiteral("Embedded ICC")),
             "The view did not use the embedded ROMM input and sRGB destination.");
+        if (readinessOnly) {
+            check(readFixture(original) == originalBytes, "ICC source preparation modified the original.");
+            window.closeCatalog();
+            view->setMonitorProfileProvider(systemMonitorProfiles());
+            return;
+        }
         auto* grid = window.findChild<QPushButton*>(QStringLiteral("thumbnailGridToggle"));
         auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
         auto* thumbnails = list ? dynamic_cast<ThumbnailDelegate*>(list->itemDelegate()) : nullptr;
@@ -7754,6 +7782,36 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
+        if (argc == 2 && command == "--icc-readiness-check") {
+            for (const bool switchSource : { false, true }) {
+                QTemporaryDir fixtures;
+                check(fixtures.isValid(), "Could not create ICC readiness fixtures.");
+                afterimage::frontend::MainWindow window;
+                auto* list = window.findChild<QListView*>(QStringLiteral("photoList"));
+                auto* thumbnails = list ? dynamic_cast<afterimage::frontend::ThumbnailDelegate*>(list->itemDelegate()) : nullptr;
+                check(thumbnails, "The ICC readiness check needs the grid delegate.");
+                thumbnails->setPersistentCache(afterimage::frontend::ThumbnailCache(
+                    fixtures.filePath(QStringLiteral("grid-cache"))));
+                thumbnails->setEditedPersistentCache(afterimage::frontend::ThumbnailCache(
+                    fixtures.filePath(QStringLiteral("grid-edited-cache")), afterimage::frontend::editedThumbnailBudget));
+                window.show();
+                QString previousCatalog;
+                if (switchSource) {
+                    const auto source = fixtures.filePath(QStringLiteral("previous-source.jpg"));
+                    previousCatalog = fixtures.filePath(QStringLiteral("previous.db"));
+                    {
+                        QImage fixture { 4000, 3000, QImage::Format_RGB888 };
+                        fixture.fill(Qt::darkBlue);
+                        check(fixture.save(source, "JPEG"), "Could not create the previous ICC source.");
+                    }
+                    auto session = afterimage::LibrarySession::create(afterimage::frontend::nativePath(previousCatalog));
+                    (void)session->importPlan(session->previewImport({ afterimage::frontend::nativePath(source) }));
+                }
+                checkColorManagement(window, fixtures, true, previousCatalog);
+            }
+            std::cout << "ICC readiness and in-flight source switch checks passed.\n";
+            return 0;
+        }
         if(argc==3 && command=="--batch-export-roll-study") {
             studyBatchRollExport(QString::fromLocal8Bit(argv[2]));
             return 0;
