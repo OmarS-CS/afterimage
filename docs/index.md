@@ -32,6 +32,7 @@
 | Manual Library scopes, membership and naming | [Manual collections](manual-collections.md) |
 | Film roll organization, frame assignments and numbering | [Manual film rolls](film-rolls.md) |
 | Committed edit snapshots and atomic batch application | [Copy/Paste and Batch Editing](edit-clipboard.md) |
+| Reviewed default-Variant JPEG export | [Batch JPEG Export](batch-export.md) |
 | Library capture-date order, pagination, and persisted keys | [Capture-date sorting](capture-date-sorting.md) |
 | Explicit refresh for selected Photos | [Batch metadata discovery](metadata-batch.md) |
 | Qualified camera sample coverage | [RAW support](raw-support.md) |

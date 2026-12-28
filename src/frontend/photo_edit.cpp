@@ -313,35 +313,90 @@ namespace afterimage::frontend {
         return output;
     }
 
+    namespace {
+        void validateExportRequest(const std::filesystem::path& path, JpegExportOptions options)
+        {
+            if (classifyPhotoFile(path) != PhotoFileType::Jpeg) {
+                throw std::invalid_argument("Choose a filename ending in .jpg, .jpeg, or .jpe.");
+            }
+            if (options.quality < 0 || options.quality > 100 || options.resizeEdge < 0
+                || options.resizeEdge > JpegExportOptions::maxEdge) {
+                throw std::invalid_argument("Invalid JPEG quality or resize limit.");
+            }
+        }
+
+        std::filesystem::path checkExportDestination(const std::filesystem::path& path)
+        {
+            const auto destination = std::filesystem::absolute(path);
+            std::error_code error;
+            const auto status = std::filesystem::symlink_status(destination, error);
+            if (status.type() != std::filesystem::file_type::not_found) {
+                if (error) {
+                    throw std::filesystem::filesystem_error(
+                        "Could not check the export path", destination, error);
+                }
+                throw std::filesystem::filesystem_error("Export destination is occupied",
+                    destination, std::make_error_code(std::errc::file_exists));
+            }
+            return destination;
+        }
+
+        QImage renderDecodedForExport(PhotoPreviewResult& decoded, JpegExportOptions options)
+        {
+            const auto version = outputVersion(decoded.interpretation);
+            static const imaging::ProfileInput noProfile;
+            if (version == imaging::OutputTransformVersion::IccV1 && decoded.hasManagedRgb()) {
+                auto rendered = renderManagedPhoto(decoded.raster,
+                    decoded.embeddedProfile ? *decoded.embeddedProfile : noProfile,
+                    decoded.rawRaster.get(), decoded.recipe, options.resizeEdge, false, version);
+                decoded.source->inputProfile = std::move(rendered.input);
+                return std::move(rendered.image);
+            }
+            return decoded.rawRaster
+                ? renderRawPhoto(*decoded.rawRaster, decoded.recipe)
+                : renderPhoto(std::move(decoded.raster), decoded.linearInput, decoded.recipe);
+        }
+
+        void finishExport(QImage image, bool managed, const std::filesystem::path& destination,
+            JpegExportOptions options, const std::function<void()>& beforePublication = {})
+        {
+            if (!managed && options.resizeEdge
+                && std::max(image.width(), image.height()) > options.resizeEdge) {
+                const auto size = image.size().scaled(
+                    options.resizeEdge, options.resizeEdge, Qt::KeepAspectRatio);
+                image = image.scaled(std::max(1, size.width()), std::max(1, size.height()),
+                    Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            }
+            if (image.isNull())
+                throw std::runtime_error("Could not render the selected photo for export.");
+            publishExportFile(
+                destination, [&](QFile& file) { encodeJpeg(file, image, options.quality); },
+                [&](const QString& temporary) {
+                    validateStagedJpeg(temporary, image.size());
+                    if (beforePublication)
+                        beforePublication();
+                });
+        }
+    }
+
     JpegExportResult exportPhotoJpeg(const std::vector<Asset>& assets, EditRecipe recipe,
         const SourceRevision& previewSource, const std::filesystem::path& path,
         JpegExportOptions options,
         const std::shared_ptr<const imaging::RawLinearImage>& approvedRaw)
     {
-        if (classifyPhotoFile(path) != PhotoFileType::Jpeg) {
-            throw std::invalid_argument("Choose a filename ending in .jpg, .jpeg, or .jpe.");
-        }
-        if (options.quality < 0 || options.quality > 100 || options.resizeEdge < 0
-            || options.resizeEdge > JpegExportOptions::maxEdge) {
-            throw std::invalid_argument("Invalid JPEG quality or resize limit.");
-        }
-        if (recipe.crop && !recipe.crop->matchesSource(previewSource.asset,
-                previewSource.contentHash, previewSource.interpretation))
+        validateExportRequest(path, options);
+        if (recipe.crop
+            && !recipe.crop->matchesSource(
+                previewSource.asset, previewSource.contentHash, previewSource.interpretation))
             return JpegExportResult::SourceChanged;
-        if (recipe.negative && (!recipe.negative->matchesSource(previewSource.asset,previewSource.contentHash,previewSource.interpretation)
-                || recipe.negative->profileIdentity()!=negativeProfileKey(previewSource.inputProfile,previewSource.decoder==PhotoFileType::Raw)))
+        if (recipe.negative
+            && (!recipe.negative->matchesSource(
+                    previewSource.asset, previewSource.contentHash, previewSource.interpretation)
+                || recipe.negative->profileIdentity()
+                    != negativeProfileKey(
+                        previewSource.inputProfile, previewSource.decoder == PhotoFileType::Raw)))
             return JpegExportResult::SourceChanged;
-        const auto destination = std::filesystem::absolute(path);
-        std::error_code error;
-        const auto status = std::filesystem::symlink_status(destination, error);
-        if (status.type() != std::filesystem::file_type::not_found) {
-            if (error) {
-                throw std::filesystem::filesystem_error(
-                    "Could not check the export path", destination, error);
-            }
-            throw std::filesystem::filesystem_error("Export destination is occupied", destination,
-                std::make_error_code(std::errc::file_exists));
-        }
+        const auto destination = checkExportDestination(path);
         QImage image;
         const auto version = outputVersion(previewSource.interpretation);
         const bool managed = version == imaging::OutputTransformVersion::IccV1;
@@ -351,8 +406,10 @@ namespace afterimage::frontend {
             && previewSource.interpretation.mode == RawSourceMode::Canonical) {
             const auto primary = std::find_if(assets.begin(), assets.end(),
                 [](const Asset& asset) { return asset.role() == AssetRole::Primary; });
-            if (primary == assets.end()) return JpegExportResult::SourceUnavailable;
-            if (primary->id() != previewSource.asset) return JpegExportResult::CompanionChanged;
+            if (primary == assets.end())
+                return JpegExportResult::SourceUnavailable;
+            if (primary->id() != previewSource.asset)
+                return JpegExportResult::CompanionChanged;
             try {
                 if (std::filesystem::file_size(primary->path()) > imaging::maxRawFileBytes
                     || Sha256FileHasher {}.hashFile(primary->path()) != previewSource.contentHash) {
@@ -362,47 +419,49 @@ namespace afterimage::frontend {
             catch (const std::exception&) {
                 return JpegExportResult::SourceUnavailable;
             }
-            image = managed ? renderManagedPhoto({ }, noProfile, approvedRaw.get(), recipe,
-                                  options.resizeEdge, false, version)
+            image = managed ? renderManagedPhoto({}, noProfile, approvedRaw.get(), recipe,
+                        options.resizeEdge, false, version)
                                   .image
                             : renderRawPhoto(*approvedRaw, recipe);
         }
         else {
             auto decoded = readPhotoForExport(assets, recipe, previewSource.interpretation);
-            if (!decoded.source) return JpegExportResult::SourceUnavailable;
-            if (decoded.source->asset != previewSource.asset) return JpegExportResult::CompanionChanged;
+            if (!decoded.source)
+                return JpegExportResult::SourceUnavailable;
+            if (decoded.source->asset != previewSource.asset)
+                return JpegExportResult::CompanionChanged;
             if (!decoded.source->matchesFile(previewSource))
                 return JpegExportResult::SourceChanged;
             if (!decoded.cropMatches() || !decoded.negativeMatches())
                 return JpegExportResult::SourceChanged;
-            if (managed && decoded.hasManagedRgb()) {
-                auto rendered = renderManagedPhoto(decoded.raster,
-                    decoded.embeddedProfile ? *decoded.embeddedProfile : noProfile,
-                    decoded.rawRaster.get(), recipe, options.resizeEdge, false, version);
-                decoded.source->inputProfile = std::move(rendered.input);
-                image = std::move(rendered.image);
-            }
-            else {
-                image = decoded.rawRaster
-                    ? renderRawPhoto(*decoded.rawRaster, recipe)
-                    : renderPhoto(std::move(decoded.raster), decoded.linearInput, recipe);
-            }
-            if (*decoded.source != previewSource) return JpegExportResult::SourceChanged;
+            image = renderDecodedForExport(decoded, options);
+            if (*decoded.source != previewSource)
+                return JpegExportResult::SourceChanged;
         }
-        if (!managed && options.resizeEdge
-            && std::max(image.width(), image.height()) > options.resizeEdge) {
-            const auto size
-                = image.size().scaled(options.resizeEdge, options.resizeEdge, Qt::KeepAspectRatio);
-            image = image.scaled(std::max(1, size.width()), std::max(1, size.height()),
-                Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        }
-        if (image.isNull()) {
-            throw std::runtime_error("Could not render the selected photo for export.");
-        }
+        finishExport(std::move(image), managed, destination, options);
+        return JpegExportResult::Published;
+    }
 
-        publishExportFile(
-            destination, [&](QFile& file) { encodeJpeg(file, image, options.quality); },
-            [&](const QString& temporary) { validateStagedJpeg(temporary, image.size()); });
+    JpegExportResult exportDecodedPhotoJpeg(PhotoPreviewResult decoded,
+        const std::filesystem::path& path, JpegExportOptions options,
+        const std::function<void()>& beforePublication)
+    {
+        validateExportRequest(path, options);
+        if (!decoded.source || !decoded.hasRaster() || decoded.proxy || !decoded.complete)
+            return JpegExportResult::SourceUnavailable;
+        if (!decoded.cropMatches() || !decoded.negativeMatches())
+            return JpegExportResult::SourceChanged;
+        const auto destination = checkExportDestination(path);
+        auto image = renderDecodedForExport(decoded, options);
+        if (decoded.recipe.negative
+            && decoded.recipe.negative->profileIdentity()
+                != negativeProfileKey(
+                    decoded.source->inputProfile, decoded.source->decoder == PhotoFileType::Raw))
+            return JpegExportResult::SourceChanged;
+        const bool managed
+            = outputVersion(decoded.interpretation) == imaging::OutputTransformVersion::IccV1;
+        decoded = {};
+        finishExport(std::move(image), managed, destination, options, beforePublication);
         return JpegExportResult::Published;
     }
 

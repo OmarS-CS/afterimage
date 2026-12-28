@@ -310,6 +310,7 @@ if(AFTERIMAGE_BUILD_DESKTOP)
         src/frontend/managed_render.cpp
         src/frontend/monitor_profile_provider.cpp
         src/frontend/photo_edit.cpp
+        src/frontend/batch_export.cpp
         src/frontend/photo_histogram_view.cpp
         src/frontend/photo_preview.cpp
         src/frontend/thumbnail_cache.cpp

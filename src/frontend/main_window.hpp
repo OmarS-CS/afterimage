@@ -8,6 +8,7 @@
 #include <QStringList>
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -142,6 +143,7 @@ namespace afterimage::frontend {
         void showEditedPreview();
         [[nodiscard]] bool previewMatchesEdit() const;
         void chooseJpegExport();
+        void chooseBatchJpegExport();
         void updatePageControls();
         [[nodiscard]] bool catalogBusy() const noexcept;
         void updateRelinkControl();
@@ -153,6 +155,7 @@ namespace afterimage::frontend {
         ImportWorker* importWorker_ { nullptr };
         QThread* relinkWorker_ { nullptr };
         QThread* exportWorker_ { nullptr };
+        std::shared_ptr<std::atomic<bool>> batchExportCancel_;
         QThread* editSaveWorker_ { nullptr };
         QThread* metadataBatchWorker_ { nullptr };
         std::shared_ptr<MetadataBatchUiState> metadataBatch_;

@@ -57,6 +57,8 @@ JPEG exports default to the resolved source's rendered dimensions. Native RAW us
 
 The worker creates a unique temporary file in the destination directory, writes and closes the JPEG, validates its dimensions, ICC bytes, and end marker, and publishes it atomically without replacement. An occupied destination stays intact, including entries created during encoding. A failed cleanup reports the temporary path. Atomic publication covers process-visible replacement behavior. Power-loss durability has not been qualified. The preview and export never write the source image or its catalog fingerprint.
 
+Batch JPEG Export uses a reviewed default-Variant plan and a fresh authoritative source decode for each item rather than requiring the Photo to have been opened in Darkroom. It shares the decoded export evaluator, resize, encoding and publication paths with individual export. Each target verifies the reviewed source bytes and catalog recipe before publication. [Batch JPEG Export](batch-export.md)
+
 ## Imaging roadmap
 
 The implemented order is source interpretation and orientation, rendered-RGB white balance, exposure, highlights and shadows, master point tone curve, saturation and vibrance, crop, straightening with automatic trim, orthogonal user rotation, histogram analysis, and output conversion. Catalog-backed variants let the user keep independent recipes for the same photo throughout this pipeline. [Crop v1](crop.md) · [Rotation v1](rotation.md) · [Straightening v1](straightening.md)

@@ -7,6 +7,7 @@
 #include "import_recovery_dialog.hpp"
 #include "import_worker.hpp"
 #include "photo_edit.hpp"
+#include "batch_export.hpp"
 #include "photo_histogram_view.hpp"
 #include "photo_preview.hpp"
 #include "managed_render.hpp"
@@ -146,6 +147,13 @@ namespace afterimage::frontend {
           photoPickState_ { new QComboBox { cullingControls_ } }
     {
         auto* file = menuBar()->addMenu(tr("&File"));
+        auto* batchExport = file->addAction(tr("Export Selected Photos as JPEG…"));
+        batchExport->setObjectName(QStringLiteral("batchJpegExport"));
+        connect(batchExport, &QAction::triggered, this, &MainWindow::chooseBatchJpegExport);
+        connect(file, &QMenu::aboutToShow, this, [this, batchExport] {
+            batchExport->setEnabled(editTransferAvailable() && !selectedPhotoIds().empty());
+        });
+        file->addSeparator();
         auto* edit = menuBar()->addMenu(tr("&Edit"));
         auto* copyActive = edit->addAction(tr("Copy Edits from Active Variant…"));
         auto* pasteActive = edit->addAction(tr("Paste Edits to Active Variant…"));
@@ -753,6 +761,7 @@ namespace afterimage::frontend {
             relinkWorker_->wait();
         }
         if (exportWorker_) {
+            if (batchExportCancel_) batchExportCancel_->store(true);
             exportWorker_->requestInterruption();
             exportWorker_->wait();
         }
@@ -777,6 +786,7 @@ namespace afterimage::frontend {
             if (metadataBatchWorker_)
                 cancelMetadataBatch();
             if (exportWorker_) {
+                if (batchExportCancel_) batchExportCancel_->store(true);
                 exportWorker_->requestInterruption();
             }
             event->ignore();
@@ -835,6 +845,7 @@ namespace afterimage::frontend {
 
     QString MainWindow::changeCatalog(const QString& path, CatalogOperation operation)
     {
+        if (batchExportCancel_) return tr("Wait for the batch export to finish before changing catalogs.");
         if (metadataBatchWorker_)
             return tr("Wait for metadata discovery to finish before changing catalogs.");
         if (reviewingRecovery_) {
@@ -2124,7 +2135,7 @@ namespace afterimage::frontend {
 
     void MainWindow::showPhotoDetails(const QModelIndex& selected)
     {
-        if (importWorker_ || relinkWorker_ || editSaveWorker_) {
+        if (importWorker_ || relinkWorker_ || editSaveWorker_ || batchExportCancel_) {
             return;
         }
         previewLoader_->clear();
@@ -2486,7 +2497,7 @@ namespace afterimage::frontend {
 
     bool MainWindow::catalogBusy() const noexcept
     {
-        return importWorker_ || relinkWorker_ || editSaveWorker_ || reviewingRecovery_;
+        return importWorker_ || relinkWorker_ || editSaveWorker_ || reviewingRecovery_ || batchExportCancel_;
     }
 
     void MainWindow::changeRawSource(RawSourceMode mode)
@@ -2520,7 +2531,7 @@ namespace afterimage::frontend {
         comparisonButton_->setText(comparing ? tr("Exit Comparison") : tr("Compare"));
         comparisonButton_->setEnabled(comparing || previewMatchesEdit());
         const bool editable = selectedRecipe_ && !geometryDraft && !tonalDraftActive_ && !comparing
-            && !importWorker_ && !relinkWorker_ && !reviewingRecovery_;
+            && !importWorker_ && !relinkWorker_ && !reviewingRecovery_ && !batchExportCancel_;
         negativeButton_->setEnabled(editable && !catalogBusy() && !exportWorker_ && !previewLoader_->loading()
             && preview_ && preview_->complete && preview_->source && !preview_->proxy && preview_->hasManagedRgb()
             && selectedInterpretation_.managesEncodedRgb() && selectedInterpretation_.mode==RawSourceMode::Canonical
@@ -3187,7 +3198,7 @@ namespace afterimage::frontend {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
         if (photoPreview_->comparing() || !photo || !library_ || !selectedRecipe_ || !editVariant_
             || editVariant_->photoId != photo->photo.id()
-            || importWorker_ || relinkWorker_ || reviewingRecovery_) {
+            || importWorker_ || relinkWorker_ || reviewingRecovery_ || batchExportCancel_) {
             return;
         }
         selectedRecipe_ = recipe;
@@ -3274,6 +3285,270 @@ namespace afterimage::frontend {
             && !preview_->proxy && preview_->variant == editVariant_
             && preview_->source->interpretation == selectedInterpretation_
             && preview_->recipe == *selectedRecipe_;
+    }
+
+    void MainWindow::chooseBatchJpegExport()
+    {
+        if (!editTransferAvailable())
+            return;
+        const auto photos = selectedPhotoIds();
+        if (photos.empty())
+            return;
+        auto* session = library_.get();
+        QDialog review(this);
+        review.setObjectName(QStringLiteral("batchExportReview"));
+        review.setWindowTitle(tr("Review Batch JPEG Export"));
+        review.resize(850, 500);
+        auto* layout = new QVBoxLayout(&review);
+        auto* form = new QFormLayout;
+        auto* destinationControls = new QWidget(&review);
+        auto* destinationLayout = new QHBoxLayout(destinationControls);
+        destinationLayout->setContentsMargins(0, 0, 0, 0);
+        auto* path = new QLineEdit(QFileInfo(catalogPath()).absolutePath(), destinationControls);
+        path->setObjectName(QStringLiteral("batchExportDestination"));
+        auto* browse = new QPushButton(tr("Browse…"), destinationControls);
+        destinationLayout->addWidget(path, 1);
+        destinationLayout->addWidget(browse);
+        form->addRow(tr("Destination"), destinationControls);
+        auto* naming = new QComboBox(&review);
+        naming->setObjectName(QStringLiteral("batchExportNaming"));
+        naming->addItem(tr("Original source basename"));
+        try {
+            if (canUseRollFrameNames(*library_, photos))
+                naming->addItem(tr("Roll name and frame number"));
+        }
+        catch (const std::exception& error) {
+            QMessageBox::warning(this, tr("Batch export"), QString::fromUtf8(error.what()));
+            return;
+        }
+        form->addRow(tr("Filename"), naming);
+        auto* collisions = new QComboBox(&review);
+        collisions->setObjectName(QStringLiteral("batchExportCollision"));
+        collisions->addItems({ tr("Skip collisions"), tr("Add numeric suffix") });
+        form->addRow(tr("Collisions"), collisions);
+        auto* quality = new QSpinBox(&review);
+        quality->setRange(0, 100);
+        quality->setValue(jpegQuality_->value());
+        form->addRow(tr("JPEG quality"), quality);
+        auto* edge = new QSpinBox(&review);
+        edge->setRange(0, JpegExportOptions::maxEdge);
+        edge->setSpecialValueText(tr("Native size"));
+        edge->setValue(jpegResizeEdge_->value());
+        form->addRow(tr("Maximum edge (pixels)"), edge);
+        layout->addLayout(form);
+        auto* summary = new QLabel(&review);
+        summary->setWordWrap(true);
+        layout->addWidget(summary);
+        auto* rows = new QTreeWidget(&review);
+        rows->setHeaderLabels(
+            { tr("Photo / default Variant"), tr("Final filename"), tr("Review status") });
+        rows->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        layout->addWidget(rows);
+        auto* buttons
+            = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel, &review);
+        auto* apply = buttons->button(QDialogButtonBox::Apply);
+        apply->setText(tr("Export reviewed filenames"));
+        apply->setAutoDefault(false);
+        apply->setDefault(false);
+        layout->addWidget(buttons);
+        connect(apply, &QPushButton::clicked, &review, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &review, &QDialog::reject);
+        std::optional<BatchExportPlan> plan;
+        const auto refresh = [&] {
+            rows->clear();
+            plan.reset();
+            apply->setEnabled(false);
+            if (library_.get() != session || !editTransferAvailable()) {
+                summary->setText(tr("The catalog or edit state changed. Close and review again."));
+                return;
+            }
+            try {
+                if (path->text().isEmpty()) throw std::invalid_argument("Choose an existing destination directory.");
+                plan = planBatchExport(*session, photos, nativePath(path->text()),
+                    { quality->value(), edge->value() },
+                    naming->currentIndex() ? BatchExportNaming::RollFrame
+                                           : BatchExportNaming::SourceBasename,
+                    collisions->currentIndex() ? BatchExportCollision::Suffix
+                                               : BatchExportCollision::Skip);
+                int eligible = 0;
+                for (const auto& item : plan->items) {
+                    QString identity = QString::fromStdString(item.photo.toString());
+                    if (item.variant)
+                        identity += QStringLiteral(" / ")
+                            + QString::fromStdString(item.variant->key.id.toString());
+                    auto* row = new QTreeWidgetItem(rows,
+                        { identity, displayPath(item.destination.filename()),
+                            item.issue.isEmpty()
+                                ? (item.disambiguated ? tr("Renamed — verification pending")
+                                                      : tr("Verification pending"))
+                                : item.issue });
+                    QStringList revisions;
+                    for (const auto& source : item.sources)
+                        revisions.append(displayPath(source.asset.path())
+                            + QStringLiteral(" SHA-256 ")
+                            + QString::fromStdString(
+                                source.asset.fingerprint().contentHash.toHex()));
+                    row->setToolTip(0, revisions.join(QLatin1Char('\n')));
+                    if (item.issue.isEmpty())
+                        ++eligible;
+                }
+                summary->setText(
+                    tr("%1 planned exports, %2 skipped. Sources and saved recipes will be verified "
+                       "at execution. Existing files will be preserved.")
+                        .arg(eligible)
+                        .arg(int(plan->items.size()) - eligible));
+                apply->setEnabled(eligible > 0);
+            }
+            catch (const std::exception& error) {
+                summary->setText(QString::fromUtf8(error.what()));
+            }
+        };
+        connect(naming, qOverload<int>(&QComboBox::currentIndexChanged), &review,
+            [&](int) { refresh(); });
+        connect(collisions, qOverload<int>(&QComboBox::currentIndexChanged), &review,
+            [&](int) { refresh(); });
+        connect(quality, qOverload<int>(&QSpinBox::valueChanged), &review, [&](int) { refresh(); });
+        connect(edge, qOverload<int>(&QSpinBox::valueChanged), &review, [&](int) { refresh(); });
+        connect(path, &QLineEdit::textChanged, &review, [&](const QString&) {
+            plan.reset();
+            rows->clear();
+            apply->setEnabled(false);
+            summary->setText(tr("Review destination after finishing entry."));
+        });
+        connect(path, &QLineEdit::editingFinished, &review, [&] { if (!plan) refresh(); });
+        connect(browse, &QPushButton::clicked, &review, [&] {
+            const auto chosen = QFileDialog::getExistingDirectory(&review, tr("Batch JPEG destination"), path->text());
+            if (!chosen.isEmpty()) { path->setText(chosen); refresh(); }
+        });
+        refresh();
+        if (review.exec() != QDialog::Accepted || library_.get() != session
+            || !editTransferAvailable() || !plan
+            || std::none_of(plan->items.begin(), plan->items.end(), [](const BatchExportItem& item) { return item.issue.isEmpty(); }))
+            return;
+
+        // Give the sequential export worker exclusive access to large developed rasters.
+        batchExportCancel_ = std::make_shared<std::atomic<bool>>(false);
+        const auto cancel = batchExportCancel_;
+        thumbnailDelegate_->setExportPaused(true);
+        previewLoader_->clear();
+        preview_.reset();
+        photoPreview_->showPreview({}, tr("Batch export in progress"));
+        photoHistogram_->showHistogram({});
+        struct BatchProgress final {
+            std::atomic<int> processed { 0 };
+            std::vector<BatchExportItemResult> results;
+            QString failure;
+        };
+        const auto state = std::make_shared<BatchProgress>();
+        const int total = int(plan->items.size());
+        auto* progressDialog = new QDialog(this);
+        progressDialog->setObjectName(QStringLiteral("batchExportProgress"));
+        progressDialog->setWindowTitle(tr("Batch JPEG Export"));
+        progressDialog->setWindowModality(Qt::WindowModal);
+        auto* progressLayout = new QVBoxLayout(progressDialog);
+        auto* progressLabel
+            = new QLabel(tr("Waiting for current render work to finish…"), progressDialog);
+        auto* bar = new QProgressBar(progressDialog);
+        bar->setRange(0, total);
+        auto* cancelButton = new QPushButton(tr("Cancel"), progressDialog);
+        progressLayout->addWidget(progressLabel);
+        progressLayout->addWidget(bar);
+        progressLayout->addWidget(cancelButton);
+        auto* worker = QThread::create([plan = std::move(*plan), cancel, state] {
+            try {
+                state->results = executeBatchExport(
+                    plan, [cancel] { return cancel->load(); },
+                    [state](const BatchExportItemResult&) { ++state->processed; });
+            }
+            catch (const std::exception& error) {
+                state->failure = QString::fromUtf8(error.what());
+            }
+        });
+        worker->setParent(this);
+        exportWorker_ = worker;
+        const auto stop = [cancel, worker, cancelButton, progressLabel] {
+            cancel->store(true);
+            worker->requestInterruption();
+            cancelButton->setEnabled(false);
+            progressLabel->setText(QObject::tr("Cancelling at a safe point…"));
+        };
+        connect(cancelButton, &QPushButton::clicked, progressDialog, stop);
+        connect(progressDialog, &QDialog::rejected, this, stop);
+        auto* progressTimer = new QTimer(progressDialog);
+        progressTimer->setInterval(40);
+        connect(progressTimer, &QTimer::timeout, this, [=] {
+            if (!worker->isRunning() && state->processed.load() == 0 && !previewLoader_->loading()
+                && !thumbnailDelegate_->sourceThumbnailWorkActive()
+                && !thumbnailDelegate_->editedThumbnailWorkActive()) {
+                if (!worker->isFinished())
+                    worker->start();
+            }
+            bar->setValue(state->processed.load());
+            if (worker->isRunning() && !cancel->load())
+                progressLabel->setText(
+                    tr("%1 of %2 Photos processed").arg(state->processed.load()).arg(total));
+        });
+        connect(worker, &QThread::finished, this, [=] {
+            progressTimer->stop();
+            worker->wait();
+            exportWorker_ = nullptr;
+            batchExportCancel_.reset();
+            worker->deleteLater();
+            progressDialog->hide();
+            progressDialog->deleteLater();
+            thumbnailDelegate_->setExportPaused(false);
+            if (!closeWhenIdle_)
+                showPhotoDetails(photoList_->currentIndex());
+            updateImportControls();
+            int exported = 0, skipped = 0, failed = 0, cancelledCount = 0;
+            QStringList details;
+            for (const auto& result : state->results) {
+                QString status;
+                switch (result.status) {
+                case BatchExportStatus::Exported:
+                    ++exported;
+                    status = tr("Exported");
+                    break;
+                case BatchExportStatus::Skipped:
+                    ++skipped;
+                    status = tr("Skipped");
+                    break;
+                case BatchExportStatus::Failed:
+                    ++failed;
+                    status = tr("Failed");
+                    break;
+                case BatchExportStatus::Cancelled:
+                    ++cancelledCount;
+                    status = tr("Cancelled");
+                    break;
+                }
+                const auto name = result.destination.empty()
+                    ? QString::fromStdString(result.photo.toString())
+                    : displayPath(result.destination);
+                details.append(status + QStringLiteral(": ") + name
+                    + (result.detail.isEmpty() ? QString {}
+                                               : QStringLiteral(" — ") + result.detail));
+            }
+            if (!state->failure.isEmpty())
+                details.append(state->failure);
+            failed += total - exported - skipped - failed - cancelledCount;
+            const auto message = tr("Exported %1, skipped %2, failed %3, cancelled %4.")
+                                     .arg(exported)
+                                     .arg(skipped)
+                                     .arg(failed)
+                                     .arg(cancelledCount);
+            statusBar()->showMessage(message, 10000);
+            if (!closeWhenIdle_) {
+                QMessageBox report(QMessageBox::Information, tr("Batch JPEG Export"), message,
+                    QMessageBox::Ok, this);
+                report.setDetailedText(details.join(QLatin1Char('\n')));
+                report.exec();
+            }
+            closeIfReady();
+        });
+        updateImportControls();
+        progressDialog->show();
+        progressTimer->start();
     }
 
     void MainWindow::chooseJpegExport()

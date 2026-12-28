@@ -32,4 +32,9 @@ namespace afterimage::frontend {
         JpegExportOptions options = {},
         const std::shared_ptr<const imaging::RawLinearImage>& approvedRaw = {});
 
+    // Batch export obtains a fresh verified canonical decode instead of a UI preview.
+    [[nodiscard]] JpegExportResult exportDecodedPhotoJpeg(PhotoPreviewResult decoded,
+        const std::filesystem::path& destination, JpegExportOptions options,
+        const std::function<void()>& beforePublication);
+
 } // namespace afterimage::frontend

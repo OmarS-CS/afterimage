@@ -3,6 +3,7 @@
 #include "frontend/catalog_photo_model.hpp"
 #include "frontend/edited_thumbnail.hpp"
 #include "frontend/export_file.hpp"
+#include "frontend/batch_export.hpp"
 #include "frontend/photo_preview.hpp"
 #include "frontend/photo_edit.hpp"
 #include "frontend/photo_histogram_view.hpp"
@@ -41,6 +42,7 @@
 #include <QElapsedTimer>
 #include <QDoubleSpinBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -3942,6 +3944,440 @@ namespace {
         return 0;
     }
 
+    void checkBatchJpegExport(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        const auto catalog = root.filePath("batch-export.db");
+        const auto destination = root.filePath("batch-export-output");
+        const auto individual = root.filePath("batch-export-reference");
+        const auto guiOutput = root.filePath("batch-export-gui");
+        check(QDir().mkpath(destination) && QDir().mkpath(individual) && QDir().mkpath(guiOutput),
+            "Batch export directories unavailable.");
+        auto library = LibrarySession::create(nativePath(catalog));
+        std::vector<std::filesystem::path> files;
+        for (int i = 0; i < 35; ++i) {
+            QString path = root.filePath(QStringLiteral("batch-frame-%1.jpg").arg(i));
+            if (i < 2) {
+                const auto folder = root.filePath(QStringLiteral("batch-source-%1").arg(i));
+                check(QDir().mkpath(folder),
+                    "Could not create duplicate-basename fixture directory.");
+                path = QDir(folder).filePath(
+                    i ? QStringLiteral("shared.JPG") : QStringLiteral("Shared.jpg"));
+            }
+            QImage image(97, 67, QImage::Format_RGB888);
+            image.fill(QColor(210, 160, 95));
+            for (int y = 16; y < image.height(); ++y)
+                for (int x = 16; x < image.width(); ++x)
+                    image.setPixelColor(x, y, QColor(35 + x + i, 30 + y, 25 + (x + y) % 60));
+            check(image.save(path, "JPEG", 100), "Could not create batch JPEG fixture.");
+            files.push_back(nativePath(path));
+        }
+        const auto rawPath = root.filePath("batch-camera.dng");
+        writeFixture(rawPath, makeRawPreviewFixture(true));
+        files.push_back(nativePath(rawPath));
+        const auto imported = library->importPlan(library->previewImport(files));
+        check(imported.imported.size() == 36, "36-frame batch import failed.");
+        const auto roll
+            = library->createFilmRoll({ u8"Caf\u00e9 / roll", "Test film", "35 mm", 400, {} });
+        std::vector<PhotoId> photos;
+        std::vector<FrameAssignment> frames;
+        for (const auto& entry : imported.imported) {
+            const auto photo = entry.result.photoId;
+            photos.push_back(photo);
+            frames.push_back({ photo, {}, int(photos.size()) });
+        }
+        library->assignFilmRoll(roll.id, photos, false);
+        library->setFilmRollFrames(roll.id, frames);
+        const auto editablePhoto
+            = std::find_if(photos.begin(), photos.end(), [&](const PhotoId& photo) {
+                  return classifyPhotoFile(library->assetsForPhoto(photo).front().path())
+                      == PhotoFileType::Jpeg;
+              });
+        check(editablePhoto != photos.end(), "Batch JPEG source missing.");
+        const auto edited = library->variantsForPhoto(*editablePhoto).front();
+        const auto editedAssets = library->assetsForPhoto(edited.key.photoId);
+        auto decoded = readPhotoForExport(editedAssets, edited.recipe, edited.source);
+        check(decoded.source && decoded.hasManagedRgb(), "Batch negative source unavailable.");
+        const auto size = decoded.fullRasterSize();
+        auto recipe = edited.recipe;
+        const CropEdges patch { 0, 0, 4, 4 };
+        recipe.negative.emplace(NegativeMode::Color, sampleFilmBase(decoded, patch),
+            FilmNegative::Stops { 0, 1000, 2000 }, FilmNegative::Stops { 30000, 40000, 50000 },
+            patch, size.width(), size.height(), decoded.source->asset, decoded.source->contentHash,
+            edited.source,
+            negativeProfileKey(decoded.source->inputProfile, bool(decoded.rawRaster)));
+        recipe.crop = Crop::forSource({ 4, 4, size.width() - 3, size.height() - 5 }, size.width(),
+            size.height(), decoded.source->asset, decoded.source->contentHash, edited.source);
+        recipe.rotation = UserRotation::Clockwise90;
+        recipe.straightening = StraighteningAngle(123);
+        recipe.exposure = ExposureAdjustment(3);
+        library->setVariantRecipe(edited.key.id, recipe);
+        const auto virtualCopy = library->createVirtualCopy(edited.key.id);
+        auto copyRecipe = recipe;
+        copyRecipe.exposure = ExposureAdjustment(-8);
+        library->setVariantRecipe(virtualCopy.key.id, copyRecipe);
+        decoded = {};
+        check(safeExportBasename(QStringLiteral("CON.txt")) == QStringLiteral("_CON.txt")
+                && safeExportBasename(QStringLiteral("../a:b ")) == QStringLiteral(".._a_b")
+                && safeExportBasename(QStringLiteral("Caf\u00e9")) == QStringLiteral("Caf\u00e9"),
+            "Portable filename sanitation failed.");
+        const JpegExportOptions options { 91, 80 };
+        QElapsedTimer timer;
+        timer.start();
+        const auto plan = planBatchExport(*library, photos, nativePath(destination), options,
+            BatchExportNaming::RollFrame, BatchExportCollision::Skip);
+        const auto planningMs = timer.nsecsElapsed() / 1000000.0;
+        check(plan.items.size() == 36
+                && std::all_of(plan.items.begin(), plan.items.end(),
+                    [](const auto& item) {
+                        return item.issue.isEmpty() && item.variant && item.variant->isDefault();
+                    }),
+            "Valid roll plan incorrectly skipped a target.");
+        for (const auto& target : plan.items) {
+            const auto frame = library->filmRollMember(target.photo)->frame;
+            const auto expectedName
+                = QStringLiteral("Caf\u00e9 _ roll-%1.jpg").arg(*frame, 3, 10, QLatin1Char('0'));
+            if (displayPath(target.destination.filename()) != expectedName)
+                std::cout
+                    << "Expected roll name " << expectedName.toUtf8().toHex().toStdString()
+                    << " actual "
+                    << displayPath(target.destination.filename()).toUtf8().toHex().toStdString()
+                    << '\n';
+            check(displayPath(target.destination.filename()) == expectedName,
+                "Roll frame filename did not preserve Unicode and numbering.");
+        }
+        const auto basenamePlan = planBatchExport(*library, photos, nativePath(individual), options,
+            BatchExportNaming::SourceBasename, BatchExportCollision::Skip);
+        check(std::count_if(basenamePlan.items.begin(), basenamePlan.items.end(),
+                  [](const auto& item) { return !item.issue.isEmpty(); })
+                == 1,
+            "Case-equivalent planned basename collision was not detected.");
+        const auto basenameSuffix = planBatchExport(*library, photos, nativePath(individual),
+            options, BatchExportNaming::SourceBasename, BatchExportCollision::Suffix);
+        check(std::count_if(basenameSuffix.items.begin(), basenameSuffix.items.end(),
+                  [](const auto& item) { return item.disambiguated; })
+                == 1,
+            "Planned basename collision was not disambiguated.");
+        const auto sourceFolder = planBatchExport(*library, photos, nativePath(root.path()),
+            options, BatchExportNaming::SourceBasename, BatchExportCollision::Skip);
+        check(std::count_if(sourceFolder.items.begin(), sourceFolder.items.end(),
+                  [](const auto& item) { return !item.issue.isEmpty(); })
+                >= 33,
+            "Existing original JPEG paths were not reserved.");
+        timer.restart();
+        const auto results = executeBatchExport(plan);
+        const auto exportMs = timer.nsecsElapsed() / 1000000.0;
+        for (const auto& item : results)
+            if (item.status != BatchExportStatus::Exported)
+                std::cout << "Batch failure: " << item.detail.toStdString() << '\n';
+        check(results.size() == 36
+                && std::all_of(results.begin(), results.end(),
+                    [](const auto& item) { return item.status == BatchExportStatus::Exported; }),
+            "36-frame batch failed.");
+        std::cout << "Batch export 36 mixed synthetic frames: plan " << planningMs << " ms, export "
+                  << exportMs << " ms, process peak working set " << peakWorkingSetMiB()
+                  << " MiB\n";
+        for (const auto& target : plan.items) {
+            const auto reference = nativePath(individual) / target.destination.filename();
+            auto source
+                = readPhotoForExport(target.assets, target.variant->recipe, target.variant->source);
+            check(source.source
+                    && exportPhotoJpeg(target.assets, target.variant->recipe, *source.source,
+                           reference, options, source.rawRaster)
+                        == JpegExportResult::Published,
+                "Individual reference JPEG export failed.");
+            check(
+                readFixture(displayPath(reference)) == readFixture(displayPath(target.destination)),
+                "Batch and individual JPEG bytes differ.");
+            check(readJpegProfile(displayPath(target.destination)).bytes
+                    == afterimage::imaging::canonicalSrgbProfile(),
+                "Batch output lost pinned ICC.");
+        }
+        const auto skipped = planBatchExport(*library, photos, nativePath(destination), options,
+            BatchExportNaming::RollFrame, BatchExportCollision::Skip);
+        check(std::all_of(skipped.items.begin(), skipped.items.end(),
+                  [](const auto& item) { return !item.issue.isEmpty(); }),
+            "Occupied exports were not skipped.");
+        const auto suffix = planBatchExport(*library, photos, nativePath(destination), options,
+            BatchExportNaming::RollFrame, BatchExportCollision::Suffix);
+        const auto suffixAgain = planBatchExport(*library, photos, nativePath(destination), options,
+            BatchExportNaming::RollFrame, BatchExportCollision::Suffix);
+        for (std::size_t i = 0; i < suffix.items.size(); ++i)
+            check(suffix.items[i].disambiguated
+                    && suffix.items[i].destination == suffixAgain.items[i].destination,
+                "Suffix allocation is nondeterministic.");
+        writeFixture(displayPath(suffix.items[0].destination), "new occupant");
+        auto staleRecipe = suffix.items[1].variant->recipe;
+        staleRecipe.exposure = ExposureAdjustment(-17);
+        library->setVariantRecipe(suffix.items[1].variant->key.id, staleRecipe);
+        const auto staleSource = suffix.items[2].sources.front().asset.path();
+        const auto originalBytes = readFixture(displayPath(staleSource));
+        const auto originalStamp = std::filesystem::last_write_time(staleSource);
+        auto changed = originalBytes;
+        changed[changed.size() - 1] = char(changed.at(changed.size() - 1) ^ 1);
+        writeFixture(displayPath(staleSource), changed);
+        std::filesystem::last_write_time(staleSource, originalStamp);
+        bool stop = false;
+        const auto partial = executeBatchExport(
+            suffix, [&] { return stop; },
+            [&](const auto& item) {
+                if (item.status == BatchExportStatus::Exported)
+                    stop = true;
+            });
+        check(partial[0].status == BatchExportStatus::Failed
+                && partial[1].status == BatchExportStatus::Failed
+                && partial[2].status == BatchExportStatus::Failed
+                && partial[3].status == BatchExportStatus::Exported
+                && partial[4].status == BatchExportStatus::Cancelled,
+            "Batch stale review or cancellation did not isolate per-item failures.");
+        check(readFixture(displayPath(suffix.items[0].destination)) == "new occupant",
+            "A late destination was overwritten.");
+        check(!std::filesystem::exists(suffix.items[1].destination)
+                && !std::filesystem::exists(suffix.items[2].destination),
+            "Stale source or recipe was published.");
+        writeFixture(displayPath(staleSource), originalBytes);
+        std::filesystem::last_write_time(staleSource, originalStamp);
+        library->setVariantRecipe(suffix.items[1].variant->key.id, suffix.items[1].variant->recipe);
+        for (const auto& target : plan.items)
+            for (const auto& asset : target.assets)
+                check(Sha256FileHasher {}.hashFile(asset.path()) == asset.fingerprint().contentHash,
+                    "Batch export modified a source.");
+        check(library->variant(virtualCopy.key.id).recipe == copyRecipe,
+            "Batch changed an independent Variant.");
+        const auto vanished = root.filePath("vanishing-batch-output");
+        check(QDir().mkpath(vanished), "Could not create shared failure fixture.");
+        const auto unavailable = planBatchExport(*library, photos, nativePath(vanished), options,
+            BatchExportNaming::RollFrame, BatchExportCollision::Skip);
+        check(QDir().rmdir(vanished), "Could not remove empty reviewed destination fixture.");
+        const auto failed = executeBatchExport(unavailable);
+        check(failed.size() == 36
+                && std::all_of(failed.begin(), failed.end(),
+                    [](const auto& item) { return item.status == BatchExportStatus::Failed; }),
+            "Missing shared destination did not stop exports safely.");
+        const auto latePath = nativePath(individual) / "late-publication.jpg";
+        auto lateSource = readPhotoForExport(editedAssets, recipe, edited.source);
+        bool rejected = false;
+        try {
+            (void)exportDecodedPhotoJpeg(std::move(lateSource), latePath, options,
+                [&] { writeFixture(displayPath(latePath), "late atomic occupant"); });
+        }
+        catch (const std::exception&) {
+            rejected = true;
+        }
+        check(rejected && readFixture(displayPath(latePath)) == "late atomic occupant"
+                && QDir(individual)
+                       .entryList({ ".afterimage-export-*.tmp" }, QDir::Files | QDir::Hidden)
+                       .isEmpty(),
+            "Late publication collision replaced an occupant or leaked a staging file.");
+        // Exercise the actual asynchronous Library command and event-loop progress.
+        checkSuccess(window.openCatalog(catalog), "Open batch export fixture");
+        auto* list = window.findChild<QListView*>("photoList");
+        auto* action = window.findChild<QAction*>("batchJpegExport");
+        check(list && action, "Batch Library action unavailable.");
+        list->selectionModel()->clearSelection();
+        for(int row=0;row<list->model()->rowCount();++row)
+            list->selectionModel()->select(list->model()->index(row, 0), QItemSelectionModel::Select);
+        QTimer ui;
+        ui.setInterval(15);
+        int stage = 0, pulses = 0;
+        QElapsedTimer uiClock; uiClock.start();
+        qint64 lastPulse=0, maximumGap=0, acceptedAt=0;
+        QObject::connect(&ui, &QTimer::timeout, &window, [&] {
+            auto* modal = QApplication::activeModalWidget();
+            if (stage == 0 && modal && modal->objectName() == "batchExportReview") {
+                auto* destination=modal->findChild<QLineEdit*>("batchExportDestination");
+                if(destination) { destination->setText(guiOutput); QMetaObject::invokeMethod(destination,"editingFinished",Qt::DirectConnection); }
+                if(auto* naming=modal->findChild<QComboBox*>("batchExportNaming")) naming->setCurrentIndex(1);
+                auto* box = modal->findChild<QDialogButtonBox*>();
+                auto* apply = box ? box->button(QDialogButtonBox::Apply) : nullptr;
+                const bool correctDestination=destination && nativePath(destination->text())==nativePath(guiOutput);
+                if (apply && apply->isEnabled() && correctDestination) {
+                    stage = 2;
+                    acceptedAt=lastPulse=uiClock.elapsed();
+                    apply->click();
+                } else {
+                    for (const auto* label : modal->findChildren<QLabel*>()) std::cout << "Review: " << label->text().toStdString() << '\n';
+                    stage = -1;
+                    qobject_cast<QDialog*>(modal)->reject();
+                }
+            }
+            else if (stage == 2) {
+                const auto now=uiClock.elapsed();
+                maximumGap=std::max(maximumGap,now-lastPulse);
+                lastPulse=now;
+                ++pulses;
+                if (auto* report = qobject_cast<QMessageBox*>(modal)) {
+                    report->accept();
+                    stage = 3;
+                }
+            }
+        });
+        ui.start();
+        action->trigger();
+        check(stage != -1,"Review did not contain an eligible target for the chosen directory.");
+        try {
+            waitFor([&] { return stage == 3; }, "Batch export UI did not complete.", 20000);
+        }
+        catch (...) {
+            std::cout << "Batch UI stage=" << stage << " pulses=" << pulses
+                      << " output=" << QDir(guiOutput).entryList({ "*.jpg" }, QDir::Files).size()
+                      << " status=" << window.statusBar()->currentMessage().toStdString()
+                      << " active modal="
+                      << (QApplication::activeModalWidget()
+                                 ? QApplication::activeModalWidget()->objectName().toStdString()
+                                 : "none")
+                      << '\n';
+            throw;
+        }
+        ui.stop();
+        check(QDir(guiOutput).entryList({ "*.jpg" }, QDir::Files).size() == 36 && pulses > 0,
+            "Batch worker did not publish all selected Photos or deliver UI events.");
+        std::cout << "Batch export UI 36 frames: " << uiClock.elapsed()-acceptedAt << " ms, " << pulses
+                  << " progress ticks, max event-loop gap " << maximumGap << " ms\n";
+        window.closeCatalog();
+    }
+
+    void studyBatchJpegExport(const QString& jpeg, const QString& raw)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        QTemporaryDir root;
+        check(root.isValid(), "Could not create batch study directory.");
+        const auto output = root.filePath("output");
+        check(QDir().mkpath(output), "Could not create batch study output.");
+        auto library = LibrarySession::create(nativePath(root.filePath("study.db")));
+        const auto imported
+            = library->importPlan(library->previewImport({ nativePath(jpeg), nativePath(raw) }));
+        check(imported.imported.size() == 2, "Real batch study import failed.");
+        std::vector<PhotoId> photos;
+        for (const auto& entry : imported.imported) {
+            const auto photo = entry.result.photoId;
+            photos.push_back(photo);
+            const auto variant = library->variantsForPhoto(photo).front();
+            const auto assets = library->assetsForPhoto(photo);
+            auto recipe = variant.recipe;
+            recipe.exposure = ExposureAdjustment(3);
+            recipe.highlightsShadows = HighlightsShadows(-10, 15);
+            if (assets.front().fingerprint().contentHash.toHex()
+                == "81c418e851728447c4a7ba1945c1bb6fb9335b84d47828183271f304b062a526") {
+                auto decoded = readPhotoForExport(assets, recipe, variant.source);
+                check(
+                    decoded.source && decoded.hasManagedRgb(), "Real negative source unavailable.");
+                const auto size = decoded.fullRasterSize();
+                const CropEdges patch { 1770, 1450, 1790, 1550 };
+                recipe.negative.emplace(NegativeMode::Color, sampleFilmBase(decoded, patch),
+                    FilmNegative::Stops { -944, 482, 377 },
+                    FilmNegative::Stops { 26222, 40825, 79930 }, patch, size.width(), size.height(),
+                    decoded.source->asset, decoded.source->contentHash, variant.source,
+                    negativeProfileKey(decoded.source->inputProfile, false));
+                recipe.crop
+                    = Crop::forSource({ 1825, 1165, 3585, 2315 }, size.width(), size.height(),
+                        decoded.source->asset, decoded.source->contentHash, variant.source);
+            }
+            library->setVariantRecipe(variant.key.id, recipe);
+        }
+        QElapsedTimer timer;
+        timer.start();
+        const auto plan = planBatchExport(*library, photos, nativePath(output), {},
+            BatchExportNaming::SourceBasename, BatchExportCollision::Skip);
+        std::cout << "Real mixed batch review " << timer.nsecsElapsed() / 1000000.0 << " ms\n";
+        timer.restart();
+        qint64 previous = 0;
+        const auto results = executeBatchExport(plan, {}, [&](const auto& item) {
+            const auto now = timer.nsecsElapsed();
+            std::cout << "Real batch " << displayPath(item.destination.filename()).toStdString()
+                      << " " << (now - previous) / 1000000.0 << " ms, peak working set "
+                      << peakWorkingSetMiB() << " MiB, outcome " << int(item.status) << " "
+                      << item.detail.toStdString() << '\n';
+            previous = now;
+        });
+        check(results.size() == 2
+                && std::all_of(results.begin(), results.end(),
+                    [](const auto& item) { return item.status == BatchExportStatus::Exported; }),
+            "Real mixed batch export failed.");
+        for (const auto& item : plan.items)
+            for (const auto& asset : item.assets)
+                check(Sha256FileHasher {}.hashFile(asset.path()) == asset.fingerprint().contentHash,
+                    "Real batch source changed.");
+        const auto referenceDirectory = root.filePath("reference");
+        check(QDir().mkpath(referenceDirectory),"Could not create real reference directory.");
+        for (const auto& item : plan.items) {
+            auto decoded=readPhotoForExport(item.assets,item.variant->recipe,item.variant->source);
+            const auto reference=nativePath(referenceDirectory)/item.destination.filename();
+            check(decoded.source && exportPhotoJpeg(item.assets,item.variant->recipe,*decoded.source,reference,{},decoded.rawRaster)==JpegExportResult::Published,
+                "Real individual reference export failed.");
+            check(readFixture(displayPath(reference))==readFixture(displayPath(item.destination)),"Real batch export differs from individual export.");
+            const auto dimensions=QImageReader(displayPath(item.destination)).size();
+            std::cout<<"Real batch reference match "<<displayPath(item.destination.filename()).toStdString()<<" "<<dimensions.width()<<"x"<<dimensions.height()<<'\n';
+        }
+    }
+
+    void studyBatchRollExport(const QString& sourceDirectory)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        QTemporaryDir root;
+        check(root.isValid(), "Could not create real roll study directory.");
+        const auto output=root.filePath("output");
+        check(QDir().mkpath(output),"Could not prepare roll output.");
+        const QDir directory(sourceDirectory);
+        std::vector<std::filesystem::path> files;
+        for (const auto& name:directory.entryList({"*.jpg","*.jpeg","*.JPG","*.JPEG"},QDir::Files,QDir::Name))
+            files.push_back(nativePath(directory.absoluteFilePath(name)));
+        check(files.size()==36,"Real roll study requires 36 distinct JPEG files.");
+        auto library=LibrarySession::create(nativePath(root.filePath("roll-study.db")));
+        const auto imported=library->importPlan(library->previewImport(files));
+        check(imported.imported.size()==36,"Real roll study did not import 36 distinct Photos.");
+        std::vector<std::pair<std::filesystem::path,PhotoId>> ordered;
+        for (const auto& entry:imported.imported) {
+            const auto photo=entry.result.photoId;
+            const auto variant=library->variantsForPhoto(photo).front();
+            auto recipe=variant.recipe;
+            recipe.exposure=ExposureAdjustment(3);
+            recipe.highlightsShadows=HighlightsShadows(-10,15);
+            library->setVariantRecipe(variant.key.id,recipe);
+            ordered.emplace_back(library->assetsForPhoto(photo).front().path(),photo);
+        }
+        std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+        std::vector<PhotoId> photos;
+        std::vector<FrameAssignment> frames;
+        for(const auto& entry:ordered){photos.push_back(entry.second);frames.push_back({entry.second,{},int(photos.size())});}
+        const auto roll=library->createFilmRoll({"Qualification roll",{},{},{},{}});
+        library->assignFilmRoll(roll.id,photos,false);
+        library->setFilmRollFrames(roll.id,frames);
+        QElapsedTimer timer; timer.start();
+        const auto plan=planBatchExport(*library,photos,nativePath(output),{},BatchExportNaming::RollFrame,BatchExportCollision::Skip);
+        const auto planMs=timer.nsecsElapsed()/1000000.0;
+        std::vector<BatchExportItemResult> results;
+        std::vector<double> serviceMs;
+        std::exception_ptr failure;
+        QEventLoop loop;
+        QTimer heartbeat; heartbeat.setInterval(15);
+        qint64 lastPulse=0, maximumGap=0;
+        int pulses=0;
+        QObject::connect(&heartbeat,&QTimer::timeout,&loop,[&]{const auto now=timer.elapsed();maximumGap=std::max(maximumGap,now-lastPulse);lastPulse=now;++pulses;});
+        auto worker=std::unique_ptr<QThread>(QThread::create([&]{
+            try {
+                qint64 last=0;
+                results=executeBatchExport(plan,{},[&](const auto&){const auto now=timer.nsecsElapsed();serviceMs.push_back((now-last)/1000000.0);last=now;});
+            }catch(...){failure=std::current_exception();}
+        }));
+        QObject::connect(worker.get(),&QThread::finished,&loop,&QEventLoop::quit);
+        timer.restart();heartbeat.start();worker->start();loop.exec();worker->wait();heartbeat.stop();
+        const auto total=timer.elapsed();
+        if(failure)std::rethrow_exception(failure);
+        for(const auto& result:results)if(result.status!=BatchExportStatus::Exported)
+            std::cout<<"Real roll item "<<int(result.status)<<" "<<result.detail.toStdString()<<'\n';
+        check(results.size()==36 && std::all_of(results.begin(),results.end(),[](const auto& item){return item.status==BatchExportStatus::Exported;}),"Real roll did not export all 36 frames.");
+        std::sort(serviceMs.begin(),serviceMs.end());
+        std::cout<<"Real roll 36 native JPEGs: review "<<planMs<<" ms, total "<<total<<" ms, item median "
+            <<(serviceMs[17]+serviceMs[18])/2<<" ms, p95 "<<serviceMs[34]<<" ms, worst "<<serviceMs.back()
+            <<" ms, peak working set "<<peakWorkingSetMiB()<<" MiB, event pulses "<<pulses<<", max gap "<<maximumGap<<" ms\n";
+        for(const auto& item:plan.items)for(const auto& asset:item.assets)
+            check(Sha256FileHasher{}.hashFile(asset.path())==asset.fingerprint().contentHash,"Real roll source changed.");
+    }
+
     void checkFilmNegativeProduction(const QTemporaryDir& root)
     {
         using namespace afterimage;
@@ -7318,6 +7754,22 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
+        if(argc==3 && command=="--batch-export-roll-study") {
+            studyBatchRollExport(QString::fromLocal8Bit(argv[2]));
+            return 0;
+        }
+        if (argc==4 && command=="--batch-export-study") {
+            studyBatchJpegExport(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]));
+            return 0;
+        }
+        if (argc==2 && command=="--batch-export-check") {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(),"Could not create batch export fixtures.");
+            afterimage::frontend::MainWindow window;
+            window.show();
+            checkBatchJpegExport(window,fixtures);
+            return 0;
+        }
         if(argc==2 && command=="--film-roll-check") {
             QTemporaryDir fixtures;
             check(fixtures.isValid(),"Could not create film roll fixtures.");
@@ -7515,6 +7967,7 @@ int main(int argc, char** argv)
         checkAssetMetadata(window, root);
         checkManualCollections(window, root);
         checkManualFilmRolls(window, root);
+        checkBatchJpegExport(window, root);
         checkBatchMetadata(window, root);
         checkImportPreview(window, root, first);
         checkImportExecution(window, root, second);

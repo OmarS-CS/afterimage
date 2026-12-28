@@ -19,16 +19,16 @@ namespace afterimage::frontend {
             / (".afterimage-export-" + Uuid::generate().toString() + ".tmp");
         QFile file { displayPath(temporary) };
         if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-            throw std::runtime_error(file.errorString().toUtf8().constData());
+            throw ExportDestinationError(file.errorString().toUtf8().constData());
         }
         try {
             encode(file);
             if (!file.flush()) {
-                throw std::runtime_error(file.errorString().toUtf8().constData());
+                throw ExportDestinationError(file.errorString().toUtf8().constData());
             }
             file.close();
             if (file.error() != QFileDevice::NoError) {
-                throw std::runtime_error(file.errorString().toUtf8().constData());
+                throw ExportDestinationError(file.errorString().toUtf8().constData());
             }
             validate(file.fileName());
             if (QThread::currentThread()->isInterruptionRequested()) {
@@ -37,6 +37,7 @@ namespace afterimage::frontend {
             publishFileNoReplace(temporary, destination);
         }
         catch (const std::exception& failure) {
+            const bool writeFailed = file.error() != QFileDevice::NoError;
             file.close();
             std::error_code error;
             std::filesystem::remove(temporary, error);
@@ -48,6 +49,7 @@ namespace afterimage::frontend {
                         .toUtf8()
                         .constData());
             }
+            if (writeFailed) throw ExportDestinationError(failure.what());
             throw;
         }
     }

@@ -151,6 +151,7 @@ namespace afterimage::frontend {
         bool discardActive { false };
         bool grid { false };
         bool editedEnabled { true };
+        bool exportPaused { false };
         std::filesystem::path catalogFile;
         QCache<QString, CachedEditedThumbnail> editedCache { editedThumbnailMemoryEntries };
         ThumbnailCache editedPersistent { defaultEditedThumbnailCache() };
@@ -341,6 +342,17 @@ namespace afterimage::frontend {
         view_.viewport()->update();
     }
 
+    void ThumbnailDelegate::setExportPaused(bool paused)
+    {
+        state_->exportPaused = paused;
+        if (paused) {
+            clearRequests();
+            clearEditedRequests();
+            if (state_->activeEdited) state_->activeEdited->requestInterruption();
+        }
+        view_.viewport()->update();
+    }
+
     void ThumbnailDelegate::invalidateEditedThumbnail(const PhotoId& photo)
     {
         const auto id = photoKey(photo);
@@ -502,6 +514,7 @@ namespace afterimage::frontend {
 
     void ThumbnailDelegate::queueThumbnail(const QModelIndex& index) const
     {
+        if (state_->exportPaused) return;
         const int row = index.row();
         if (const auto* cached = state_->cache.object(row);
             cached && state_->clock.elapsed() - cached->checkedAt < refreshMs) {
@@ -555,7 +568,7 @@ namespace afterimage::frontend {
 
     void ThumbnailDelegate::startPending()
     {
-        if (state_->active || state_->pending.empty()) {
+        if (state_->exportPaused || state_->active || state_->pending.empty()) {
             return;
         }
         auto request = std::move(state_->pending.front());
@@ -693,7 +706,7 @@ namespace afterimage::frontend {
 
     void ThumbnailDelegate::queueEditedThumbnail(const QModelIndex& index) const
     {
-        if (!state_->editedEnabled || !view_.isVisible() || state_->catalogFile.empty()
+        if (state_->exportPaused || !state_->editedEnabled || !view_.isVisible() || state_->catalogFile.empty()
             || !state_->cache.contains(index.row()))
             return;
         const auto* row = model_.photoAt(index);
@@ -719,7 +732,7 @@ namespace afterimage::frontend {
 
     void ThumbnailDelegate::startEditedPending()
     {
-        if (state_->activeEdited)
+        if (state_->exportPaused || state_->activeEdited)
             return;
         auto& pending = state_->editedPending;
         std::optional<EditedRequest> visible;

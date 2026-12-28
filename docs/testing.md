@@ -638,3 +638,22 @@ The approved standard validation retains all supported platforms. Ubuntu Release
 | Windows Debug x64 and x86, Ubuntu Debug, Windows 7 SP1 | Deferred to milestone/release qualification under the standard policy |
 
 The Windows Release standard suites passed in full. Ubuntu qualification for the new path is still outstanding. The full supported matrix remains mandatory for M3/M4 integration and release qualification.
+
+## Batch JPEG Export v1
+
+The opt-in Qt `--batch-export-check` fixture is also part of the full CatalogLifecycle test. It imports a 36-frame roll with 35 distinguishable JPEGs and a native Bayer DNG, exercises a source-bound color negative and combined crop, straightening and rotation, and compares every batch JPEG against the corresponding individual export byte-for-byte. It checks the pinned ICC, Unicode and reserved filename handling, original-path and planned case-equivalent collision protection, deterministic suffix allocation, changed recipes, same-size/timestamp source replacement, a destination occupied after review, a missing shared directory, late publication collision and staging cleanup, partial success and cancellation, unchanged original hashes and independent virtual copies. The actual Library command reviews and exports all 36 selected default Variants, with an event-loop heartbeat during the asynchronous worker.
+
+The first focused build passed, but the Unicode fixture's narrow/native literals did not agree on MSVC v142. Explicit UTF-8 and Unicode literals corrected the fixture. The next focused runs passed the backend batch and byte comparisons but the offscreen directory chooser automation selected the catalog's parent instead of the intended temporary output. The review now accepts an editable destination and an optional Browse action, invalidating the previous plan on destination entry changes. The real review Apply button and all 36 GUI outputs passed the corrected focused run within the original test deadline. The subsequent final build adds known encoded-size checks and keeps individual export-request validation ordering intact.
+
+`--batch-export-study <jpeg> <raw>` uses the documented Ektar negative and Nikon D40 RAW fixtures with representative saved edits, native-size export and individual-reference byte comparisons. `--batch-export-roll-study <directory>` uses an existing 36-JPEG fixture and applies representative ordinary tonal edits, numbering the selected Photos by filename order. It runs the actual batch executor on a sequential worker with a Qt event-loop heartbeat, checks all source digests, and measures per-item service times, total batch time and process working-set high water. [Batch export semantics and measurements](batch-export.md)
+
+The approved standard validation uses serial Windows Release suites, two compiler jobs, and the two-logical-CPU affinity inherited from the starting validation process. No established test timeout is increased. Ubuntu Release is selected for targeted filesystem portability checks. The configured SSH target timed out on both the initial probe and the retry after the Windows suites. The platform-specific no-replace implementations are unchanged. Windows 7 SP1 and the Debug configurations remain required at milestone qualification.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 241/241 passed, 335.89 s total, 71.28 s lifecycle |
+| Windows 11 x86, MSVC v142, Release | 241/241 passed, 343.40 s total, 83.85 s lifecycle |
+| Ubuntu 24.04 x64, GCC 13, Release | Outstanding, configured SSH target timed out twice before build |
+| Windows Debug x64/x86, Ubuntu Debug, Windows 7 SP1 | Deferred to mandatory milestone/release qualification |
+
+The previous Copy/Paste and Batch Editing Ubuntu qualification remains outstanding as well. Both must be resolved before M3/M4 closure. The final Windows suites pass without regression failures or deadline extensions. The real and synthetic export study results are recorded in [Batch JPEG Export](batch-export.md#qualification-measurements).

@@ -34,6 +34,7 @@ namespace afterimage::frontend {
         void setPersistentCache(ThumbnailCache cache);
         void setEditedPersistentCache(ThumbnailCache cache);
         void setEditedEnabled(bool enabled);
+        void setExportPaused(bool paused);
         void invalidateEditedThumbnail(const PhotoId& photo);
         void setEditedRecipeSaving(const PhotoId& photo, bool saving);
         void setMonitorProfileProvider(std::unique_ptr<MonitorProfileProvider> provider);
