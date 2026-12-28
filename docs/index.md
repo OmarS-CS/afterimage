@@ -3,6 +3,8 @@
 | Topic | Guide |
 | --- | --- |
 | Approved milestone scope and MVP sequence | [Project roadmap](roadmap.md) |
+| Alpha preview installation and photographic workflows | [Alpha quick-start](alpha-quick-start.md) |
+| M3/M4 integrated workflows, package and compatibility evidence | [MVP Alpha qualification](mvp-alpha-qualification.md) |
 | Build and platform requirements | [Compatibility](compatibility.md) |
 | Windows build and packaging menu | [Developer tools](dev-tools.md) |
 | Code organization and threading | [Architecture](architecture.md) |

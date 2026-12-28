@@ -657,3 +657,19 @@ The approved standard validation uses serial Windows Release suites, two compile
 | Windows Debug x64/x86, Ubuntu Debug, Windows 7 SP1 | Deferred to mandatory milestone/release qualification |
 
 The previous Copy/Paste and Batch Editing Ubuntu qualification remains outstanding as well. Both must be resolved before M3/M4 closure. The final Windows suites pass without regression failures or deadline extensions. The real and synthetic export study results are recorded in [Batch JPEG Export](batch-export.md#qualification-measurements).
+
+## M3/M4 MVP integration and Alpha qualification
+
+The opt-in `afterimage-mvp-qualification` executable exercises the real JPEG and Nikon D40 digital workflow, real color and monochrome negatives, the 36-frame JPEG film scan roll, actual film-negative dialog positive-image paint timing, source-bound recipe transfers, individual/batch export equivalence and source preservation. It requires local fixture and roll directories and a separate new output location. It is intentionally excluded from installable archives. The full established matrix was exercised serially with two compiler jobs and host two-logical-CPU affinity. No test deadlines were increased.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 Debug | Build passed, 240/241 CTest; 220-second lifecycle wrapper timeout, direct identical lifecycle passed in 263.46 s |
+| Windows 11 x64 Release | Build passed, 241/241 CTest, 370.58 s |
+| Windows 11 x86 Debug | Build passed, 240/241 CTest; 220-second lifecycle wrapper timeout, direct identical lifecycle passed in 325.84 s |
+| Windows 11 x86 Release | Build passed, 241/241 CTest, 532.17 s |
+| Ubuntu 24.04 GCC Debug | Build passed, 242/242 CTest, 447.14 s |
+| Ubuntu 24.04 GCC Release | Build passed, 242/242 CTest, 312.33 s |
+| Windows 7 SP1 x64 | 239 backend tests, complete lifecycle, Qt native and offscreen and extracted x64 package native startup passed |
+
+The Ubuntu Debug and Release passes resolve the outstanding batch editing and batch export qualification. All three extracted Alpha packages passed the real workflow using their own Qt and LibRaw runtime. No wrapper timeout was treated as a clean test run. See the [full qualification report](mvp-alpha-qualification.md) for measurements, precise admission limitations, artifact checksums, screenshots and the remaining closure condition.
