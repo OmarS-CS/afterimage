@@ -17,6 +17,12 @@
 
 namespace afterimage {
 
+    struct VariantRecipeChange final {
+        Variant expected;
+        EditRecipe replacement;
+        std::optional<Asset> verifiedPrimary;
+    };
+
     struct PhotoMetadataContributors final {
         std::optional<Asset> raw;
         std::optional<Asset> jpeg;
@@ -136,6 +142,12 @@ namespace afterimage {
         [[nodiscard]] virtual bool setVariantRecipe(const VariantId&, const EditRecipe&)
         {
             throw std::logic_error("This catalog does not support edit variants.");
+        }
+
+        virtual void applyVariantRecipes(const std::vector<VariantRecipeChange>&,
+            const std::function<bool()>& = {})
+        {
+            throw std::logic_error("This catalog does not support batch editing.");
         }
 
         [[nodiscard]] virtual bool setVariantRawSourceMode(const VariantId&, RawSourceMode)

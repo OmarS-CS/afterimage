@@ -670,6 +670,47 @@ TEST(LibrarySessionTests, NegativeConversionPersistsAndCopiesIndependently)
     EXPECT_EQ(Sha256FileHasher{}.hashFile(file),asset.fingerprint().contentHash);
 }
 
+TEST(EditClipboardTests, NegativePasteChecksRevisionAndPersistsAtomicResult)
+{
+    TemporaryLibraryDirectory root;
+    const auto sourcePath = root.path / "one.jpg", targetPath = root.path / "two.jpg";
+    const auto catalog = root.path / "catalog.db";
+    writeFile(sourcePath, "negative one");
+    writeFile(targetPath, "negative two");
+    auto library = LibrarySession::create(catalog);
+    const auto imported = library->importPlan(library->previewImport({sourcePath, targetPath}));
+    ASSERT_EQ(imported.imported.size(), 2u);
+    std::vector<Variant> variants;
+    for (const auto& entry : imported.imported) {
+        const auto photo = entry.result.photoId;
+        const auto asset = library->assetsForPhoto(photo).front();
+        auto variant = library->variantsForPhoto(photo).front();
+        const int black = variants.empty() ? 1000 : 2000;
+        variant.recipe.negative.emplace(NegativeMode::Monochrome, FilmNegative::Base{.8,.4,.2},
+            FilmNegative::Stops{black,black,black}, FilmNegative::Stops{40000,40000,40000},
+            CropEdges{2,3,8,9},16,16,asset.id(),asset.fingerprint().contentHash,variant.source,"raw");
+        library->setVariantRecipe(variant.key.id, variant.recipe);
+        variants.push_back(variant);
+    }
+    const auto clipboard = library->copyEdits(variants[0].key.id, {false,false,false,false,false,false,false,true});
+    const auto plan = library->reviewEditPaste(clipboard, variants[1].key.id);
+    ASSERT_TRUE(plan.verifiedPrimary);
+    const auto path = plan.verifiedPrimary->path();
+    const auto stamp = std::filesystem::last_write_time(path);
+    const auto original = path == sourcePath ? "negative one" : "negative two";
+    writeFile(path, "negative bad");
+    std::filesystem::last_write_time(path, stamp);
+    EXPECT_THROW(library->applyEditPaste({plan}), std::runtime_error);
+    EXPECT_EQ(library->variant(variants[1].key.id).recipe, variants[1].recipe);
+    writeFile(path, original);
+    std::filesystem::last_write_time(path, stamp);
+    library->applyEditPaste({plan});
+    library = LibrarySession::open(catalog);
+    EXPECT_EQ(library->variant(variants[1].key.id).recipe, plan.replacement);
+    EXPECT_EQ(library->variant(variants[0].key.id).recipe, variants[0].recipe);
+    EXPECT_EQ(Sha256FileHasher{}.hashFile(path), plan.verifiedPrimary->fingerprint().contentHash);
+}
+
 TEST(LibrarySessionTests, FilmRollPersistsWithCompanionAndIndependentVariant)
 {
     TemporaryLibraryDirectory root;

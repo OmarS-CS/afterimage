@@ -110,6 +110,9 @@ namespace afterimage::frontend {
         void beginVariantPreview(const Variant& variant);
         void selectVariant();
         void createVirtualCopy();
+        void copyEdits(bool activeVariant);
+        void pasteEdits(bool activeVariant);
+        [[nodiscard]] bool editTransferAvailable() const;
         void showPhotoPreview(PhotoPreviewResult result);
         void changeRawSource(RawSourceMode mode);
         void updateEditControls();
@@ -145,6 +148,7 @@ namespace afterimage::frontend {
         void chooseAssetReplacement();
 
         std::unique_ptr<LibrarySession> library_;
+        std::optional<EditClipboard> editClipboard_;
         std::optional<PendingImport> pendingImport_;
         ImportWorker* importWorker_ { nullptr };
         QThread* relinkWorker_ { nullptr };

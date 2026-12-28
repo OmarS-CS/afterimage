@@ -623,3 +623,18 @@ The roll-specific tests exercise schema 26 migration, cascading membership clean
 | Windows 7 SP1 x64, tested Windows 11 x64 Release binaries and Qt 5.15.19 | 235 backend tests, Qt offscreen smoke and lifecycle, and native Qt smoke passed |
 
 The focused x64 Release database and Qt numbering checks passed before the matrix. All remaining host checks ran serially with two-logical-CPU affinity, and the local compiler job count remained two. The x64 Debug lifecycle initially exceeded its unchanged 220-second wrapper deadline under the restricted workload, then passed on direct offscreen execution of the same binary. The recorded x64 Release binary digests were matched before the Windows 7 deployment, and the matching guest runtime and test helper were used without a redundant host suite. The temporary SSH transport tolerance was retained for the guest runs and neither Ubuntu run required recovery. No CTest deadlines, supported platforms or dependency pins changed. The three Release roll performance measurements are in [Manual film rolls](film-rolls.md#performance-qualification).
+
+## Copy/Paste and Batch Editing v1
+
+`EditClipboardTests.*` covers independent committed snapshots, each ordinary adjustment and neutral replacement, historical compatibility rejection, negative-mode and endpoint compatibility, target film-base preservation, a same-size/same-timestamp source replacement, persistence on reopen, independent virtual copies, stale batch plans and rollback after a post-write source-state rejection. The Qt `--film-roll-check` fixture additionally exercises selecting a source Photo, reviewing and cancelling a paste, applying the copied snapshot after the source recipe changes, default-Variant targeting and requesting the edited thumbnail after paste. It participates in the complete CatalogLifecycle test. The existing `MetadataFilter.MeasuresIndexedQueryOnTenThousandPhotos` fixture measures 36- and 9,000-target review and transaction costs. [Clipboard semantics and measurements](edit-clipboard.md)
+
+The approved standard validation retains all supported platforms. Ubuntu Release was selected for additional cross-platform source-state checks. Its configured SSH target timed out before compilation, and a separate key-only connection retry also timed out. No schema, dependency, renderer or cache semantic version changes are required. The initial x64 build completed on an intermediate revision and its test run was deliberately stopped when additional source-state safeguards and regression cases were ready. The final Windows runs used two compiler jobs and serial CTest. The earlier checks inherited a four-logical-CPU affinity mask. The remaining x86 work, including the Qt lifecycle process, was verified with the restored two-logical-CPU mask. No test deadlines were increased.
+
+| Configuration | Final result |
+| --- | --- |
+| Windows 11 x64, MSVC v142, Release | 241/241 passed, 319.78 s total, 59.93 s lifecycle |
+| Windows 11 x86, MSVC v142, Release | 241/241 passed, 378.00 s total, 85.89 s lifecycle |
+| Ubuntu 24.04 x64, GCC 13, Release | Blocked before build by configured SSH connection timeout, including one retry |
+| Windows Debug x64 and x86, Ubuntu Debug, Windows 7 SP1 | Deferred to milestone/release qualification under the standard policy |
+
+The Windows Release standard suites passed in full. Ubuntu qualification for the new path is still outstanding. The full supported matrix remains mandatory for M3/M4 integration and release qualification.

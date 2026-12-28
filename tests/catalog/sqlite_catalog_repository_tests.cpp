@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "core/uuid.hpp"
+#include "core/edit_clipboard.hpp"
 #include "persistence/sqlite_catalog_repository.hpp"
 
 #include <cstdint>
@@ -56,6 +57,89 @@ TEST(SqliteCatalogRepositoryTests, PhotoRoundTrips)
     EXPECT_TRUE(loaded->favourite());
 
     EXPECT_EQ(loaded->pickState(), PickState::Picked);
+}
+
+TEST(EditClipboardTests, SelectiveSnapshotAndAtomicStaleBatch)
+{
+    SqliteCatalogRepository repo { SqliteDatabase::inMemory() };
+    const Photo source { PhotoId::generate() }, first { PhotoId::generate() }, second { PhotoId::generate() };
+    for (const auto& photo : {source, first, second}) repo.addPhotoWithAssets(photo, {makePrimaryAsset(photo.id())});
+    auto from = repo.findVariantsForPhoto(source.id()).front();
+    from.recipe.exposure = ExposureAdjustment(12);
+    from.recipe.highlightsShadows = HighlightsShadows(0, 30);
+    auto a = repo.findVariantsForPhoto(first.id()).front();
+    auto b = repo.findVariantsForPhoto(second.id()).front();
+    a.recipe.highlightsShadows = HighlightsShadows(40, 60);
+    ASSERT_TRUE(repo.setVariantRecipe(a.key.id, a.recipe));
+    const auto copy = repo.createVirtualCopy(a.key.id);
+    ASSERT_TRUE(copy);
+    const EditClipboard clipboard(from, {false, true, true, false, false, false, false, false});
+    from.recipe.exposure = ExposureAdjustment(-20);
+    auto pasted = clipboard.paste(a);
+    EXPECT_EQ(pasted.exposure.tenths(), 12);
+    EXPECT_EQ(pasted.highlightsShadows.highlights(), 0);
+    EXPECT_EQ(pasted.highlightsShadows.shadows(), 60);
+    auto historical = b;
+    historical.recipe.version = RecipeVersion::Legacy;
+    EXPECT_THROW((void)clipboard.paste(historical), std::invalid_argument);
+    const std::vector<VariantRecipeChange> plan {{a, pasted, {}}, {b, clipboard.paste(b), {}}};
+    auto intervening = b.recipe;
+    intervening.exposure = ExposureAdjustment(4);
+    ASSERT_TRUE(repo.setVariantRecipe(b.key.id, intervening));
+    EXPECT_THROW(repo.applyVariantRecipes(plan), std::runtime_error);
+    EXPECT_EQ(repo.findVariant(a.key.id)->recipe, a.recipe);
+    EXPECT_EQ(repo.findVariant(b.key.id)->recipe, intervening);
+    ASSERT_TRUE(repo.setVariantRecipe(b.key.id, b.recipe));
+    EXPECT_THROW(repo.applyVariantRecipes(plan, [] { return false; }), std::runtime_error);
+    EXPECT_EQ(repo.findVariant(a.key.id)->recipe, a.recipe);
+    EXPECT_EQ(repo.findVariant(b.key.id)->recipe, b.recipe);
+    repo.applyVariantRecipes(plan);
+    EXPECT_EQ(repo.findVariant(a.key.id)->recipe, pasted);
+    EXPECT_EQ(repo.findVariant(b.key.id)->recipe, clipboard.paste(b));
+    EXPECT_EQ(repo.findVariant(copy->key.id)->recipe, copy->recipe);
+}
+
+TEST(EditClipboardTests, NegativeEndpointsRetainTargetProvenance)
+{
+    const PhotoId photo = PhotoId::generate();
+    const auto asset = AssetId::generate();
+    const auto digest = makeFingerprint().contentHash;
+    Variant source {{photo, VariantId::generate()}, 0, {}, {}};
+    Variant target {{PhotoId::generate(), VariantId::generate()}, 0, {}, {}};
+    source.recipe.negative = FilmNegative(NegativeMode::Color, {1., 2., 3.}, {0, 1000, 2000},
+        {20000, 30000, 40000}, {0, 0, 2, 2}, 10, 10, asset, digest, source.source, "source");
+    const auto targetAsset = AssetId::generate();
+    target.recipe.negative = FilmNegative(NegativeMode::Color, {4., 5., 6.}, {0, 0, 0},
+        {10000, 10000, 10000}, {3, 4, 5, 6}, 20, 20, targetAsset, digest, target.source, "target");
+    const EditClipboard clipboard(source, {false, false, false, false, false, false, false, true});
+    const auto result = clipboard.paste(target);
+    EXPECT_EQ(result.negative, target.recipe.negative->withEndpoints(source.recipe.negative->black(), source.recipe.negative->white()));
+    target.recipe.negative.reset();
+    EXPECT_THROW((void)clipboard.paste(target), std::invalid_argument);
+}
+
+TEST(EditClipboardTests, AllOrdinaryComponentsReplaceOnlySelectedValues)
+{
+    Variant source {{PhotoId::generate(), VariantId::generate()}, 0, {}, {}};
+    Variant target {{PhotoId::generate(), VariantId::generate()}, 1, {}, {}};
+    source.recipe.whiteBalance = RenderedRgbGains(1100, 900, 1300);
+    source.recipe.exposure = ExposureAdjustment(8);
+    source.recipe.highlightsShadows = HighlightsShadows(-20, 50);
+    source.recipe.masterCurve = MasterToneCurve({{0,0}, {500,400}, {1000,1000}});
+    source.recipe.saturationVibrance = SaturationVibrance(-30, 15);
+    source.recipe.rotation = UserRotation::Clockwise90;
+    target.recipe.saturationVibrance = SaturationVibrance(7, 25);
+    target.recipe.highlightsShadows = HighlightsShadows(12, 17);
+    const EditClipboard all(source, {true,true,true,true,true,true,true,false});
+    auto expected = source.recipe;
+    expected.rotation = target.recipe.rotation;
+    EXPECT_EQ(all.paste(target), expected);
+    const EditClipboard selective(source, {false,false,false,true,false,false,true,false});
+    expected = target.recipe;
+    expected.highlightsShadows = HighlightsShadows(12, 50);
+    expected.saturationVibrance = SaturationVibrance(7, 15);
+    EXPECT_EQ(selective.paste(target), expected);
+    EXPECT_THROW((void)EditClipboard(source, {}), std::invalid_argument);
 }
 
 TEST(FilmRollTests, MembershipAndAtomicOverlappingNumbering)

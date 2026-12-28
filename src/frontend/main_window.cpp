@@ -146,6 +146,27 @@ namespace afterimage::frontend {
           photoPickState_ { new QComboBox { cullingControls_ } }
     {
         auto* file = menuBar()->addMenu(tr("&File"));
+        auto* edit = menuBar()->addMenu(tr("&Edit"));
+        auto* copyActive = edit->addAction(tr("Copy Edits from Active Variant…"));
+        auto* pasteActive = edit->addAction(tr("Paste Edits to Active Variant…"));
+        edit->addSeparator();
+        auto* copyDefault = edit->addAction(tr("Copy Edits from Selected Photo…"));
+        auto* pasteDefaults = edit->addAction(tr("Paste Edits to Selected Photos…"));
+        copyActive->setObjectName(QStringLiteral("copyActiveEdits"));
+        pasteActive->setObjectName(QStringLiteral("pasteActiveEdits"));
+        copyDefault->setObjectName(QStringLiteral("copyDefaultEdits"));
+        pasteDefaults->setObjectName(QStringLiteral("pasteDefaultEdits"));
+        connect(copyActive, &QAction::triggered, this, [this] { copyEdits(true); });
+        connect(pasteActive, &QAction::triggered, this, [this] { pasteEdits(true); });
+        connect(copyDefault, &QAction::triggered, this, [this] { copyEdits(false); });
+        connect(pasteDefaults, &QAction::triggered, this, [this] { pasteEdits(false); });
+        connect(edit, &QMenu::aboutToShow, this, [=] {
+            const bool ready = editTransferAvailable();
+            copyActive->setEnabled(ready && editVariant_.has_value());
+            pasteActive->setEnabled(ready && editVariant_.has_value() && editClipboard_.has_value());
+            copyDefault->setEnabled(ready && selectedPhotoIds().size() == 1);
+            pasteDefaults->setEnabled(ready && !selectedPhotoIds().empty() && editClipboard_.has_value());
+        });
         auto* create = newCatalogAction_;
         file->addAction(create);
         create->setShortcut(QKeySequence::New);
@@ -792,6 +813,7 @@ namespace afterimage::frontend {
         if (catalogBusy() || metadataBatchWorker_) {
             return;
         }
+        editClipboard_.reset();
         library_.reset();
         metadataBatch_.reset();
         metadataRefreshPending_ = false;
@@ -864,6 +886,7 @@ namespace afterimage::frontend {
             return explainFailure(QString::fromUtf8(error.what()));
         }
 
+        editClipboard_.reset();
         library_ = std::move(replacement);
         metadataBatch_.reset();
         metadataRefreshPending_ = false;
@@ -2988,6 +3011,174 @@ namespace afterimage::frontend {
         catch (const std::invalid_argument& error) {
             statusBar()->showMessage(tr("Could not apply tone curve. %1")
                                          .arg(QString::fromUtf8(error.what())), 8000);
+        }
+    }
+
+    namespace {
+        QStringList editComponentNames()
+        {
+            return { QObject::tr("Rendered RGB white balance"), QObject::tr("Exposure"),
+                QObject::tr("Highlights"), QObject::tr("Shadows"), QObject::tr("Master tone curve"),
+                QObject::tr("Saturation"), QObject::tr("Vibrance"), QObject::tr("Negative density endpoints") };
+        }
+
+        QStringList editComponentValues(const EditRecipe& recipe)
+        {
+            QString endpoints;
+            if (recipe.negative) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    if (i) endpoints += QStringLiteral(" / ");
+                    endpoints += QStringLiteral("%1–%2").arg(recipe.negative->black()[i] / 10000.0)
+                        .arg(recipe.negative->white()[i] / 10000.0);
+                }
+            }
+            return { QStringLiteral("%1 / %2 / %3").arg(recipe.whiteBalance.red() / 1000.0)
+                         .arg(recipe.whiteBalance.green() / 1000.0).arg(recipe.whiteBalance.blue() / 1000.0),
+                QString::number(recipe.exposure.tenths() / 10.0),
+                QString::number(recipe.highlightsShadows.highlights()),
+                QString::number(recipe.highlightsShadows.shadows()),
+                QString::fromStdString(recipe.masterCurve.toText()),
+                QString::number(recipe.saturationVibrance.saturation()),
+                QString::number(recipe.saturationVibrance.vibrance()), endpoints };
+        }
+    }
+
+    bool MainWindow::editTransferAvailable() const
+    {
+        return library_ && !catalogBusy() && !metadataBatchWorker_ && !exportWorker_
+            && !cropDraftActive_ && !straightenDraftActive_ && !tonalDraftActive_
+            && !photoPreview_->comparing() && (!selectedRecipe_ || *selectedRecipe_ == savedRecipe_);
+    }
+
+    void MainWindow::copyEdits(bool activeVariant)
+    {
+        if (!editTransferAvailable()) return;
+        try {
+            const auto photos = selectedPhotoIds();
+            if (activeVariant ? !editVariant_ : photos.size() != 1) return;
+            const auto source = activeVariant ? library_->variant(editVariant_->id)
+                                              : library_->variantsForPhoto(photos.front()).front();
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("Copy committed edits"));
+            dialog.setObjectName(QStringLiteral("copyEditsDialog"));
+            auto* layout = new QVBoxLayout(&dialog);
+            layout->addWidget(new QLabel(tr("Select adjustments to copy, including neutral values."), &dialog));
+            std::array<QCheckBox*, 8> boxes {};
+            const auto names = editComponentNames();
+            for (std::size_t i = 0; i < boxes.size(); ++i) {
+                auto* box = new QCheckBox(names[int(i)], &dialog);
+                box->setObjectName(QStringLiteral("copyEditComponent%1").arg(int(i)));
+                const bool available = (i != 7 || source.recipe.negative.has_value())
+                    && (i != 0 || source.recipe.version >= RecipeVersion::RenderedRgbWhiteBalance)
+                    && (i != 4 || source.recipe.version == RecipeVersion::MasterPointCurve);
+                box->setEnabled(available);
+                box->setChecked(available && i != 7);
+                boxes[i] = box;
+                layout->addWidget(box);
+            }
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+            layout->addWidget(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            auto* session = library_.get();
+            if (dialog.exec() != QDialog::Accepted || library_.get() != session || !editTransferAvailable()) return;
+            EditComponents selected {};
+            for (std::size_t i = 0; i < boxes.size(); ++i) selected[i] = boxes[i]->isChecked();
+            const auto current = library_->variant(source.key.id);
+            if (current.recipe != source.recipe || current.source != source.source)
+                throw std::runtime_error("The source recipe changed while selecting adjustments.");
+            editClipboard_ = library_->copyEdits(source.key.id, selected);
+            statusBar()->showMessage(tr("Committed adjustments copied."), 5000);
+        }
+        catch (const std::exception& error) {
+            QMessageBox::warning(this, tr("Copy edits"), QString::fromUtf8(error.what()));
+        }
+    }
+
+    void MainWindow::pasteEdits(bool activeVariant)
+    {
+        if (!editTransferAvailable() || !editClipboard_) return;
+        try {
+            std::vector<VariantId> targets;
+            if (activeVariant) {
+                if (!editVariant_) return;
+                targets.push_back(editVariant_->id);
+            } else {
+                for (const auto& photo : selectedPhotoIds())
+                    targets.push_back(library_->variantsForPhoto(photo).front().key.id);
+            }
+            if (targets.empty()) return;
+            auto* session = library_.get();
+            const auto selected = editClipboard_->components();
+            const auto names = editComponentNames();
+            QStringList copied;
+            for (std::size_t i = 0; i < selected.size(); ++i) if (selected[i]) copied.append(names[int(i)]);
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("Review edit paste"));
+            dialog.setObjectName(QStringLiteral("pasteEditsReview"));
+            dialog.resize(850, 500);
+            auto* layout = new QVBoxLayout(&dialog);
+            auto* summary = new QLabel(&dialog);
+            summary->setWordWrap(true);
+            layout->addWidget(summary);
+            auto* rows = new QTreeWidget(&dialog);
+            rows->setHeaderLabels({ tr("Target / adjustment"), tr("Current"), tr("Replacement / result") });
+            rows->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+            layout->addWidget(rows);
+            std::vector<VariantRecipeChange> changes;
+            int incompatible = 0, noops = 0;
+            for (const auto& id : targets) {
+                auto* row = new QTreeWidgetItem(rows, { QString::fromStdString(id.toString()) });
+                try {
+                    const auto target = library_->variant(id);
+                    QString filename;
+                    for (const auto& asset : library_->assetsForPhoto(target.key.photoId)) {
+                        if (asset.role() == AssetRole::Primary) filename = displayPath(asset.path().filename());
+                    }
+                    row->setText(0, tr("%1 — Photo %2 / Variant %3").arg(filename,
+                        QString::fromStdString(target.key.photoId.toString()), QString::fromStdString(id.toString())));
+                    auto change = library_->reviewEditPaste(*editClipboard_, id);
+                    const auto before = editComponentValues(change.expected.recipe);
+                    const auto after = editComponentValues(change.replacement);
+                    if (change.expected.recipe == change.replacement) {
+                        ++noops;
+                        row->setText(2, tr("No change"));
+                    }
+                    for (std::size_t i = 0; i < selected.size(); ++i) {
+                        if (selected[i]) new QTreeWidgetItem(row, { names[int(i)], before[int(i)], after[int(i)] });
+                    }
+                    changes.push_back(std::move(change));
+                } catch (const std::exception& error) {
+                    ++incompatible;
+                    row->setText(2, QString::fromUtf8(error.what()));
+                }
+            }
+            summary->setText(tr("%1 targets, %2 unchanged, %3 incompatible.\n%4\nConfirm replacement of the selected adjustments. Cancel to change the selection or copy different components.")
+                .arg(targets.size()).arg(noops).arg(incompatible).arg(copied.join(QStringLiteral(", "))));
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel, &dialog);
+            layout->addWidget(buttons);
+            auto* apply = buttons->button(QDialogButtonBox::Apply);
+            apply->setEnabled(incompatible == 0 && noops != int(targets.size()));
+            connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted || incompatible != 0 || library_.get() != session
+                || !editTransferAvailable()) return;
+            library_->applyEditPaste(changes);
+            for (const auto& change : changes) {
+                if (change.expected.recipe == change.replacement) continue;
+                if (change.expected.isDefault()) thumbnailDelegate_->invalidateEditedThumbnail(change.expected.key.photoId);
+                if (editVariant_ && *editVariant_ == change.expected.key) {
+                    savedRecipe_ = selectedRecipe_.emplace(change.replacement);
+                    if (preview_ && preview_->complete && preview_->hasRaster() && !preview_->proxy)
+                        showEditedPreview();
+                    else
+                        beginVariantPreview(library_->variant(change.expected.key.id));
+                }
+            }
+            updateEditControls();
+            statusBar()->showMessage(tr("Pasted edits to %1 Variants.").arg(changes.size() - noops), 5000);
+        } catch (const std::exception& error) {
+            QMessageBox::warning(this, tr("Paste edits"), QString::fromUtf8(error.what()));
         }
     }
 

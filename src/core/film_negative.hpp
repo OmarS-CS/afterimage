@@ -23,6 +23,11 @@ namespace afterimage {
         [[nodiscard]] const Base& base() const noexcept { return base_; }
         [[nodiscard]] const Stops& black() const noexcept { return black_; }
         [[nodiscard]] const Stops& white() const noexcept { return white_; }
+        [[nodiscard]] FilmNegative withEndpoints(Stops black, Stops white) const
+        {
+            return FilmNegative(mode_, base_, black, white, patch_, width_, height_, asset_,
+                digest_, interpretation_, profileIdentity_);
+        }
         [[nodiscard]] CropEdges patch() const noexcept { return patch_; }
         [[nodiscard]] const std::string& profileIdentity() const noexcept { return profileIdentity_; }
         [[nodiscard]] bool matchesGeometry(int width, int height) const noexcept { return width_ == width && height_ == height; }

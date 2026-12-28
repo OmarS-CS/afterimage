@@ -859,6 +859,45 @@ namespace afterimage {
         return updated;
     }
 
+    void SqliteCatalogRepository::applyVariantRecipes(const std::vector<VariantRecipeChange>& changes,
+        const std::function<bool()>& stillCurrent)
+    {
+        SqliteTransaction transaction { database_ };
+        std::set<std::string> seen;
+        for (const auto& change : changes) {
+            const auto& expected = change.expected;
+            const auto current = findVariant(expected.key.id);
+            if (!seen.insert(expected.key.id.toString()).second || !current
+                || current->key != expected.key || current->copyNumber != expected.copyNumber
+                || current->source != expected.source || current->recipe != expected.recipe)
+                throw std::runtime_error("Batch review is stale. Review the targets again.");
+            const auto& replacement = change.replacement;
+            if (replacement.version != expected.recipe.version || !(replacement.crop == expected.recipe.crop)
+                || replacement.rotation != expected.recipe.rotation || replacement.straightening != expected.recipe.straightening)
+                throw std::invalid_argument("Batch edit cannot change recipe semantics or geometry.");
+            if (!(replacement.negative == expected.recipe.negative)) {
+                if (!change.verifiedPrimary || !replacement.negative || !expected.recipe.negative
+                    || !(replacement.negative == expected.recipe.negative->withEndpoints(
+                        replacement.negative->black(), replacement.negative->white())))
+                    throw std::invalid_argument("Batch edit cannot change film-base provenance or conversion mode.");
+            }
+            if (change.verifiedPrimary) {
+                const auto& primary = *change.verifiedPrimary;
+                const auto assets = findAssetsForPhoto(expected.key.photoId);
+                const auto found = std::find_if(assets.begin(), assets.end(), [&](const Asset& asset) {
+                    return asset.role() == AssetRole::Primary && asset.id() == primary.id()
+                        && asset.path() == primary.path() && asset.fingerprint() == primary.fingerprint()
+                        && asset.availability() == primary.availability();
+                });
+                if (found == assets.end()) throw std::runtime_error("Batch source binding changed.");
+            }
+            if (expected.recipe != change.replacement && !setVariantRecipe(expected.key.id, change.replacement))
+                throw std::runtime_error("Batch target disappeared.");
+        }
+        if (stillCurrent && !stillCurrent()) throw std::runtime_error("Batch source changed during application.");
+        transaction.commit();
+    }
+
     bool SqliteCatalogRepository::setVariantRawSourceMode(const VariantId& id, RawSourceMode mode)
     {
         auto statement = database_.prepare("UPDATE photo_variants SET raw_source_mode = ?2 "

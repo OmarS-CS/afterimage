@@ -1,6 +1,7 @@
 #pragma once
 
 #include "application/batch_import_service.hpp"
+#include "core/edit_clipboard.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -57,6 +58,9 @@ namespace afterimage {
         [[nodiscard]] Variant variant(const VariantId& id) const;
         [[nodiscard]] Variant createVirtualCopy(const VariantId& id) const;
         void setVariantRecipe(const VariantId& id, const EditRecipe& recipe) const;
+        [[nodiscard]] EditClipboard copyEdits(const VariantId& id, const EditComponents& selected) const;
+        [[nodiscard]] VariantRecipeChange reviewEditPaste(const EditClipboard& clipboard, const VariantId& id) const;
+        void applyEditPaste(const std::vector<VariantRecipeChange>& changes) const;
         void setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) const;
         [[nodiscard]] std::vector<Asset> assetsForPhoto(const PhotoId& id) const;
         [[nodiscard]] std::optional<AssetMetadataSnapshot> assetMetadata(const AssetId& id) const;
@@ -91,6 +95,7 @@ namespace afterimage {
         void acknowledgeImportRecovery(const PhotoId& id) const;
 
     private:
+        [[nodiscard]] Asset verifyNegativeBinding(const Variant& variant) const;
         LibrarySession(std::filesystem::path path, std::unique_ptr<CatalogRepository> repository);
 
         const std::filesystem::path path_;

@@ -155,6 +155,71 @@ namespace afterimage {
         }
     }
 
+    Asset LibrarySession::verifyNegativeBinding(const Variant& target) const
+    {
+        if (target.recipe.negative) {
+            for (const auto& asset : assetsForPhoto(target.key.photoId)) {
+                if (asset.role() != AssetRole::Primary) continue;
+                const auto resolved = std::filesystem::canonical(asset.path());
+                const auto identity = readMoveSourceState(resolved);
+                if (!identity) throw std::runtime_error("The negative source is unavailable.");
+                const auto verified = inspector_.inspect(asset.path());
+                if (std::filesystem::canonical(asset.path()) == resolved
+                    && readMoveSourceState(resolved) == identity
+                    && verified.contentHash == asset.fingerprint().contentHash
+                    && verified.sizeBytes == asset.fingerprint().sizeBytes
+                    && target.recipe.negative->matchesSource(asset.id(), verified.contentHash, target.source))
+                    return asset;
+            }
+        }
+        throw std::runtime_error("Film-base source binding is invalid. Resample the target before transferring endpoints.");
+    }
+
+    EditClipboard LibrarySession::copyEdits(const VariantId& id, const EditComponents& selected) const
+    {
+        const auto source = variant(id);
+        const EditClipboard clipboard(source, selected);
+        if (clipboard.hasNegativeEndpoints()) (void)verifyNegativeBinding(source);
+        return clipboard;
+    }
+
+    VariantRecipeChange LibrarySession::reviewEditPaste(const EditClipboard& clipboard, const VariantId& id) const
+    {
+        const auto target = variant(id);
+        auto replacement = clipboard.paste(target);
+        std::optional<Asset> verified;
+        if (clipboard.hasNegativeEndpoints()) verified = verifyNegativeBinding(target);
+        return { target, std::move(replacement), std::move(verified) };
+    }
+
+    void LibrarySession::applyEditPaste(const std::vector<VariantRecipeChange>& changes) const
+    {
+        // Full-file verification is deliberately outside the SQLite write transaction.
+        struct Observation { std::filesystem::path path, resolved; MoveSourceState state; };
+        std::vector<Observation> observed;
+        for (const auto& change : changes) {
+            if (change.verifiedPrimary) {
+                const auto& expected = *change.verifiedPrimary;
+                const auto resolved = std::filesystem::canonical(expected.path());
+                const auto before = readMoveSourceState(resolved);
+                const auto verified = verifyNegativeBinding(change.expected);
+                if (!before || std::filesystem::canonical(expected.path()) != resolved
+                    || !(readMoveSourceState(resolved) == before)
+                    || verified.id() != expected.id() || verified.path() != expected.path()
+                    || verified.fingerprint() != expected.fingerprint())
+                    throw std::runtime_error("Batch source binding changed. Review the targets again.");
+                observed.push_back({expected.path(), resolved, *before});
+            }
+        }
+        repository_->applyVariantRecipes(changes, [&] {
+            for (const auto& item : observed) {
+                if (std::filesystem::canonical(item.path) != item.resolved
+                    || !(readMoveSourceState(item.resolved) == std::optional<MoveSourceState>{item.state})) return false;
+            }
+            return true;
+        });
+    }
+
     void LibrarySession::setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) const
     {
         if (!repository_->setVariantRawSourceMode(id, mode)) {

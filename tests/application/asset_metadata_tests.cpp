@@ -1251,6 +1251,25 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
     std::cout << "Film roll, 10,000 photos, assign and number 36: " << micros(rollNumbered-rollStart)
               << " us, browse: " << micros(rollPaged-rollNumbered)
               << " us, search and count: " << micros(rollSearched-rollPaged) << " us\n";
+
+    auto editSource = catalog.findVariantsForPhoto(rollPhotos.front()).front();
+    editSource.recipe.exposure = ExposureAdjustment(15);
+    editSource.recipe.highlightsShadows = HighlightsShadows(-20, 30);
+    const EditClipboard clipboard(editSource, {true, true, true, true, true, true, true, false});
+    for (const auto& photos : {rollPhotos, members[2]}) {
+        const auto reviewStart = std::chrono::steady_clock::now();
+        std::vector<VariantRecipeChange> changes;
+        for (const auto& photo : photos) {
+            const auto target = catalog.findVariantsForPhoto(photo).front();
+            changes.push_back({target, clipboard.paste(target), {}});
+        }
+        const auto reviewed = std::chrono::steady_clock::now();
+        catalog.applyVariantRecipes(changes);
+        const auto committed = std::chrono::steady_clock::now();
+        EXPECT_EQ(catalog.findVariant(changes.back().expected.key.id)->recipe, changes.back().replacement);
+        std::cout << "Edit paste, 10,000-photo catalog, " << changes.size() << " targets: review "
+                  << micros(reviewed-reviewStart) << " us, commit " << micros(committed-reviewed) << " us\n";
+    }
 }
 
 TEST(RawMetadataResolution, ResolvesEachFieldAndRetainsCompanionCandidates)

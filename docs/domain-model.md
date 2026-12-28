@@ -19,3 +19,5 @@ An XMP sidecar is an independent descriptive metadata source associated with an 
 A manual `Collection` has a stable `CollectionId`, a display name, and a normalized name key. Membership relates a Collection to a Photo by ID and can span multiple collections. All Photos is the catalog-wide Library scope. [Manual collections](manual-collections.md)
 
 A `FilmRoll` has a stable `RollId`, a user-readable name and optional stock, format, nominal ISO and notes. A Photo may belong to one roll and may have an optional nonnegative frame number unique within that roll. Membership and frame order are organizational state shared by all Variants of the Photo. [Manual film rolls](film-rolls.md)
+
+`EditClipboard` is a temporary, versioned snapshot of selected committed Variant recipe components. Its values can be applied to compatible Variants by stable ID after review. Copying density endpoints retains each target's independent film-base provenance. [Copy/Paste and Batch Editing](edit-clipboard.md)

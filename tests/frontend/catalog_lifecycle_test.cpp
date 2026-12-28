@@ -355,6 +355,57 @@ namespace {
         check(library->filmRollMember(photos[1].photo.id())->frame==8,"Sequential numbering modified an unselected frame.");
         check(model->photoAt(model->index(0,0))->photo.id()==first && model->photoAt(model->index(1,0))->photo.id()==third,
             "Roll did not refresh in frame order.");
+        const auto firstVariant = library->variantsForPhoto(first).front();
+        const auto thirdVariant = library->variantsForPhoto(third).front();
+        const auto virtualCopy = library->createVirtualCopy(thirdVariant.key.id);
+        const auto thumbnailCache = ThumbnailCache(root.filePath("batch-edited-cache"), editedThumbnailBudget);
+        const auto thumbnailNamespace = ThumbnailCache::catalogNamespace(catalog);
+        const auto previousTile = loadEditedThumbnail(nativePath(catalog), third,
+            thumbnailNamespace, thumbnailCache);
+        check(previousTile.outcome == EditedThumbnailOutcome::SourceOnly, "Unexpected edited roll tile before paste.");
+        auto edits = firstVariant.recipe;
+        edits.exposure = ExposureAdjustment(17);
+        library->setVariantRecipe(firstVariant.key.id, edits);
+        auto* copyEdits = window.findChild<QAction*>("copyDefaultEdits");
+        auto* pasteEdits = window.findChild<QAction*>("pasteDefaultEdits");
+        check(copyEdits && pasteEdits, "Edit transfer menu actions missing.");
+        selection->clearSelection();
+        selection->select(model->index(0,0), QItemSelectionModel::Select);
+        const auto answerDialog = [&](QAction* action, const char* name, bool accept) {
+            QTimer timer;
+            timer.setInterval(10);
+            bool visited = false;
+            QObject::connect(&timer, &QTimer::timeout, &window, [&] {
+                auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!modal) return;
+                if (modal->objectName() != QString::fromLatin1(name)) { modal->reject(); return; }
+                visited = true;
+                if (accept) modal->accept(); else modal->reject();
+            });
+            timer.start(); action->trigger(); timer.stop();
+            check(visited, "Expected edit transfer review did not appear.");
+        };
+        answerDialog(copyEdits, "copyEditsDialog", true);
+        edits.exposure = ExposureAdjustment(-8);
+        library->setVariantRecipe(firstVariant.key.id, edits);
+        selection->clearSelection();
+        selection->select(model->index(1,0), QItemSelectionModel::Select);
+        selection->select(model->index(2,0), QItemSelectionModel::Select);
+        answerDialog(pasteEdits, "pasteEditsReview", false);
+        check(library->variant(thirdVariant.key.id).recipe == thirdVariant.recipe,
+            "Cancelled edit paste changed a target.");
+        answerDialog(pasteEdits, "pasteEditsReview", true);
+        check(library->variant(thirdVariant.key.id).recipe.exposure.tenths() == 17,
+            "Pasted edit did not use the copied committed snapshot.");
+        check(library->variant(virtualCopy.key.id).recipe == virtualCopy.recipe,
+            "Batch paste changed an unrelated virtual copy.");
+        check(library->variant(firstVariant.key.id).recipe == edits,
+            "Batch paste changed an unselected source.");
+        const auto pastedTile = loadEditedThumbnail(nativePath(catalog), third,
+            thumbnailNamespace, thumbnailCache, &previousTile);
+        check(pastedTile.outcome == EditedThumbnailOutcome::Rendered && pastedTile.key
+            && pastedTile.variant && pastedTile.variant->recipe == library->variant(thirdVariant.key.id).recipe,
+            "Edited-thumbnail request reused a stale pre-paste recipe.");
         scope->setCurrentIndex(0);
         check(model->rowCount()==4 && sort->isEnabled(),"Leaving roll did not restore All Photos.");
         window.closeCatalog();
