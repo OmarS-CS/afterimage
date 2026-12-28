@@ -1,6 +1,6 @@
 # MVP integration and Alpha qualification
 
-Candidate designation: **Afterimage 0.1.0-alpha.1 — MVP Preview**. The approved milestone scope is in [the roadmap](roadmap.md). The [quick-start guide](alpha-quick-start.md) accompanies the distributable packages. A release and formal closure require explicit review.
+Release designation: **Afterimage 0.1.0-alpha.1 — MVP Preview**. The approved milestone scope is in [the roadmap](roadmap.md). The [quick-start guide](alpha-quick-start.md) accompanies the distributable packages. Formal closure and prerelease publication were approved following this qualification.
 
 ## Integrated workflow
 
@@ -163,7 +163,7 @@ Since `10bf1fa`, changes are confined to qualification documentation, the Window
 | M4 batch JPEG export | Native real negative export, resized 36-frame roll export, selected reference byte comparisons and a partial batch with occupied destination, successful publication and cancellation. Existing synthetic lifecycle compares all 36 outputs and checks ICC, collision and stale-state protections. |
 | Demonstrable MVP and distributable previews | Three verified, versioned Alpha ZIPs, extracted startup/runtime and real integrated workflow checks, separate source/notice materials, quick-start guide and representative screenshots. Both final Windows Debug suites passed, including the full x86 lifecycle after its focused ICC readiness correction. |
 
-The scope is limited to the approved M3/M4 toolset. Large RAW x86 admission, noninteractive work during full-resolution rendering, preview UI layout, negative color approximation and extreme-adjustment clipping remain documented limitations. Both experimental RAW thumbnail renderers are qualification-only. No release tag has been created and no package has been published.
+The scope is limited to the approved M3/M4 toolset. Large RAW x86 admission, noninteractive work during full-resolution rendering, preview UI layout, negative color approximation and extreme-adjustment clipping remain documented limitations. Both experimental RAW thumbnail renderers are qualification-only. Qualification preceded tag creation and publication. The accepted candidate has since been published as the [0.1.0-alpha.1 GitHub prerelease](https://github.com/OmarS-CS/afterimage/releases/tag/v0.1.0-alpha.1).
 
 ## Artifacts and disposition
 
@@ -171,4 +171,4 @@ The three versioned ZIPs and `afterimage-0.1.0-alpha.1-SHA256SUMS.txt` are in `o
 
 Representative screenshots are in `out/mvp-alpha/linux-package/`: `digital-comparison.png`, `ektar-strip.jpg-dialog.png`, `double-x.jpg-dialog.png`, `film-positive.png` and `film-roll.png`. The Windows offscreen runs captured the photographic pixels but omitted some text glyphs because the offscreen font directory was not explicitly configured; the Ubuntu captures include the actual controls and labels. These images are evidence of the current development UI. Photographic fixture images and generated exports remain local.
 
-**Recommendation:** approve formal M3/M4 milestone closure and publication of all three verified packages as the **Afterimage 0.1.0-alpha.1 — MVP Preview** GitHub prerelease. The full compatibility matrix is qualified, including the final Windows x86 Debug suite, and the documented memory-admission, responsiveness and development-stage UI limitations remain part of the Alpha scope. The proposed tag `v0.1.0-alpha.1` identifies the exact packaged candidate revision `10bf1fa5b2ac08a1b6d1284ebe885b9211c37321`, with the subsequent test and documentation commits recording its qualification. Formal closure, tag creation and publication await explicit approval. M5 feature expansion remains a separate decision.
+**Disposition:** formal M3/M4 milestone closure and publication of all three verified packages as the **Afterimage 0.1.0-alpha.1 — MVP Preview** GitHub prerelease were explicitly approved and completed. The full compatibility matrix is qualified, including the final Windows x86 Debug suite, and the documented memory-admission, responsiveness and development-stage UI limitations remain part of the Alpha scope. The published annotated tag `v0.1.0-alpha.1` identifies the exact packaged candidate revision `10bf1fa5b2ac08a1b6d1284ebe885b9211c37321`, with the subsequent test and documentation commits recording its qualification. GitHub reports matching names, sizes and SHA-256 digests for the three original qualified ZIPs and checksum manifest. M5 feature expansion remains a separate decision.

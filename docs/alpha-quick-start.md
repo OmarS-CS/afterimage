@@ -26,4 +26,4 @@ Large RAW files may exceed existing x86 full-resolution memory admission limits.
 
 Presets, undo/history, sharpening and noise reduction, TIFF input, automatic film-base estimation, metadata writeback, GPU acceleration and final UI polish are future work. No photographic fixtures are included in this package.
 
-License texts, third-party notices and corresponding dependency sources accompany the package. Qualification evidence and current limitations are maintained in the project documentation. This is an Alpha candidate awaiting release review.
+License texts, third-party notices and corresponding dependency sources accompany the package. Qualification evidence and current limitations are maintained in the project documentation. This is an Alpha prerelease intended for evaluation and demonstration.
