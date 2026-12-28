@@ -431,13 +431,21 @@ if(AFTERIMAGE_BUILD_TESTS)
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
             -Dtest_timeout=20
             -P "${qt_test_runner}")
+        # The full Windows Debug lifecycle needs more watchdog time under the
+        # reduced qualification CPU allocation. Keep the other deadlines intact.
+        set(lifecycle_timeout 220)
+        set(lifecycle_ctest_timeout 255)
+        if(WIN32)
+            set(lifecycle_timeout "$<IF:$<CONFIG:Debug>,450,220>")
+            set(lifecycle_ctest_timeout "$<IF:$<CONFIG:Debug>,485,255>")
+        endif()
         add_test(NAME AfterimageQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
             "-Dtest_executable=$<TARGET_FILE:afterimage-qt-shell-test>"
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
-            -Dtest_timeout=220
+            "-Dtest_timeout=${lifecycle_timeout}"
             -P "${qt_test_runner}")
         # Let the runner stop its child and report the error before CTest stops the runner.
         set_tests_properties(AfterimageQt.OffscreenSmoke PROPERTIES TIMEOUT 30)
-        set_tests_properties(AfterimageQt.CatalogLifecycle PROPERTIES TIMEOUT 255)
+        set_tests_properties(AfterimageQt.CatalogLifecycle PROPERTIES TIMEOUT "${lifecycle_ctest_timeout}")
     endif()
 endif()

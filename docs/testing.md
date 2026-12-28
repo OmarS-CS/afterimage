@@ -660,16 +660,18 @@ The previous Copy/Paste and Batch Editing Ubuntu qualification remains outstandi
 
 ## M3/M4 MVP integration and Alpha qualification
 
-The opt-in `afterimage-mvp-qualification` executable exercises the real JPEG and Nikon D40 digital workflow, real color and monochrome negatives, the 36-frame JPEG film scan roll, actual film-negative dialog positive-image paint timing, source-bound recipe transfers, individual/batch export equivalence and source preservation. It requires local fixture and roll directories and a separate new output location. It is intentionally excluded from installable archives. The full established matrix was exercised serially with two compiler jobs and host two-logical-CPU affinity. No test deadlines were increased.
+The opt-in `afterimage-mvp-qualification` executable exercises the real JPEG and Nikon D40 digital workflow, real color and monochrome negatives, the 36-frame JPEG film scan roll, actual film-negative dialog positive-image paint timing, source-bound recipe transfers, individual/batch export equivalence and source preservation. It requires local fixture and roll directories and a separate new output location. It is intentionally excluded from installable archives. The initial full established matrix was exercised serially with two compiler jobs and host two-logical-CPU affinity under the existing deadlines. The approved final Windows Debug reruns use a 450-second lifecycle child watchdog and a 485-second outer CTest deadline, retaining all internal checks, other test deadlines and resource settings.
 
 | Configuration | Result |
 | --- | --- |
-| Windows 11 x64 Debug | Build passed, 240/241 CTest; 220-second lifecycle wrapper timeout, direct identical lifecycle passed in 263.46 s |
+| Windows 11 x64 Debug | Build passed, 241/241 CTest, 1413.55 s total, lifecycle 336.81 s |
 | Windows 11 x64 Release | Build passed, 241/241 CTest, 370.58 s |
-| Windows 11 x86 Debug | Build passed, 240/241 CTest; 220-second lifecycle wrapper timeout, direct identical lifecycle passed in 325.84 s |
+| Windows 11 x86 Debug | Build passed, 240/241 CTest, 1454.17 s total; lifecycle failed at 325.34 s with ICC-authority readiness assertion, isolated CTest retry passed in 388.46 s |
 | Windows 11 x86 Release | Build passed, 241/241 CTest, 532.17 s |
 | Ubuntu 24.04 GCC Debug | Build passed, 242/242 CTest, 447.14 s |
 | Ubuntu 24.04 GCC Release | Build passed, 242/242 CTest, 312.33 s |
 | Windows 7 SP1 x64 | 239 backend tests, complete lifecycle, Qt native and offscreen and extracted x64 package native startup passed |
 
-The Ubuntu Debug and Release passes resolve the outstanding batch editing and batch export qualification. All three extracted Alpha packages passed the real workflow using their own Qt and LibRaw runtime. No wrapper timeout was treated as a clean test run. See the [full qualification report](mvp-alpha-qualification.md) for measurements, precise admission limitations, artifact checksums, screenshots and the remaining closure condition.
+The original Windows Debug suites both exceeded the 220-second lifecycle wrapper deadline, while identical direct lifecycle binaries passed in 263.46 s on x64 and 325.84 s on x86. The approved watchdog adjustment was limited to Windows Debug and both regenerated builds retained identical executable and LibRaw SHA-256 digests. CTest and its lifecycle children used normal priority, two logical CPUs and serial suites. The x64 full rerun passed. The x86 full rerun reached a separate failure in the existing five-second wait for a color-managed source to become authoritative, with 240 tests passing and no wrapper timeout. A single isolated CTest rerun passed all lifecycle assertions in 388.46 s under the approved watchdog. Every x86 CTest case passed at least once, and the intermittent full-suite failure remains open for review.
+
+The Ubuntu Debug and Release passes resolve the outstanding batch editing and batch export qualification. All three extracted Alpha packages passed the real workflow using their own Qt and LibRaw runtime. Final archive verification matched all recorded SHA-256 checksums, the existing qualified Release payloads and the common candidate build inputs. The unchanged Release targets and non-Windows Debug test definitions retain the earlier matrix qualification evidence. See the [full qualification report](mvp-alpha-qualification.md) for measurements, precise admission limitations, artifact provenance, screenshots and the remaining closure condition, and the [release notes](alpha-release-notes.md) for the manifest.
