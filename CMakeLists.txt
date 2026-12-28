@@ -4,6 +4,11 @@ project(Afterimage
     VERSION 0.1.0
     LANGUAGES C CXX
 )
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AFTERIMAGE_DISPLAY_VERSION LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+if(NOT AFTERIMAGE_DISPLAY_VERSION MATCHES "^${PROJECT_VERSION}(-[A-Za-z0-9.-]+)?$")
+    message(FATAL_ERROR "VERSION must match the numeric project version")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -335,6 +340,7 @@ if(AFTERIMAGE_BUILD_DESKTOP)
 
     add_executable(afterimage WIN32 src/frontend/main.cpp)
     target_link_libraries(afterimage PRIVATE afterimage-qt-shell)
+    target_compile_definitions(afterimage PRIVATE AFTERIMAGE_DISPLAY_VERSION="${AFTERIMAGE_DISPLAY_VERSION}")
 endif()
 
 # ---------------------------------------------------------
@@ -413,6 +419,8 @@ if(AFTERIMAGE_BUILD_TESTS)
 
         add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
         target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell)
+        add_executable(afterimage-mvp-qualification tests/frontend/mvp_qualification.cpp)
+        target_link_libraries(afterimage-mvp-qualification PRIVATE afterimage-qt-shell)
         if(WIN32)
             target_link_libraries(afterimage-qt-shell-test PRIVATE Psapi)
         endif()

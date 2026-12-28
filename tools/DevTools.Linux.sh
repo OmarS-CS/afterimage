@@ -277,6 +277,8 @@ package_app() {
     cp -p -- "$build/afterimage" "$bundle/bin/"
     cp -p -- "$build/libafterimage-libraw.so" "$bundle/lib/"
     cp -- "$attachment" "$bundle/sources/Corresponding-source.zip"
+    for file in LICENSE THIRD_PARTY_NOTICES.md VERSION; do cp -- "$source/$file" "$bundle/$file"; done
+    cp -- "$source/docs/alpha-quick-start.md" "$bundle/QUICK-START.md"
     for file in COPYRIGHT LICENSE.CDDL; do cp -- "$build/libraw-notices/$file" "$bundle/libraw-notices/"; done
     cp -- "$build/lcms-notices/LICENSE" "$bundle/lcms-notices/"
     for file in Adobe-XMP.txt RSA-MD5.txt Expat.txt zlib.txt utf8proc.txt; do
@@ -317,7 +319,8 @@ unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 exec "$root/bin/afterimage" "$@"
 LAUNCHER
     chmod +x "$bundle/afterimage"
-    printf '%s\n' 'Extract on Linux and start ./afterimage. Host X11 and system libraries are required.' \
+    printf '%s\n' "Afterimage $(cat -- "$source/VERSION") - MVP Preview" \
+        'Extract on Linux and start ./afterimage. Host X11 and system libraries are required. See QUICK-START.md.' \
         'See sources/Corresponding-source.zip for source and license notices.' > "$bundle/README.txt"
     (cd -- "$bundle" && zip -q -r "$temporary/package.zip" .)
     zip -T "$temporary/package.zip"

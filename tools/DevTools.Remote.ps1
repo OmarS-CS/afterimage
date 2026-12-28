@@ -400,10 +400,10 @@ function Edit-VM([string]$Platform) {
 
 function New-LinuxSourceArchive([string]$JobDirectory) {
     $paths = @(Invoke-Git @('-c','core.quotepath=false','ls-files','--cached','--others','--exclude-standard','--',
-        'CMakeLists.txt','src','tests','cmake')) | Sort-Object -Unique
+        'CMakeLists.txt','VERSION','LICENSE','THIRD_PARTY_NOTICES.md','docs/alpha-quick-start.md','src','tests','cmake')) | Sort-Object -Unique
     $files = @(
         foreach ($entry in $paths) {
-            if ($entry -notmatch '^(?:CMakeLists\.txt|(?:src|tests|cmake)/[A-Za-z0-9._ /-]+)$' -or
+            if ($entry -notmatch '^(?:CMakeLists\.txt|VERSION|LICENSE|THIRD_PARTY_NOTICES\.md|docs/alpha-quick-start\.md|(?:src|tests|cmake)/[A-Za-z0-9._ /-]+)$' -or
                 $entry -match '(^|/)\.\.?(/|$)') { throw "Cannot safely archive this path: $entry" }
             $full = Join-Path $repoRoot $entry
             Assert-PlainPath $full

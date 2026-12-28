@@ -20,11 +20,16 @@ function New-DistributionSources([string]$Job, [string]$QtSource) {
     [IO.File]::Copy($QtSource,$qtCopy)
     Assert-ArchiveHash $qtCopy $qtSourceHash
     $libraw = Join-Path $stage 'LibRaw-0.22.3.tar.gz'
-    $curl = Require-File (Find-Program 'curl.exe') 'Windows curl'
-    Invoke-Tool $curl @('--fail','--location','--silent','--show-error','--max-time','120',
-        'https://www.libraw.org/data/LibRaw-0.22.3.tar.gz','--output',$libraw) | Out-Host
+    $cachedLibRaw = Join-Path (Get-BuildPath (@(Get-Configurations | Where-Object Name -eq 'Windows-x64-Release')[0])) '_deps/libraw-subbuild/libraw-populate-prefix/src/LibRaw-0.22.3.tar.gz'
+    if (Test-Path -LiteralPath $cachedLibRaw -PathType Leaf) {
+        [IO.File]::Copy($cachedLibRaw,$libraw)
+    } else {
+        $curl = Require-File (Find-Program 'curl.exe') 'Windows curl'
+        Invoke-Tool $curl @('--fail','--location','--silent','--show-error','--max-time','120',
+            'https://www.libraw.org/data/LibRaw-0.22.3.tar.gz','--output',$libraw) | Out-Host
+    }
     Assert-ArchiveHash $libraw '789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4'
-    foreach ($name in 'LICENSE','THIRD_PARTY_NOTICES.md','CMakeLists.txt') {
+    foreach ($name in 'LICENSE','THIRD_PARTY_NOTICES.md','CMakeLists.txt','VERSION') {
         [IO.File]::Copy((Require-File (Join-Path $repoRoot $name) $name),(Join-Path $stage $name))
     }
     $tar = Require-File (Find-Program 'tar.exe') 'Windows tar'
@@ -58,16 +63,19 @@ function Publish-Zip($Config, [string]$File) {
         }
         foreach ($expected in ($files + @('libraw-notices/LICENSE.CDDL','lcms-notices/LICENSE',
             'metadata-notices/Adobe-XMP.txt','metadata-notices/RSA-MD5.txt','metadata-notices/Expat.txt',
-            'metadata-notices/zlib.txt','metadata-notices/utf8proc.txt','sources/Corresponding-source.zip'))) {
+            'metadata-notices/zlib.txt','metadata-notices/utf8proc.txt','sources/Corresponding-source.zip',
+            'LICENSE','THIRD_PARTY_NOTICES.md','VERSION','QUICK-START.md','README.txt'))) {
             if ($entries -notcontains $expected) { throw "Package is missing $expected." }
         }
-        if ($entries -match '(^|/)afterimage-(tests|qt-probe|qt-shell-test)(\.exe)?$') {
+        if ($entries -match '(^|/)afterimage-(tests|qt-probe|qt-shell-test|mvp-qualification)(\.exe)?$') {
             throw 'An end-user package contains a test executable.'
         }
     } finally { $archive.Dispose() }
     $output = Join-Path $repoRoot 'out/packages'
     New-Directory $output
-    $filename = 'afterimage-' + $Config.Name + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' +
+    $version = (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim()
+    if ($version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
+    $filename = 'afterimage-' + $version + '-' + $Config.Name + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' +
         [guid]::NewGuid().ToString('N').Substring(0,8) + '.zip'
     $destination = Join-Path $output $filename
     [IO.File]::Move($File,$destination)
@@ -110,12 +118,14 @@ function Package-Windows($Config, [string]$Job, [string]$Sources) {
     Add-WindowsRuntime $Config $stage
     [IO.File]::Copy($Sources,(Join-Path $stage 'sources/Corresponding-source.zip'))
     Copy-Item -LiteralPath (Join-Path $build 'libraw-compat') -Destination (Join-Path $stage 'sources/modified-libraw-files') -Recurse
-    foreach ($name in 'LICENSE','THIRD_PARTY_NOTICES.md') {
+    foreach ($name in 'LICENSE','THIRD_PARTY_NOTICES.md','VERSION') {
         [IO.File]::Copy((Join-Path $repoRoot $name),(Join-Path $stage $name))
     }
+    [IO.File]::Copy((Join-Path $repoRoot 'docs/alpha-quick-start.md'),(Join-Path $stage 'QUICK-START.md'))
     Set-Content -LiteralPath (Join-Path $stage 'qt.conf') -Encoding ASCII -Value @('[Paths]','Prefix=.','Plugins=plugins')
     Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding ASCII -Value @(
-        'Extract the ZIP and run afterimage.exe.',
+        ('Afterimage ' + (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim() + ' - MVP Preview'),
+        'Extract the ZIP and run afterimage.exe. See QUICK-START.md.',
         'Windows 7 SP1 requires its installed Universal CRT.',
         'Sources and third-party license notices are in the sources directory.')
     $zip = Join-Path $Job 'package.zip'
