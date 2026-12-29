@@ -1,6 +1,7 @@
 #include "sharpening_study.hpp"
 #include "../imaging/sharpening_reference.hpp"
 #include "noise_study.hpp"
+#include "spatial_study.hpp"
 
 #include "application/library_session.hpp"
 #include "frontend/managed_render.hpp"
@@ -476,6 +477,45 @@ namespace afterimage::qualification {
             [&](int y, LinearRgb* row, std::size_t n) { composition.read(y, row, n); }, memory,
             output);
         require(Sha256FileHasher {}.hashFile(path) == digest, "Noise study changed source.");
+        std::cout << "Original digest unchanged.\n";
+        return 0;
+    }
+    void runSpatialCheck() { checkSpatialQualification(); }
+    int runSpatialStudy(const QStringList& args)
+    {
+        require(args.size() == 3,
+            "Usage: --spatial-study <source> <existing directory> "
+            "<photo|geometry|ektar|double-x|superia|bw>.");
+        QDir output(args[1]);
+        require(output.exists(), "Create study output directory first.");
+        QTemporaryDir temp;
+        require(temp.isValid(), "Cannot create spatial study catalog.");
+        const auto path = nativePath(args[0]);
+        const auto digest = Sha256FileHasher {}.hashFile(path);
+        auto catalog = LibrarySession::create(nativePath(temp.filePath("spatial.db")));
+        const auto photo
+            = catalog->importPlan(catalog->previewImport({ path })).imported.at(0).result.photoId;
+        auto variant = catalog->variantsForPhoto(photo).front();
+        const auto assets = catalog->assetsForPhoto(photo);
+        QElapsedTimer timer;
+        timer.start();
+        memory("Before initial decode");
+        auto source = readPhotoForExport(assets, variant.recipe, variant.source);
+        std::cout << "Initial source decode ms=" << timer.nsecsElapsed() / 1e6 << '\n';
+        memory("After initial decode");
+        if (!source.source || !source.hasRaster() || source.proxy) {
+            std::cout << "Source not admitted; RAW status="
+                      << (source.rawStatus ? int(*source.rawStatus) : -1) << '\n';
+            require(Sha256FileHasher {}.hashFile(path) == digest, "Rejected source changed.");
+            return 2;
+        }
+        require(source.source->contentHash == digest, "Verified digest mismatch.");
+        source.recipe = studyRecipe(source, args[2]);
+        std::cout << "Composition=" << source.compositionSize().width() << 'x'
+                  << source.compositionSize().height() << " verified SHA256=" << digest.toHex()
+                  << '\n';
+        runSpatialPhoto(source, assets, variant, args[2], output, memory);
+        require(Sha256FileHasher {}.hashFile(path) == digest, "Spatial study changed source.");
         std::cout << "Original digest unchanged.\n";
         return 0;
     }

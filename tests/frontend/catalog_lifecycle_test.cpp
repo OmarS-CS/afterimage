@@ -7987,9 +7987,11 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
-        if (command == "--sharpen-study" || command == "--noise-study") {
+        if (command == "--spatial-check") { afterimage::qualification::runSpatialCheck(); return 0; }
+        if (command == "--sharpen-study" || command == "--noise-study" || command == "--spatial-study") {
             QStringList arguments;
             for (int i=2;i<argc;++i) arguments << QString::fromLocal8Bit(argv[i]);
+            if (command == "--spatial-study") return afterimage::qualification::runSpatialStudy(arguments);
             return command == "--noise-study" ? afterimage::qualification::runNoiseStudy(arguments) : afterimage::qualification::runSharpeningStudy(arguments);
         }
         if (argc == 2 && command == "--icc-readiness-check") {
@@ -8280,6 +8282,7 @@ int main(int argc, char** argv)
         checkTonalControls(root, true);
         checkFilmNegativeProduction(root);
         checkProductionSharpening(root);
+        afterimage::qualification::runSpatialCheck();
         checkMaximumJpegExport(root);
         checkThumbnailCache(root);
         checkColorManagement(window, root);

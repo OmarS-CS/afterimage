@@ -15,10 +15,10 @@ namespace afterimage::qualification {
     // Small test-only area accumulator; all retained RGB is display-sized.
     class NoiseStudyArea final {
     public:
-        explicit NoiseStudyArea(QSize full) : full_(full), target_(full)
+        explicit NoiseStudyArea(QSize full, int edge = 320) : full_(full), target_(full)
         {
-            if (std::max(full.width(), full.height()) > 320)
-                target_ = full.scaled(320, 320, Qt::KeepAspectRatio).expandedTo({ 1, 1 });
+            if (std::max(full.width(), full.height()) > edge)
+                target_ = full.scaled(edge, edge, Qt::KeepAspectRatio).expandedTo({ 1, 1 });
             sums_.resize(std::size_t(target_.width()) * target_.height());
             horizontal_.resize(target_.width());
         }
@@ -49,6 +49,7 @@ namespace afterimage::qualification {
             }
         }
         QSize size() const { return target_; }
+        std::size_t scratchBytes() const noexcept { return (sums_.capacity()+horizontal_.capacity())*sizeof(std::array<double,3>); }
         std::vector<LinearRgb> pixels() const
         {
             std::vector<LinearRgb> result(sums_.size());

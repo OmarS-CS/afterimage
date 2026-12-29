@@ -39,6 +39,7 @@
 | Production native-resolution Variant sharpening | [Sharpening v1](sharpening.md) |
 | Native-resolution sharpening candidate evaluation | [Sharpening algorithm qualification](sharpening-qualification.md) |
 | Test-only native-resolution noise reduction | [Noise reduction algorithm qualification](noise-qualification.md) |
+| Test-only exact spatial region reuse and paint latency | [Bounded spatial preview qualification](spatial-preview-qualification.md) |
 | Reviewed default-Variant JPEG export | [Batch JPEG Export](batch-export.md) |
 | Library capture-date order, pagination, and persisted keys | [Capture-date sorting](capture-date-sorting.md) |
 | Explicit refresh for selected Photos | [Batch metadata discovery](metadata-batch.md) |
