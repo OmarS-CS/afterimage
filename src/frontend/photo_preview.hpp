@@ -210,6 +210,8 @@ namespace afterimage::frontend {
         void resizeEvent(QResizeEvent* event) override;
 
     private:
+        // Offscreen qualification observes the production viewport mapping.
+        friend class NativeInspectionStudy;
         [[nodiscard]] QSize compositionSize() const;
         [[nodiscard]] QRectF inspectionPane() const;
         [[nodiscard]] QRectF comparisonPane(bool before) const;

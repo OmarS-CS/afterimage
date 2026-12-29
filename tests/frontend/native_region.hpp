@@ -1,0 +1,229 @@
+#pragma once
+
+#include "spatial_region.hpp"
+#include "core/file_hasher.hpp"
+#include "imaging/sharpening.hpp"
+
+#include <functional>
+#include <list>
+
+namespace afterimage::qualification {
+    struct NativeRegionResult {
+        QImage image;
+        double prepareMs = 0, filterMs = 0, displayMs = 0, transformSetupMs = 0;
+        std::size_t scratchBytes = 0, cacheBytes = 0;
+        int hits = 0, misses = 0, evictions = 0, rows = 0;
+        bool rejected = false, fallback = false;
+    };
+
+    // One worker owns this disposable LRU and its monitor transform. The caller
+    // retains the already admitted and verified source for the duration of render.
+    class NativeRegionEvaluator final {
+    public:
+        static constexpr int patchWidth = 256, patchHeight = 192;
+        // Peak explicit pixel payload: 19 sharpening rows (RGB and two doubles),
+        // output row, 16-row reader and display strips, straightening block,
+        // RGB888 delivery image, transform row and strip, plus bookkeeping.
+        static constexpr std::size_t scratchReserve = 512 * 1024;
+
+        void clear()
+        {
+            entries_.clear();
+            retained_ = 0;
+            identity_.reset();
+            monitor_.reset();
+            monitorDigest_.reset();
+        }
+
+        NativeRegionResult render(const PhotoPreviewResult& source, std::uint64_t verificationEpoch,
+            QRect region, const imaging::ProfileInput& monitor, bool useCache,
+            const std::function<bool()>& cancelled,
+            std::size_t memoryBudgetBytes = 16 * 1024 * 1024)
+        {
+            NativeRegionResult result;
+            const auto stop = [&] { return cancelled && cancelled(); };
+            auto key = verifiedPreSpatialIdentity(source, verificationEpoch);
+            if (!key || !(source.source->interpretation == source.interpretation)
+                || source.incompatibleCrop || source.incompatibleNegative
+                || source.incompatibleStraightening || memoryBudgetBytes < scratchReserve) {
+                clear();
+                result.rejected = true;
+                return result;
+            }
+            const QRect domain(QPoint {}, key->compositionSize);
+            if (region.isEmpty() || region.width() > patchWidth || region.height() > patchHeight
+                || !domain.contains(region)) {
+                result.rejected = true;
+                return result;
+            }
+            if (!identity_ || !(*identity_ == *key)) {
+                result.evictions = int(entries_.size());
+                entries_.clear();
+                retained_ = 0;
+                identity_ = std::move(key);
+            }
+            const std::size_t budget
+                = useCache ? std::min(spatialCacheBudget, memoryBudgetBytes - scratchReserve) : 0;
+            evictTo(budget, result);
+            result.cacheBytes = retained_;
+            if (stop())
+                return result;
+
+            const auto settings = source.recipe.sharpening;
+            const int radius = settings.neutral() ? 0 : settings.support();
+            const auto expanded = [&](int halo) {
+                return region.adjusted(-halo, -halo, halo, halo).intersected(domain);
+            };
+            const QRect required = expanded(radius);
+            // Reserve the maximum sharpening support even for a neutral Before
+            // patch. Radius and amount changes never alter pre-spatial pixels.
+            const QRect prepared = expanded(Sharpening(100, 30, 0).support());
+            QElapsedTimer stage;
+            stage.start();
+            const Entry* entry = nullptr;
+            std::optional<PreSpatialReader> reader;
+            if (useCache) {
+                auto found = std::find_if(entries_.begin(), entries_.end(),
+                    [&](const Entry& item) { return item.rect.contains(required); });
+                if (found != entries_.end()) {
+                    entries_.splice(entries_.begin(), entries_, found);
+                    entry = &entries_.front();
+                    ++result.hits;
+                }
+                else {
+                    ++result.misses;
+                    if (byteCount(prepared) <= budget) {
+                        evictTo(budget - byteCount(prepared), result);
+                        if (entries_.size() == maxEntries)
+                            evictOne(result);
+                        reader.emplace(source);
+                        Entry fresh { prepared,
+                            std::make_unique<LinearRgb[]>(PreSpatialCache::pixels(prepared)) };
+                        if (!reader->fill(prepared, fresh.pixels.get(), stop) || stop()) {
+                            result.prepareMs = stage.nsecsElapsed() / 1e6;
+                            result.cacheBytes = retained_;
+                            return result;
+                        }
+                        entries_.push_front(std::move(fresh));
+                        retained_ += byteCount(prepared);
+                        entry = &entries_.front();
+                    }
+                    else
+                        result.fallback = true;
+                }
+            }
+            if (!entry)
+                reader.emplace(source);
+            result.prepareMs = stage.nsecsElapsed() / 1e6;
+            result.cacheBytes = retained_;
+            if (stop())
+                return result;
+
+            stage.restart();
+            const auto digest = monitor.present
+                ? std::optional<FileHash>(hashBytes(monitor.bytes.data(), monitor.bytes.size()))
+                : std::nullopt;
+            if (!monitor_ || monitorDigest_ != digest) {
+                monitor_.emplace(imaging::monitorColorConversion(monitor));
+                monitorDigest_ = digest;
+            }
+            result.transformSetupMs = stage.nsecsElapsed() / 1e6;
+            result.displayMs = result.transformSetupMs;
+            QImage image(region.size(), QImage::Format_RGB888);
+            if (image.isNull()) {
+                result.rejected = true;
+                return result;
+            }
+
+            // The filter sees the same ordered rows with and without storage.
+            // Only returned inner pixels are converted, so a patch edge can
+            // contribute a reflected sample solely at a true composition edge.
+            constexpr int stripRows = 16;
+            std::vector<LinearRgb> strip;
+            int first = 0, end = 0;
+            bool interrupted = false;
+            double sourceMs = 0, iccMs = 0;
+            const auto read = [&](int y, LinearRgb* dst, std::size_t count) {
+                if (entry) {
+                    const std::size_t offset
+                        = std::size_t(required.y() + y - entry->rect.y()) * entry->rect.width()
+                        + required.x() - entry->rect.x();
+                    std::copy_n(entry->pixels.get() + offset, count, dst);
+                    return;
+                }
+                if (y == end) {
+                    QElapsedTimer input;
+                    input.start();
+                    first = y;
+                    end = std::min(first + stripRows, required.height());
+                    strip.resize(count * (end - first));
+                    interrupted = !reader->fill(
+                        QRect(required.x(), required.y() + first, required.width(), end - first),
+                        strip.data(), stop);
+                    sourceMs += input.nsecsElapsed() / 1e6;
+                }
+                std::copy_n(strip.data() + count * (y - first), count, dst);
+            };
+            frontend::WorkingPreview block;
+            block.pixels.resize(std::size_t(stripRows) * region.width());
+            const auto write = [&](int y, const LinearRgb*, const LinearRgb* pixels, std::size_t) {
+                const int outputY = required.y() + y - region.y();
+                if (outputY < 0 || outputY >= region.height())
+                    return;
+                const int line = outputY % stripRows;
+                std::copy_n(pixels + (region.x() - required.x()), region.width(),
+                    block.pixels.data() + std::size_t(line) * region.width());
+                ++result.rows;
+                if (line + 1 < stripRows && outputY + 1 < region.height())
+                    return;
+                QElapsedTimer display;
+                display.start();
+                block.size = { region.width(), line + 1 };
+                const auto encoded = frontend::transformDisplay(block, monitor_->transform);
+                if (encoded.isNull())
+                    throw std::runtime_error("Native region display conversion failed.");
+                for (int i = 0; i <= line; ++i)
+                    std::copy_n(encoded.constScanLine(i), 3 * region.width(),
+                        image.scanLine(outputY - line + i));
+                iccMs += display.nsecsElapsed() / 1e6;
+            };
+            stage.restart();
+            const bool complete = imaging::sharpenCompositionRows(required.width(),
+                required.height(), settings, read, write, [&] { return interrupted || stop(); });
+            result.filterMs = std::max(0., stage.nsecsElapsed() / 1e6 - sourceMs - iccMs);
+            result.prepareMs += sourceMs;
+            result.displayMs += iccMs;
+            result.scratchBytes = scratchReserve;
+            if (complete && !interrupted && !stop() && result.rows == region.height())
+                result.image = std::move(image);
+            return result;
+        }
+
+    private:
+        struct Entry {
+            QRect rect;
+            std::unique_ptr<LinearRgb[]> pixels;
+        };
+        static std::size_t byteCount(QRect rect)
+        {
+            return PreSpatialCache::pixels(rect) * sizeof(LinearRgb);
+        }
+        void evictOne(NativeRegionResult& result)
+        {
+            retained_ -= byteCount(entries_.back().rect);
+            entries_.pop_back();
+            ++result.evictions;
+        }
+        void evictTo(std::size_t limit, NativeRegionResult& result)
+        {
+            while (retained_ > limit)
+                evictOne(result);
+        }
+        static constexpr std::size_t maxEntries = 32;
+        std::list<Entry> entries_;
+        std::size_t retained_ = 0;
+        std::optional<PreSpatialIdentity> identity_;
+        std::optional<imaging::MonitorColorConversion> monitor_;
+        std::optional<FileHash> monitorDigest_;
+    };
+}

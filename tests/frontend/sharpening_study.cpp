@@ -2,6 +2,7 @@
 #include "../imaging/sharpening_reference.hpp"
 #include "noise_study.hpp"
 #include "spatial_study.hpp"
+#include "native_preview_study.hpp"
 
 #include "application/library_session.hpp"
 #include "frontend/managed_render.hpp"
@@ -481,6 +482,37 @@ namespace afterimage::qualification {
         return 0;
     }
     void runSpatialCheck() { checkSpatialQualification(); }
+    int runNativeStudy(const QStringList& args)
+    {
+        if (args.front() == "--native-check") {
+            checkNativeInteractions();
+            return 0;
+        }
+        require(
+            args.size() == 3, "Usage: --native-study <source> <photo|geometry|ektar|double-x>.");
+        QTemporaryDir temp;
+        require(temp.isValid(), "Cannot create native study catalog.");
+        const auto path = nativePath(args[1]);
+        const auto digest = Sha256FileHasher {}.hashFile(path);
+        auto catalog = LibrarySession::create(nativePath(temp.filePath("native.db")));
+        const auto photo
+            = catalog->importPlan(catalog->previewImport({ path })).imported.at(0).result.photoId;
+        const auto variant = catalog->variantsForPhoto(photo).front();
+        auto source
+            = readPhotoForExport(catalog->assetsForPhoto(photo), variant.recipe, variant.source);
+        require(source.source && source.source->contentHash == digest && source.hasRaster()
+                && !source.proxy,
+            "Native verified source required.");
+        source.variant = variant.key;
+        source.recipe = studyRecipe(source, args[2]);
+        memory("After decode");
+        studyNativePreview(
+            source, args[2] == "photo" && source.compositionSize().width() >= 1600, memory);
+        require(Sha256FileHasher {}.hashFile(path) == digest, "Source digest changed.");
+        std::cout << "Verified original SHA256=" << digest.toHex() << std::endl;
+        return 0;
+    }
+
     int runSpatialStudy(const QStringList& args)
     {
         require(args.size() == 3,
