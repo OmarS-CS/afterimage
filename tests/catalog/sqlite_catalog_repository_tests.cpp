@@ -67,16 +67,18 @@ TEST(EditClipboardTests, SelectiveSnapshotAndAtomicStaleBatch)
     auto from = repo.findVariantsForPhoto(source.id()).front();
     from.recipe.exposure = ExposureAdjustment(12);
     from.recipe.highlightsShadows = HighlightsShadows(0, 30);
+    from.recipe.sharpening = Sharpening(160, 19, 7);
     auto a = repo.findVariantsForPhoto(first.id()).front();
     auto b = repo.findVariantsForPhoto(second.id()).front();
     a.recipe.highlightsShadows = HighlightsShadows(40, 60);
     ASSERT_TRUE(repo.setVariantRecipe(a.key.id, a.recipe));
     const auto copy = repo.createVirtualCopy(a.key.id);
     ASSERT_TRUE(copy);
-    const EditClipboard clipboard(from, {false, true, true, false, false, false, false, false});
+    const EditClipboard clipboard(from, {false, true, true, false, false, false, false, false, true});
     from.recipe.exposure = ExposureAdjustment(-20);
     auto pasted = clipboard.paste(a);
     EXPECT_EQ(pasted.exposure.tenths(), 12);
+    EXPECT_EQ(pasted.sharpening, Sharpening(160, 19, 7));
     EXPECT_EQ(pasted.highlightsShadows.highlights(), 0);
     EXPECT_EQ(pasted.highlightsShadows.shadows(), 60);
     auto historical = b;
@@ -84,7 +86,7 @@ TEST(EditClipboardTests, SelectiveSnapshotAndAtomicStaleBatch)
     EXPECT_THROW((void)clipboard.paste(historical), std::invalid_argument);
     const std::vector<VariantRecipeChange> plan {{a, pasted, {}}, {b, clipboard.paste(b), {}}};
     auto intervening = b.recipe;
-    intervening.exposure = ExposureAdjustment(4);
+    intervening.sharpening = Sharpening(0, 15, 8);
     ASSERT_TRUE(repo.setVariantRecipe(b.key.id, intervening));
     EXPECT_THROW(repo.applyVariantRecipes(plan), std::runtime_error);
     EXPECT_EQ(repo.findVariant(a.key.id)->recipe, a.recipe);

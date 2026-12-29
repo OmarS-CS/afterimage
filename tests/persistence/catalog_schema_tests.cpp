@@ -421,6 +421,7 @@ TEST(CatalogSchemaTests, MigratesSchema25NegativeAsDisabled)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    test::dropSharpeningStorage(database);
     database.execute("DROP TABLE film_roll_memberships; DROP TABLE film_rolls;"
                      "ALTER TABLE photo_variants DROP COLUMN negative_v1; PRAGMA user_version = 25;"
                      "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
@@ -438,6 +439,7 @@ TEST(CatalogSchemaTests, MigratesSchema26FilmRollsEmpty)
 {
     auto database = SqliteDatabase::inMemory();
     initializeCatalogSchema(database);
+    test::dropSharpeningStorage(database);
     database.execute("DROP TABLE film_roll_memberships; DROP TABLE film_rolls; PRAGMA user_version=26;"
                      "INSERT INTO photos(id,rating) VALUES ('550e8400-e29b-41d4-a716-446655440000',4);");
     openExistingCatalogSchema(database);
@@ -525,4 +527,24 @@ TEST(CatalogSchemaTests, RejectsSameColumnNamesWithoutCatalogConstraints)
         "CREATE INDEX assets_content_hash_index ON assets(hash_algorithm, content_hash);");
     database.execute(triggerSql);
     EXPECT_THROW(openExistingCatalogSchema(database), std::runtime_error);
+}
+
+TEST(CatalogSchemaTests, MigratesSchema27SharpeningAsIdentity)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    test::dropSharpeningStorage(database);
+    database.execute("PRAGMA user_version=27; INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
+                     "UPDATE photo_variants SET exposure_tenths=13;");
+    openExistingCatalogSchema(database);
+    auto row=database.prepare("SELECT exposure_tenths,sharpen_amount_v1,sharpen_radius_v1,sharpen_threshold_v1 FROM photo_variants;");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.columnInt(0),13);
+    EXPECT_EQ(row.columnInt(1),0);
+    EXPECT_EQ(row.columnInt(2),10);
+    EXPECT_EQ(row.columnInt(3),3);
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET sharpen_amount_v1=201;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET sharpen_radius_v1=4;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET sharpen_threshold_v1=21;"), SqliteError);
 }

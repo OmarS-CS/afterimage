@@ -4,6 +4,7 @@
 #include "imaging/romm_rgb.hpp"
 #include "imaging/scanline_edits.hpp"
 #include "imaging/straightening.hpp"
+#include "imaging/sharpening.hpp"
 
 #include <QColorSpace>
 #include <QColorTransform>
@@ -137,12 +138,15 @@ namespace afterimage::frontend {
         const EditRecipe& recipe, int maxEdge, bool retainPreview, std::optional<bool> outputBpc,
         qint64* areaAndOutputNs = nullptr, QSize qualificationSize = {},
         const imaging::QualificationRowReader* qualificationRows = nullptr,
-        bool measureHistogram = true, const QRect& region = {},
+        bool measureHistogram = true, const QRect& requestedRegion = {},
         const imaging::IccTransform* displayTransform = nullptr,
         std::optional<bool> compatibilityLinearInput = std::nullopt,
         imaging::StraighteningKernel straighteningKernel = imaging::StraighteningKernel::CatmullRom,
         qint64* interpolationNs = nullptr)
     {
+        QRect region = requestedRegion;
+        const bool sharpened = !recipe.sharpening.neutral();
+        if (sharpened && (compatibilityLinearInput || qualificationRows)) return {};
         const bool rotated = recipe.rotation != UserRotation::Identity;
         const bool straightened = recipe.straightening.centidegrees() != 0;
         if (!validRotation(recipe.rotation))
@@ -170,6 +174,13 @@ namespace afterimage::frontend {
             bounds.right - bounds.left, bounds.bottom - bounds.top, recipe.straightening);
         if (!geometry || (straightened && qualificationRows))
             return {};
+        if (sharpened && !region.isEmpty()) {
+            const QSize trimmedSize(geometry->width, geometry->height);
+            const QRect domain(QPoint {}, swapsAxes(recipe.rotation) ? trimmedSize.transposed() : trimmedSize);
+            if (!domain.contains(region)) return {};
+            const int halo = recipe.sharpening.support();
+            region = region.adjusted(-halo, -halo, halo, halo).intersected(domain);
+        }
         if (!region.isEmpty() && !straightened) {
             QSize composition { bounds.right - bounds.left, bounds.bottom - bounds.top };
             if (swapsAxes(recipe.rotation))
@@ -369,25 +380,18 @@ namespace afterimage::frontend {
                 }
                 return true;
             };
-            for (int y = 0; y < size.height(); ++y) {
-                if (interrupted()) {
-                    return {};
-                }
+            const auto readRow = [&](int y) {
+                if (interrupted()) return false;
                 if (straightened) {
-                    if (y % stripHeight == 0 && !prepareStrip(y)) {
-                        if (badSource)
-                            break;
-                        return {};
-                    }
+                    if (y % stripHeight == 0 && !prepareStrip(y)) return false;
                     std::copy_n(
                         strip.data() + static_cast<std::size_t>(y % stripHeight) * size.width(),
                         row.size(), row.data());
-                    if (retainPreview && measureHistogram)
-                        rendered.histogram.add(row.data(), row.size());
+
                 }
                 else if (qualificationRows) {
                     if (recipe.crop || rotated || !(*qualificationRows)(y, row.data(), row.size()))
-                        return {};
+                        return false;
                 }
                 else if (raw) {
                     if (!rotated) {
@@ -445,12 +449,16 @@ namespace afterimage::frontend {
                     }
                     if (!source->transform.apply(row.data(), row.size())) {
                         badSource = true;
-                        break;
+                        return false;
                     }
                 }
                 if (!straightened)
-                    edits.apply(row.data(), row.size(),
-                        retainPreview && measureHistogram ? &rendered.histogram : nullptr);
+                    edits.apply(row.data(), row.size(), nullptr);
+                return true;
+            };
+            const auto consumeRow = [&](int y) {
+                if (retainPreview && measureHistogram)
+                    rendered.histogram.add(row.data(), row.size());
                 if (!compatibilityFullSize.isNull()) {
                     writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), row);
                 }
@@ -479,6 +487,28 @@ namespace afterimage::frontend {
                 });
                 if (areaAndOutputNs)
                     *areaAndOutputNs += areaTimer.nsecsElapsed();
+            };
+            if (sharpened) {
+                bool failedRead = false;
+                const bool complete = imaging::sharpenCompositionRows(size.width(), size.height(), recipe.sharpening,
+                    [&](int y, LinearRgb* pixels, std::size_t count) {
+                        if (!readRow(y)) { failedRead = true; return; }
+                        std::copy_n(row.data(), count, pixels);
+                    },
+                    [&](int y, const LinearRgb*, const LinearRgb* pixels, std::size_t count) {
+                        std::copy_n(pixels, count, row.data());
+                        consumeRow(y);
+                    }, [&] { return failedRead || interrupted(); });
+                if (!complete && !badSource) return {};
+            }
+            else {
+                for (int y = 0; y < size.height(); ++y) {
+                    if (!readRow(y)) {
+                        if (badSource) break;
+                        return {};
+                    }
+                    consumeRow(y);
+                }
             }
             if (!badSource) {
                 if (!compatibilityFullSize.isNull()) {
@@ -491,6 +521,8 @@ namespace afterimage::frontend {
                 rendered.canonical = std::move(canonical);
                 if (!displayTransform)
                     rendered.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
+                if (sharpened && region != requestedRegion && !requestedRegion.isEmpty())
+                    rendered.image = rendered.image.copy(QRect(requestedRegion.topLeft() - region.topLeft(), requestedRegion.size()));
                 return rendered;
             }
             if (source->identity.status != imaging::InputProfileStatus::EmbeddedProfile) {
@@ -663,6 +695,17 @@ namespace afterimage::frontend {
         if (!source.source || !source.hasRaster() || !source.cropMatches() || !source.negativeMatches())
             return {};
         const auto& recipe = source.recipe;
+        // Sharpened drafts use the same native neighborhood and a smaller final
+        // display target. Never apply a scaled-radius approximation to a proxy.
+        if (!recipe.sharpening.neutral()) {
+            if (!source.hasManagedRgb()) return {};
+            const imaging::ProfileInput fallback { true, {} }, none {};
+            const bool useFallback = source.source->inputProfile
+                && source.source->inputProfile->status == imaging::InputProfileStatus::InvalidProfileFallbackSRGB;
+            const auto& input = useFallback ? fallback : source.embeddedProfile ? *source.embeddedProfile : none;
+            return renderWorkingPhoto(source.raster, input, source.rawRaster.get(), recipe, 320,
+                true, true, nullptr, {}, nullptr, false);
+        }
         const auto full = source.fullRasterSize();
         const auto bounds
             = recipe.crop ? recipe.crop->edges() : CropEdges { 0, 0, full.width(), full.height() };
@@ -787,6 +830,7 @@ namespace afterimage::frontend {
                 source.rawRaster.get(), source.recipe, edge, false, true, areaAndOutputNs)
                 .image;
         }
+        if (!source.recipe.sharpening.neutral() && !source.hasManagedRgb()) return {};
         if (source.recipe.straightening.centidegrees()) {
             if (source.rawRaster)
                 return renderWorkingPhoto({}, {}, source.rawRaster.get(), source.recipe, edge, false,
@@ -837,6 +881,7 @@ namespace afterimage::frontend {
                 source.recipe, 0, false, bpc, nullptr, {}, nullptr, false,
                 region, associated ? &display.transform : nullptr).image;
         }
+        if (!source.recipe.sharpening.neutral() && !source.hasManagedRgb()) return {};
         if (source.recipe.straightening.centidegrees()) {
             const auto input = compatibilityInput(source.raster, source.linearInput);
             return renderWorkingPhoto(input, {}, nullptr, source.recipe, 0, false, std::nullopt,

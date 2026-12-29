@@ -704,3 +704,16 @@ The test-only `SharpeningQualification.*` checks separable rolling-row Gaussian 
 | Windows Debug x64/x86, Ubuntu Debug and Windows 7 SP1 | Deferred under standard validation |
 
 Windows suites ran serially with two logical CPUs and two compiler jobs. No test retries or deadline failures occurred. All 50 common photographic PNGs were byte-identical between the two Windows architectures and all four smooth D40 PNGs matched Ubuntu. Maximum independent synthetic working-channel error was 2.22e-16 approximately, and all admitted real smooth reference comparisons showed zero measurable error. All examined source digests matched the original fixtures. Both experimental RAW thumbnail renderers remain qualification-only and no new packages or version were produced.
+
+## Production Non-destructive Sharpening v1
+
+The [Sharpening v1 report](sharpening.md) records schema 28, versioned exact native-composition filtering, production/reference working-pixel and region checks, histogram, actual paint timings, bounded row memory, persisted controls, grouped edit transfer and Undo/Redo, individual/batch export equivalence, native source rejection and original-file preservation. The initial x64 compilation detected a Qt `slots` macro conflict in the shared operator; after renaming the local row-count variable, the focused suite passed all 40 tests and the focused Qt production check passed. The standard Windows suites then ran serially with the existing two logical CPU affinity and two compiler jobs, unchanged deadlines. All 254 tests passed on both architectures. The final x64 study-only rebuild included the explicit in-flight supersession measurement; it changed no production source or CTest assertion.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 Release | 254/254 passed, 581.40 s total; CatalogLifecycle 103.22 s |
+| Windows 11 x86 Release | 254/254 passed, 504.60 s total; CatalogLifecycle 133.60 s |
+
+All twelve admitted real production native-pixel region PNGs matched the qualified full-composition outputs byte for byte. The seven x64 and five x86 paint studies each processed ten draft updates, cancellation, commit and fully covered native inspection with zero additional source-loader requests. Two larger RAW negative inputs hit the existing x86 admission boundary. Real-image p95 draft response missed the provisional 100 ms target; see the measured limitations rather than treating the asynchronous scheduling latency as a complete paint measurement. No test retries or deadline changes were required for the Windows suites. The full matrix remains required for release qualification.
+
+Ubuntu GCC Release built and passed 40/40 focused numerical, migration, clipboard and history tests, the production sharpening/Comparison/negative Qt checks and the admitted real D40 production study. Its native region matched the Windows SHA-256, with complete inspection coverage and no additional source loading. Windows Debug x64/x86, Ubuntu Debug, full Ubuntu Release and Windows 7 SP1 remain deferred under standard validation. No runtime dependency or compatibility policy changes were introduced.

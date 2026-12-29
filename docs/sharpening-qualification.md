@@ -1,3 +1,7 @@
+# Qualification record
+
+Production integration was subsequently approved. See [Sharpening v1](sharpening.md) for the implemented operator and production validation. This document preserves the original qualification evidence.
+
 # Non-destructive Sharpening v1 — algorithm qualification
 
 This phase qualifies an isolated test-only operator in `tests/imaging/sharpening_candidate.hpp`, an independent direct two-dimensional reference in `tests/imaging/sharpening_reference.hpp`, and tests and the existing Qt test executable's opt-in `--sharpen-study` command. The application, saved recipes, source interpretation, caches, catalog, editing UI and distribution version remain unchanged.

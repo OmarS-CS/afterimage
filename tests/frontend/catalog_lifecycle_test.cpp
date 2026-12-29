@@ -27,6 +27,7 @@
 #include "../application/metadata_fixture.hpp"
 #include "../imaging/film_negative_candidate.hpp"
 #include "sharpening_study.hpp"
+#include "../imaging/sharpening_reference.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -4543,11 +4544,12 @@ namespace {
         check(chosen->crop==recipe.crop && chosen->rotation==recipe.rotation && chosen->exposure.tenths()==1,"Conversion altered existing edits.");
         check(hasEffectiveEdit(*chosen) && thumbnailRecipeFingerprint(*chosen)!=thumbnailRecipeFingerprint(recipe),"Negative cache identity missing.");
         auto source=decoded;source.recipe=*chosen;
-        const auto result=renderManagedPhoto(decoded.raster,*decoded.embeddedProfile,nullptr,*chosen,0,true,OutputTransformVersion::IccV1);
+        source.recipe.sharpening=Sharpening(125,13,3);
+        const auto result=renderManagedPhoto(decoded.raster,*decoded.embeddedProfile,nullptr,source.recipe,0,true,OutputTransformVersion::IccV1);
         check(result.image.size()==QSize(44,74) && result.histogram.totalPixels==44u*74u,"Negative geometry or histogram mismatch.");
         check(!renderTonalDraft(source).image.isNull() && !renderEditedThumbnail(source,128).isNull(),"Negative draft or thumbnail unavailable.");
         const auto destination=nativePath(root.filePath("production-positive.jpg"));
-        check(exportPhotoJpeg(assets,*chosen,*decoded.source,destination)==JpegExportResult::Published,"Negative native export failed.");
+        check(exportPhotoJpeg(assets,source.recipe,*decoded.source,destination)==JpegExportResult::Published,"Negative native export failed.");
         check(QImage(displayPath(destination)).size()==result.image.size(),"Negative native export dimensions differ.");
         auto stale=source;stale.source->contentHash=hashBytes("stale",5);
         check(!stale.negativeMatches() && renderEditedThumbnail(stale,128).isNull(),"Stale film-base binding was accepted.");
@@ -5748,6 +5750,116 @@ namespace {
         QApplication::sendEvent(&view, &event);
     }
 
+    void checkProductionSharpening(const QTemporaryDir& root)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        using namespace afterimage::imaging;
+        const auto filename=root.filePath("sharpening-source.jpg");
+        QImage synthetic(61,47,QImage::Format_RGB32);
+        for(int y=0;y<synthetic.height();++y) for(int x=0;x<synthetic.width();++x)
+            synthetic.setPixel(x,y,qRgb((17*x+5*y)%256,(7*x+29*y)%256,(37*x+3*y)%256));
+        check(synthetic.save(filename,"JPEG",100),"Cannot save sharpening fixture.");
+        const auto path=nativePath(filename), catalog=nativePath(root.filePath("sharpening.db"));
+        const auto digest=Sha256FileHasher{}.hashFile(path);
+        auto library=LibrarySession::create(catalog);
+        const auto photo=library->importPlan(library->previewImport({path})).imported.front().result.photoId;
+        const auto variant=library->variantsForPhoto(photo).front();
+        const auto assets=library->assetsForPhoto(photo);
+        auto source=readPhotoForExport(assets,variant.recipe,variant.source);
+        check(source.source && source.hasManagedRgb(),"Sharpening fixture unavailable.");
+        auto recipe=variant.recipe;
+        recipe.exposure=ExposureAdjustment(6);
+        recipe.saturationVibrance=SaturationVibrance(10,-5);
+        recipe.crop=Crop::forSource({2,3,59,44},61,47,source.source->asset,digest,source.interpretation);
+        recipe.straightening=StraighteningAngle(370);
+        recipe.rotation=UserRotation::Clockwise90;
+        const auto render=[&](const EditRecipe& edit,int edge=0,bool retain=true){
+            return renderManagedPhoto(source.raster,*source.embeddedProfile,nullptr,edit,edge,retain,OutputTransformVersion::IccV1);
+        };
+        const auto before=render(recipe);
+        check(before.canonical!=nullptr,"Unsharpened native composition unavailable.");
+        auto dormant=recipe; dormant.sharpening=Sharpening(0,30,0);
+        check(dormant!=recipe && thumbnailRecipeFingerprint(dormant)==thumbnailRecipeFingerprint(recipe)
+            && before.image==render(dormant).image,"Dormant sharpening changed output identity.");
+        recipe.sharpening=Sharpening(140,17,3);
+        const auto after=render(recipe);
+        check(after.canonical && after.image!=before.image && after.image.size()==before.image.size(),"Native sharpening missing.");
+        const auto expected=qualification::sharpeningReference(before.canonical->pixels,before.image.width(),before.image.height(),
+            {140,17,3,qualification::SharpenHalo::SoftFivePercent});
+        RgbHistogram expectedHistogram;
+        for(std::size_t i=0;i<expected.size();++i) {
+            const auto a=after.canonical->pixels[i], b=expected[i];
+            check(std::abs(a.red-b.red)<3e-6 && std::abs(a.green-b.green)<3e-6 && std::abs(a.blue-b.blue)<3e-6,
+                "Production native sharpening differs from the independent reference.");
+        }
+        expectedHistogram.add(expected.data(),expected.size());
+        check(after.histogram.totalPixels==expected.size() && after.histogram.red.bins==expectedHistogram.red.bins
+            && after.histogram.green.bins==expectedHistogram.green.bins && after.histogram.blue.bins==expectedHistogram.blue.bins,
+            "Sharpened histogram does not match retained reference pixels.");
+        source.recipe=recipe;
+        source.source->inputProfile=after.input;
+        const auto size=after.image.size();
+        for(const QRect region : {QRect(0,0,3,4),QRect(size.width()-3,size.height()-4,3,4),QRect(9,10,13,17),QRect(0,0,size.width(),size.height())})
+            check(renderPreviewRegion(source,region,{})==after.image.copy(region),"Sharpened native region has a seam or wrong sample.");
+        auto narrow=recipe;
+        narrow.crop=Crop::forSource({4,3,5,44},61,47,source.source->asset,digest,source.interpretation);
+        narrow.straightening=StraighteningAngle {};
+        source.recipe=narrow;
+        const auto thin=render(narrow);
+        check(!thin.image.isNull() && renderPreviewRegion(source,QRect(4,0,3,1),{})==thin.image.copy(4,0,3,1),"Narrow composition boundary failed.");
+        source.recipe=recipe;
+        check(renderEditedThumbnail(source,16)==render(recipe,16,false).image,"Sharpened edited thumbnail differs from canonical area sampling.");
+        check(renderTonalDraft(source).image==after.image,"Small exact native draft differs from committed pixels.");
+        check(comparisonBaseline(recipe).sharpening.neutral() && comparisonBaseline(recipe).crop==recipe.crop,
+            "Comparison baseline retained sharpening or changed framing.");
+        library->setVariantRecipe(variant.key.id,recipe);
+        const auto individual=nativePath(root.filePath("sharpened-individual.jpg"));
+        check(exportPhotoJpeg(assets,recipe,*source.source,individual,{99,0})==JpegExportResult::Published,"Sharpened JPEG export failed.");
+        const auto destination=root.filePath("sharpen-batch");
+        check(QDir().mkpath(destination),"Cannot create sharpening batch destination.");
+        const auto plan=planBatchExport(*library,{photo},nativePath(destination),{99,0},BatchExportNaming::SourceBasename,BatchExportCollision::Skip);
+        const auto batch=executeBatchExport(plan);
+        check(batch.size()==1 && batch[0].status==BatchExportStatus::Exported
+            && readFixture(displayPath(individual))==readFixture(displayPath(batch[0].destination)),"Sharpened individual and batch exports differ.");
+
+        MainWindow window;
+        window.resize(1450,1080); window.show();
+        checkSuccess(window.openCatalog(displayPath(catalog)),"Cannot open sharpening fixture catalog.");
+        auto* loader=dynamic_cast<PhotoPreviewLoader*>(window.findChild<QObject*>("photoPreviewLoader"));
+        auto* view=dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>("photoPreview"));
+        auto* amount=window.findChild<QSlider*>("sharpenAmountSlider");
+        auto* radius=window.findChild<QDoubleSpinBox*>("sharpenRadiusInput");
+        auto* threshold=window.findChild<QDoubleSpinBox*>("sharpenThresholdInput");
+        auto* reset=window.findChild<QPushButton*>("resetSharpening");
+        auto* exportButton=window.findChild<QPushButton*>("exportJpeg");
+        check(loader && view && amount && radius && threshold && reset && exportButton,"Sharpening controls missing.");
+        waitFor([&]{return exportButton->isEnabled();},"Initial sharpened UI not authoritative.");
+        const auto loads=loader->sourceLoadCount();
+        check(amount->value()==140 && radius->value()==1.7 && threshold->value()==0.003,"Sharpening controls did not reopen exact values.");
+        const auto committed=library->variant(variant.key.id).recipe;
+        amount->setSliderDown(true);
+        const auto original=view->workingPreview();
+        QElapsedTimer timer; timer.start();
+        amount->setValue(180);
+        waitFor([&]{return !loader->loading() && view->workingPreview()!=original;},"Sharpening draft not delivered.");
+        view->repaint();
+        std::cout<<"Sharpening fixture draft paint ms="<<timer.nsecsElapsed()/1e6<<'\n';
+        check(!exportButton->isEnabled() && !view->canInspect() && library->variant(variant.key.id).recipe==committed,
+            "Sharpening draft changed committed state or authorized export.");
+        timer.restart(); amount->setSliderDown(false);
+        waitFor([&]{return exportButton->isEnabled() && library->variant(variant.key.id).recipe.sharpening.amount()==180;},"Sharpening commit not authoritative.");
+        view->repaint(); std::cout<<"Sharpening fixture commit paint ms="<<timer.nsecsElapsed()/1e6<<'\n';
+        timer.restart(); view->setNativeZoom(true);
+        waitFor([&]{return view->inspectionReady();},"Sharpened native inspection not ready.");
+        view->repaint(); std::cout<<"Sharpening fixture inspection paint ms="<<timer.nsecsElapsed()/1e6<<'\n';
+        reset->click();
+        waitFor([&]{return exportButton->isEnabled() && library->variant(variant.key.id).recipe.sharpening==Sharpening {};},"Sharpening reset failed.");
+        check(library->variant(variant.key.id).recipe.crop==recipe.crop && loader->sourceLoadCount()==loads,
+            "Sharpening reset altered geometry or reloaded the source.");
+        check(Sha256FileHasher{}.hashFile(path)==digest,"Sharpening modified original source.");
+    }
+
     void checkComparisonView()
     {
         using namespace afterimage;
@@ -5767,6 +5879,7 @@ namespace {
         source.recipe.exposure = ExposureAdjustment(5);
         source.recipe.highlightsShadows = HighlightsShadows(22, -35);
         source.recipe.saturationVibrance = SaturationVibrance(31, -21);
+        source.recipe.sharpening = Sharpening(125, 17, 3);
         source.recipe.crop = Crop::forSource({ 11, 19, 438, 280 }, 457, 301,
             source.source->asset, source.source->contentHash, source.interpretation);
         source.recipe.straightening = StraighteningAngle(370);
@@ -7943,6 +8056,10 @@ int main(int argc, char** argv)
         }
         if (argc == 4 && command == "--negative-probe")
             return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),{});
+        if (argc == 2 && command == "--sharpen-production-check") {
+            QTemporaryDir fixtures; check(fixtures.isValid(), "Could not create sharpening fixtures.");
+            checkProductionSharpening(fixtures); return 0;
+        }
         if (argc == 2 && command == "--negative-production-check") {
             QTemporaryDir fixtures;
             check(fixtures.isValid(),"Could not create negative production fixtures.");
@@ -8162,6 +8279,7 @@ int main(int argc, char** argv)
         checkTonalControls(root);
         checkTonalControls(root, true);
         checkFilmNegativeProduction(root);
+        checkProductionSharpening(root);
         checkMaximumJpegExport(root);
         checkThumbnailCache(root);
         checkColorManagement(window, root);

@@ -56,11 +56,14 @@ namespace afterimage::frontend {
             result.incompatibleStraightening = result.hasRaster() && result.recipe.straightening.centidegrees()
                 && result.compositionSize().isEmpty();
             if (result.incompatibleStraightening) return;
+            if (!result.recipe.sharpening.neutral() && !result.hasManagedRgb()) return;
             if (result.hasManagedRgb()) {
                 static const imaging::ProfileInput noProfile;
+                auto renderRecipe = result.recipe;
+                if (result.straightenPreparation) renderRecipe.sharpening = Sharpening {};
                 auto managed = renderManagedPhoto(result.raster,
                     result.embeddedProfile ? *result.embeddedProfile : noProfile,
-                    result.rawRaster.get(), result.recipe, result.straightenPreparation ? 768 : maxPreviewEdge, true,
+                    result.rawRaster.get(), renderRecipe, result.straightenPreparation ? 768 : maxPreviewEdge, true,
                     outputVersion(result.interpretation), measureHistogram && !result.cropDraft && !result.straightenPreparation);
                 result.image = std::move(managed.image);
                 result.canonical = std::move(managed.canonical);
@@ -575,7 +578,7 @@ namespace afterimage::frontend {
         pending_->decoded.fullGeometry = variant.source.managesEncodedRgb()
             || cropDraft || straightenPreparation || variant.recipe.crop.has_value()
             || variant.recipe.straightening.centidegrees() || !variant.recipe.highlightsShadows.neutral()
-            || !variant.recipe.saturationVibrance.neutral();
+            || !variant.recipe.saturationVibrance.neutral() || !variant.recipe.sharpening.neutral();
         startPending();
     }
 

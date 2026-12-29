@@ -204,3 +204,24 @@ TEST(SharpeningQualification, CompositionBoundaryAndCancellation)
     const auto restarted=run(input,width,height,settings);
     EXPECT_EQ(std::memcmp(full.pixels.data(),restarted.pixels.data(),input.size()*sizeof(LinearRgb)),0);
 }
+
+TEST(SharpeningQualification, ProductionPolicyMatchesIndependentReferenceAndCancels)
+{
+    constexpr int width=13, height=9;
+    std::vector<LinearRgb> input(width*height), actual(input.size());
+    for(std::size_t i=0;i<input.size();++i)
+        input[i]={float(i%29)*.07f-.2f,float(i%7)*.2f,float(i%6)*.4f-1.f};
+    const auto expected=sharpeningReference(input,width,height,{175,30,7,SharpenHalo::SoftFivePercent});
+    int written=0;
+    const auto reader=[&](int y,LinearRgb* row,std::size_t count){std::copy_n(input.data()+std::size_t(y)*width,count,row);};
+    const auto sink=[&](int y,const LinearRgb*,const LinearRgb* row,std::size_t count){++written;std::copy_n(row,count,actual.data()+std::size_t(y)*width);};
+    EXPECT_TRUE(afterimage::imaging::sharpenCompositionRows(width,height,afterimage::Sharpening(175,30,7),reader,sink,[]{return false;}));
+    EXPECT_EQ(written,height);
+    agreement(actual,expected);
+    written=0;
+    EXPECT_FALSE(afterimage::imaging::sharpenCompositionRows(width,height,afterimage::Sharpening(175,30,7),reader,sink,[&]{return written>=3;}));
+    EXPECT_EQ(written,3);
+    written=0;
+    EXPECT_TRUE(afterimage::imaging::sharpenCompositionRows(width,height,afterimage::Sharpening(0,30,20),reader,sink,[]{return false;}));
+    EXPECT_EQ(std::memcmp(input.data(),actual.data(),input.size()*sizeof(LinearRgb)),0);
+}

@@ -65,7 +65,7 @@ namespace afterimage::frontend {
         return recipe.crop || recipe.rotation != UserRotation::Identity || recipe.straightening.centidegrees() != 0 || recipe.exposure.tenths() != 0
             || (usesGains(recipe) && !(recipe.whiteBalance == RenderedRgbGains { }))
             || usesNonIdentityCurve(recipe) || !recipe.highlightsShadows.neutral()
-            || !recipe.saturationVibrance.neutral() || recipe.negative.has_value();
+            || !recipe.saturationVibrance.neutral() || recipe.negative.has_value() || !recipe.sharpening.neutral();
     }
 
     FileHash thumbnailRecipeFingerprint(const EditRecipe& recipe)
@@ -97,6 +97,11 @@ namespace afterimage::frontend {
                 + ":" + std::to_string(recipe.saturationVibrance.vibrance());
         if (recipe.negative)
             serialized += ":film-negative:" + recipe.negative->toText();
+        if (!recipe.sharpening.neutral())
+            serialized += ":sharpening:" + std::to_string(Sharpening::semanticVersion)
+                + ":" + std::to_string(recipe.sharpening.amount())
+                + ":" + std::to_string(recipe.sharpening.radiusTenths())
+                + ":" + std::to_string(recipe.sharpening.thresholdThousandths());
         return hashText(serialized);
     }
 

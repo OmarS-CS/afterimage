@@ -244,6 +244,10 @@ namespace afterimage::frontend {
         std::array<QSlider*, 4> tonalSliders_ {};
         std::array<QSpinBox*, 4> tonalInputs_ {};
         std::array<QPushButton*, 4> tonalResets_ {};
+        std::array<QSlider*, 3> sharpeningSliders_ {};
+        std::array<QDoubleSpinBox*, 3> sharpeningInputs_ {};
+        QPushButton* resetSharpening_ {};
+        bool sharpeningGesture_ { false };
         QLabel* tonalStatus_ { nullptr };
         QTimer* tonalTimer_ { nullptr };
         QWidget* exportOptionsControls_ { nullptr };

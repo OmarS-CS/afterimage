@@ -1003,3 +1003,34 @@ TEST(LibrarySessionTests, ManagedCopyStopsBetweenGroupsAndCanResume)
     EXPECT_EQ(hasher.hashFile(firstCopy), hasher.hashFile(first));
     EXPECT_EQ(hasher.hashFile(secondCopy), hasher.hashFile(second));
 }
+
+TEST(EditHistoryTests, SharpeningClipboardHistoryAndDormantParameters)
+{
+    TemporaryLibraryDirectory root;
+    const auto file = root.path / "sharpen.jpg", catalog = root.path / "catalog.db";
+    writeFile(file, "original sharpening bytes");
+    const auto digest = Sha256FileHasher{}.hashFile(file);
+    auto library = LibrarySession::create(catalog);
+    const auto photo = library->importPlan(library->previewImport({file})).imported.front().result.photoId;
+    const auto original = library->variantsForPhoto(photo).front();
+    auto active = original.recipe;
+    active.sharpening = Sharpening(175, 23, 7);
+    library->commitRecipeEdit(original.key, original.source, original.recipe, active, "Sharpening");
+    const auto copy = library->createVirtualCopy(original.key.id);
+    ASSERT_EQ(copy.recipe, active);
+    auto dormant = active;
+    dormant.sharpening = Sharpening(0, 23, 7);
+    library->commitRecipeEdit(original.key, original.source, active, dormant, "Sharpening amount");
+    EXPECT_NE(original.recipe, dormant);
+    EXPECT_EQ(library->variant(original.key.id).recipe,dormant);
+    (void)library->restoreHistory(false);
+    EXPECT_EQ(library->variant(original.key.id).recipe,active);
+    (void)library->restoreHistory(true);
+    EXPECT_EQ(library->variant(original.key.id).recipe,dormant);
+    const EditClipboard clipboard(copy, {false,false,false,false,false,false,false,false,true});
+    EXPECT_EQ(clipboard.paste(library->variant(original.key.id)),active);
+    library=LibrarySession::open(catalog);
+    EXPECT_EQ(library->variant(original.key.id).recipe,dormant);
+    EXPECT_EQ(library->variant(copy.key.id).recipe,active);
+    EXPECT_EQ(Sha256FileHasher{}.hashFile(file),digest);
+}

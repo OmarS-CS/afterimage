@@ -3,11 +3,18 @@
 
 #include "application/library_session.hpp"
 #include "frontend/managed_render.hpp"
+#include "frontend/main_window.hpp"
+#include "frontend/photo_histogram_view.hpp"
 #include "frontend/photo_preview.hpp"
 #include "frontend/qt_path.hpp"
 #include "imaging/scanline_edits.hpp"
 
 #include <QDir>
+#include <QApplication>
+#include <QEventLoop>
+#include <QSlider>
+#include <QPushButton>
+#include <QThread>
 #include <QColorSpace>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
@@ -284,7 +291,7 @@ namespace afterimage::qualification {
     int runSharpeningStudy(const QStringList& arguments)
     {
         if(arguments.size()==1 && arguments.front()=="synthetic")return syntheticMemoryStudy();
-        require(arguments.size()==3||(arguments.size()==4 && arguments[3]=="soft"),"Usage: --sharpen-study <source> <existing output directory> <photo|geometry|ektar|double-x|superia|bw> [soft] or synthetic.");
+        require(arguments.size()==3||(arguments.size()==4 && (arguments[3]=="soft" || arguments[3]=="production")),"Usage: --sharpen-study <source> <existing output directory> <photo|geometry|ektar|double-x|superia|bw> [soft|production] or synthetic.");
         const auto filename=arguments[0];const QDir output(arguments[1]);const auto mode=arguments[2];
         require(output.exists(),"Create a new study output directory first.");
         QTemporaryDir temporary;require(temporary.isValid(),"Could not create study catalog.");
@@ -294,7 +301,7 @@ namespace afterimage::qualification {
         const auto photo=imported.imported.at(0).result.photoId;
         const auto variant=library->variantsForPhoto(photo).front();
         memory("Before decode"); QElapsedTimer timer;timer.start();
-        const auto source=readPhotoForExport(library->assetsForPhoto(photo),variant.recipe,variant.source);
+        auto source=readPhotoForExport(library->assetsForPhoto(photo),variant.recipe,variant.source);
         std::cout<<"Source decode ms="<<timer.nsecsElapsed()/1e6<<'\n';memory("After decode");
         if(!source.source || !source.hasRaster() || source.proxy) {
             std::cout<<"Source not admitted; RAW status="<<(source.rawStatus?int(*source.rawStatus):-1)<<'\n';
@@ -303,6 +310,64 @@ namespace afterimage::qualification {
         }
         require(source.source->contentHash==digest,"Study source revision mismatch.");
         timer.restart();const auto recipe=studyRecipe(source,mode);
+        if(arguments.size()==4 && arguments[3]=="production") {
+            auto sharpened=recipe; sharpened.sharpening=Sharpening(200,20,3);
+            source.recipe=sharpened;
+            const auto size=source.compositionSize();
+            const QSize regionSize(std::min(512,size.width()),std::min(384,size.height()));
+            const QRect region(QPoint((size.width()-regionSize.width())/2,(size.height()-regionSize.height())/2),regionSize);
+            timer.restart();
+            const auto native=renderPreviewRegion(source,region,{});
+            require(!native.isNull(),"Production native region unavailable.");
+            std::cout<<"Production region ms="<<timer.nsecsElapsed()/1e6<<" composition="<<size.width()<<'x'<<size.height()<<'\n';
+            require(native.save(output.filePath("production-native.png")),"Production region save failed.");
+            library->setVariantRecipe(variant.key.id,sharpened);
+            source={};
+            MainWindow window; window.resize(1450,1080); window.show();
+            const auto wait=[&](const auto& predicate,const char* description) {
+                QElapsedTimer deadline;deadline.start();
+                while(!predicate() && deadline.elapsed()<90000) {
+                    QApplication::processEvents(QEventLoop::AllEvents,5); QThread::msleep(5);
+                }
+                require(predicate(),description);
+            };
+            timer.restart();
+            require(window.openCatalog(displayPath(library->catalogPath())).isEmpty(),"Production study catalog open failed.");
+            auto* loader=dynamic_cast<PhotoPreviewLoader*>(window.findChild<QObject*>("photoPreviewLoader"));
+            auto* view=dynamic_cast<PhotoPreviewView*>(window.findChild<QLabel*>("photoPreview"));
+            auto* amount=window.findChild<QSlider*>("sharpenAmountSlider");
+            auto* exportButton=window.findChild<QPushButton*>("exportJpeg");
+            require(loader && view && amount && exportButton,"Production controls unavailable.");
+            wait([&]{return exportButton->isEnabled();},"Initial production preview unavailable.");
+            view->repaint();
+            std::cout<<"Initial authoritative paint ms="<<timer.nsecsElapsed()/1e6<<'\n';memory("Initial preview");
+            const auto loads=loader->sourceLoadCount();
+            amount->setSliderDown(true);
+            std::vector<double> samples;
+            for(int value:{60,100,140,180,120,200,160,80,150,190}) {
+                const auto previous=view->workingPreview(); timer.restart(); amount->setValue(value);
+                wait([&]{return !loader->loading() && view->workingPreview()!=previous;},"Native sharpening draft did not arrive.");
+                view->repaint(); samples.push_back(timer.nsecsElapsed()/1e6);
+                require(!exportButton->isEnabled() && !view->canInspect(),"Draft authorized native output.");
+            }
+            std::sort(samples.begin(),samples.end());
+            std::cout<<"Draft paint N="<<samples.size()<<" medianMs="<<(samples[4]+samples[5])/2
+                <<" p95Ms="<<samples.back()<<" maxMs="<<samples.back()<<'\n';memory("Draft preview");
+            // A superseded update must never become authoritative after release.
+            amount->setValue(30);
+            wait([&]{return loader->loading();},"Expected in-flight draft did not start.");
+            amount->setValue(175);
+            timer.restart(); amount->setSliderDown(false);
+            wait([&]{return exportButton->isEnabled() && library->variant(variant.key.id).recipe.sharpening.amount()==175;},"Sharpening commit unavailable.");
+            view->repaint(); std::cout<<"Commit paint after in-flight supersession ms="<<timer.nsecsElapsed()/1e6<<'\n';memory("Committed preview");
+            timer.restart(); view->setNativeZoom(true);
+            wait([&]{return view->inspectionReady();},"Native inspection unavailable.");
+            view->repaint(); std::cout<<"Inspection paint ms="<<timer.nsecsElapsed()/1e6<<" coverage="<<view->inspectionCoverage()
+                <<" additionalSourceLoads="<<loader->sourceLoadCount()-loads<<'\n';memory("Inspection");
+            require(window.grab().save(output.filePath("production-inspection.png")),"Production screenshot failed.");
+            require(Sha256FileHasher{}.hashFile(path)==digest,"Production sharpening modified the original.");
+            return 0;
+        }
         CompositionRows composition(source,recipe);
         const auto size=composition.size();
         std::cout<<"Source "<<source.fullRasterSize().width()<<'x'<<source.fullRasterSize().height()

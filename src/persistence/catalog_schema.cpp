@@ -825,6 +825,14 @@ namespace afterimage {
             database.execute("ALTER TABLE photo_variants ADD COLUMN negative_v1 TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 26;");
         }
 
+        void migrateVersion27To28(SqliteDatabase& database)
+        {
+            database.execute("ALTER TABLE photo_variants ADD COLUMN sharpen_amount_v1 INTEGER NOT NULL DEFAULT 0 CHECK(sharpen_amount_v1 BETWEEN 0 AND 200);"
+                "ALTER TABLE photo_variants ADD COLUMN sharpen_radius_v1 INTEGER NOT NULL DEFAULT 10 CHECK(sharpen_radius_v1 BETWEEN 5 AND 30);"
+                "ALTER TABLE photo_variants ADD COLUMN sharpen_threshold_v1 INTEGER NOT NULL DEFAULT 3 CHECK(sharpen_threshold_v1 BETWEEN 0 AND 20);"
+                "PRAGMA user_version = 28;");
+        }
+
         void migrateVersion26To27(SqliteDatabase& database)
         {
             database.execute(R"sql(
@@ -952,6 +960,8 @@ namespace afterimage {
                 schemas[24] = readSchema(reference);
                 migrateVersion26To27(reference);
                 schemas[25] = readSchema(reference);
+                migrateVersion27To28(reference);
+                schemas[26] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1124,6 +1134,9 @@ namespace afterimage {
             }
             if (version < 27) {
                 migrateVersion26To27(database);
+            }
+            if (version < 28) {
+                migrateVersion27To28(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

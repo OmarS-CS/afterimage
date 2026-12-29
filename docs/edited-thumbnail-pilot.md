@@ -52,3 +52,5 @@ The same fixture in the final Ubuntu Release retest took 6.4 ms to revalidate a 
 ## Next decision
 
 The LibRaw half-size qualification found quality failures in Bayer and X-Trans. The production pilot continues to use this full-resolution path. [Qualification and proposed next candidate](reduced-raw-thumbnail-qualification.md)
+
+Sharpening v1 is evaluated at native composition resolution before the existing edited-thumbnail area downsampler. Its version and three fixed-precision parameters enter the recipe fingerprint only when amount is nonzero, preserving all unsharpened cache keys, including recipes with dormant sharpening parameters. The qualified rolling-row filter does not change the production RAW decoder or Source Thumbnail v1. [Sharpening v1](sharpening.md)
