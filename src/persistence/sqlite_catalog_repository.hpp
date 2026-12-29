@@ -23,7 +23,8 @@ namespace afterimage {
         [[nodiscard]] std::optional<Variant> createVirtualCopy(const VariantId& id) override;
         [[nodiscard]] bool setVariantRecipe(const VariantId& id, const EditRecipe& recipe) override;
         void applyVariantRecipes(const std::vector<VariantRecipeChange>& changes,
-            const std::function<bool()>& stillCurrent = {}) override;
+            const std::function<bool()>& stillCurrent = {},
+            RecipeChangePurpose purpose = RecipeChangePurpose::Paste) override;
         [[nodiscard]] bool setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) override;
         [[nodiscard]] std::optional<Photo> updatePhotoCulling(
             const PhotoId& id, const PhotoCullingChange& change) override;

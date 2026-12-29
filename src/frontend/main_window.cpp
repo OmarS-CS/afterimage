@@ -155,6 +155,17 @@ namespace afterimage::frontend {
         });
         file->addSeparator();
         auto* edit = menuBar()->addMenu(tr("&Edit"));
+        undoEditAction_ = edit->addAction(tr("Undo Edit"));
+        redoEditAction_ = edit->addAction(tr("Redo Edit"));
+        undoEditAction_->setObjectName(QStringLiteral("undoEdit"));
+        redoEditAction_->setObjectName(QStringLiteral("redoEdit"));
+        undoEditAction_->setShortcuts(QKeySequence::Undo);
+        redoEditAction_->setShortcuts(QKeySequence::Redo);
+        undoEditAction_->setEnabled(false);
+        redoEditAction_->setEnabled(false);
+        connect(undoEditAction_, &QAction::triggered, this, [this] { restoreHistory(false); });
+        connect(redoEditAction_, &QAction::triggered, this, [this] { restoreHistory(true); });
+        edit->addSeparator();
         auto* copyActive = edit->addAction(tr("Copy Edits from Active Variant…"));
         auto* pasteActive = edit->addAction(tr("Paste Edits to Active Variant…"));
         edit->addSeparator();
@@ -169,6 +180,7 @@ namespace afterimage::frontend {
         connect(copyDefault, &QAction::triggered, this, [this] { copyEdits(false); });
         connect(pasteDefaults, &QAction::triggered, this, [this] { pasteEdits(false); });
         connect(edit, &QMenu::aboutToShow, this, [=] {
+            updateHistoryActions();
             const bool ready = editTransferAvailable();
             copyActive->setEnabled(ready && editVariant_.has_value());
             pasteActive->setEnabled(ready && editVariant_.has_value() && editClipboard_.has_value());
@@ -2520,6 +2532,7 @@ namespace afterimage::frontend {
 
     void MainWindow::updateEditControls()
     {
+        updateHistoryActions();
         const QSignalBlocker block { exposureInput_ };
         const double stops = selectedRecipe_ ? selectedRecipe_->exposure.tenths() / 10.0 : 0.0;
         if (exposureInput_->value() != stops) {
@@ -3061,6 +3074,78 @@ namespace afterimage::frontend {
             && !photoPreview_->comparing() && (!selectedRecipe_ || *selectedRecipe_ == savedRecipe_);
     }
 
+    void MainWindow::updateHistoryActions()
+    {
+        const bool ready = editTransferAvailable();
+        const auto update = [this](QAction* action, const HistoryEntry* entry, bool redo) {
+            QString label = redo ? tr("Redo Edit") : tr("Undo Edit");
+            // Empty and busy sessions never expose the worker-owned history.
+            if (entry) {
+                const bool other = std::any_of(entry->changes.begin(), entry->changes.end(), [this](const auto& change) {
+                    return !editVariant_ || change.before.key != *editVariant_;
+                });
+                label = (redo ? tr("Redo %1") : tr("Undo %1")).arg(QString::fromStdString(entry->label));
+                if (entry->changes.size() > 1)
+                    label += tr(" (%1 Variants)").arg(entry->changes.size());
+                else if (other)
+                    label += tr(" (other Variant)");
+            }
+            action->setText(label);
+            action->setEnabled(entry != nullptr);
+        };
+        update(undoEditAction_, ready ? library_->editHistory().nextUndo() : nullptr, false);
+        update(redoEditAction_, ready ? library_->editHistory().nextRedo() : nullptr, true);
+    }
+
+    void MainWindow::refreshCommittedRecipe(const Variant& before, const EditRecipe& after)
+    {
+        if (before.recipe == after) return;
+        if (before.isDefault()) thumbnailDelegate_->invalidateEditedThumbnail(before.key.photoId);
+        if (editVariant_ && *editVariant_ == before.key) {
+            if (before.recipe.rotation != after.rotation || !(before.recipe.crop == after.crop)
+                || before.recipe.straightening != after.straightening)
+                photoPreview_->resetNavigation();
+            savedRecipe_ = selectedRecipe_.emplace(after);
+            if (preview_ && preview_->variant == editVariant_ && preview_->complete && preview_->hasRaster() && !preview_->proxy)
+                showEditedPreview();
+            else
+                beginVariantPreview(library_->variant(before.key.id));
+        }
+    }
+
+    void MainWindow::restoreHistory(bool redo)
+    {
+        if (!editTransferAvailable()) return;
+        auto* session = library_.get();
+        const auto* entry = redo ? session->editHistory().nextRedo() : session->editHistory().nextUndo();
+        if (!entry) return;
+        const auto label = QString::fromStdString(entry->label);
+        const auto count = entry->changes.size();
+        if (count > 1) {
+            std::set<std::string> photos;
+            for (const auto& item : entry->changes) photos.insert(item.before.key.photoId.toString());
+            if (QMessageBox::question(this, redo ? tr("Redo batch edit") : tr("Undo batch edit"),
+                tr("%1 affects %2 Variants across %3 Photos. Restore all targets, including any outside the current selection?")
+                    .arg(label).arg(count).arg(photos.size()), QMessageBox::Yes | QMessageBox::Cancel,
+                QMessageBox::Cancel) != QMessageBox::Yes) return;
+        }
+        if (library_.get() != session || !editTransferAvailable()
+            || entry != (redo ? session->editHistory().nextRedo() : session->editHistory().nextUndo())) return;
+        try {
+            const auto& restored = session->restoreHistory(redo);
+            for (const auto& item : restored.changes) {
+                auto before = item.before;
+                if (!redo) before.recipe = item.after;
+                refreshCommittedRecipe(before, redo ? item.after : item.before.recipe);
+            }
+            statusBar()->showMessage((redo ? tr("Redid %1 on %2 Variants.") : tr("Undid %1 on %2 Variants."))
+                .arg(label).arg(count), 5000);
+        } catch (const std::exception& error) {
+            QMessageBox::warning(this, redo ? tr("Redo edit") : tr("Undo edit"), QString::fromUtf8(error.what()));
+        }
+        updateEditControls();
+    }
+
     void MainWindow::copyEdits(bool activeVariant)
     {
         if (!editTransferAvailable()) return;
@@ -3176,15 +3261,7 @@ namespace afterimage::frontend {
                 || !editTransferAvailable()) return;
             library_->applyEditPaste(changes);
             for (const auto& change : changes) {
-                if (change.expected.recipe == change.replacement) continue;
-                if (change.expected.isDefault()) thumbnailDelegate_->invalidateEditedThumbnail(change.expected.key.photoId);
-                if (editVariant_ && *editVariant_ == change.expected.key) {
-                    savedRecipe_ = selectedRecipe_.emplace(change.replacement);
-                    if (preview_ && preview_->complete && preview_->hasRaster() && !preview_->proxy)
-                        showEditedPreview();
-                    else
-                        beginVariantPreview(library_->variant(change.expected.key.id));
-                }
+                refreshCommittedRecipe(change.expected, change.replacement);
             }
             updateEditControls();
             statusBar()->showMessage(tr("Pasted edits to %1 Variants.").arg(changes.size() - noops), 5000);
@@ -3213,14 +3290,29 @@ namespace afterimage::frontend {
             return;
         }
         const auto recipe = *selectedRecipe_;
+        const auto before = savedRecipe_;
+        const auto label = [&]() {
+            if (!(before.negative == recipe.negative)) return tr("Film negative conversion");
+            if (!(before.crop == recipe.crop)) return tr("Crop");
+            if (before.rotation != recipe.rotation) return tr("Rotation");
+            if (before.straightening != recipe.straightening) return tr("Straightening");
+            if (!(before.masterCurve == recipe.masterCurve)) return tr("Master tone curve");
+            if (!(before.whiteBalance == recipe.whiteBalance)) return tr("White balance");
+            if (before.exposure.tenths() != recipe.exposure.tenths()) return tr("Exposure");
+            if (before.highlightsShadows.highlights() != recipe.highlightsShadows.highlights()) return tr("Highlights");
+            if (before.highlightsShadows.shadows() != recipe.highlightsShadows.shadows()) return tr("Shadows");
+            if (before.saturationVibrance.saturation() != recipe.saturationVibrance.saturation()) return tr("Saturation");
+            if (before.saturationVibrance.vibrance() != recipe.saturationVibrance.vibrance()) return tr("Vibrance");
+            return tr("Recipe adjustment");
+        }().toStdString();
         const auto photo = editVariant_->photoId;
         const bool defaultVariant = selectedVariantIsDefault_;
         if (defaultVariant)
             thumbnailDelegate_->setEditedRecipeSaving(photo, true);
         const auto error = std::make_shared<QString>();
-        auto* worker = QThread::create([session = library_.get(), id = editVariant_->id, recipe, error] {
+        auto* worker = QThread::create([session = library_.get(), key = *editVariant_, source = selectedInterpretation_, before, recipe, label, error] {
             try {
-                session->setVariantRecipe(id, recipe);
+                session->commitRecipeEdit(key, source, before, recipe, label);
             }
             catch (const std::exception& failure) {
                 *error = QString::fromUtf8(failure.what());

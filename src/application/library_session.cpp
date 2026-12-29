@@ -155,6 +155,18 @@ namespace afterimage {
         }
     }
 
+    void LibrarySession::commitRecipeEdit(const VariantKey& key, SourceInterpretation source,
+        const EditRecipe& before, const EditRecipe& after, std::string label) const
+    {
+        const auto expected = variant(key.id);
+        if (expected.key != key || expected.source != source || expected.recipe != before)
+            throw std::runtime_error("The committed edit changed before saving.");
+        const std::vector<VariantRecipeChange> changes {{ expected, after, {} }};
+        auto entry = history_.prepare(std::move(label), changes);
+        repository_->applyVariantRecipes(changes, {}, RecipeChangePurpose::CommittedEdit);
+        history_.record(std::move(entry));
+    }
+
     Asset LibrarySession::verifyNegativeBinding(const Variant& target) const
     {
         if (target.recipe.negative) {
@@ -194,6 +206,7 @@ namespace afterimage {
 
     void LibrarySession::applyEditPaste(const std::vector<VariantRecipeChange>& changes) const
     {
+        auto entry = history_.prepare("Paste edits", changes);
         // Full-file verification is deliberately outside the SQLite write transaction.
         struct Observation { std::filesystem::path path, resolved; MoveSourceState state; };
         std::vector<Observation> observed;
@@ -218,6 +231,58 @@ namespace afterimage {
             }
             return true;
         });
+        history_.record(std::move(entry));
+    }
+
+    const HistoryEntry& LibrarySession::restoreHistory(bool redo) const
+    {
+        const auto* entry = redo ? history_.nextRedo() : history_.nextUndo();
+        if (!entry) throw std::runtime_error("No edit history action is available.");
+
+        struct Observation { std::filesystem::path path, resolved; MoveSourceState state; };
+        std::vector<Observation> observed;
+        std::vector<VariantRecipeChange> changes;
+        changes.reserve(entry->changes.size());
+        for (const auto& item : entry->changes) {
+            auto expected = item.before;
+            if (!redo) expected.recipe = item.after;
+            const auto& replacement = redo ? item.after : item.before.recipe;
+            const auto current = variant(expected.key.id);
+            if (current.key != expected.key || current.copyNumber != expected.copyNumber
+                || current.source != expected.source || current.recipe != expected.recipe)
+                throw std::runtime_error("History is stale: a committed target has changed.");
+
+            std::optional<Asset> verified;
+            if (hasSourceBoundRecipe(expected.recipe) || hasSourceBoundRecipe(replacement)) {
+                for (const auto& asset : assetsForPhoto(expected.key.photoId)) {
+                    if (!matchesRecipeSource(expected.recipe, asset.id(), asset.fingerprint().contentHash, expected.source)
+                        || !matchesRecipeSource(replacement, asset.id(), asset.fingerprint().contentHash, expected.source)) continue;
+                    const auto resolved = std::filesystem::canonical(asset.path());
+                    const auto state = readMoveSourceState(resolved);
+                    if (!state) throw std::runtime_error("The history source is unavailable.");
+                    const auto fingerprint = inspector_.inspect(asset.path());
+                    if (std::filesystem::canonical(asset.path()) != resolved
+                        || !(readMoveSourceState(resolved) == state)
+                        || fingerprint.contentHash != asset.fingerprint().contentHash
+                        || fingerprint.sizeBytes != asset.fingerprint().sizeBytes)
+                        throw std::runtime_error("The history source revision has changed.");
+                    verified = asset;
+                    observed.push_back({ asset.path(), resolved, *state });
+                    break;
+                }
+                if (!verified) throw std::runtime_error("History source binding is incompatible.");
+            }
+            changes.push_back({ std::move(expected), replacement, std::move(verified) });
+        }
+        repository_->applyVariantRecipes(changes, [&] {
+            for (const auto& item : observed) {
+                if (std::filesystem::canonical(item.path) != item.resolved
+                    || !(readMoveSourceState(item.resolved) == std::optional<MoveSourceState>{item.state})) return false;
+            }
+            return true;
+        }, RecipeChangePurpose::HistoryRestore);
+        if (redo) history_.didRedo(); else history_.didUndo();
+        return *entry;
     }
 
     void LibrarySession::setVariantRawSourceMode(const VariantId& id, RawSourceMode mode) const

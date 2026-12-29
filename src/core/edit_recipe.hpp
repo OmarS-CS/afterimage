@@ -54,4 +54,16 @@ namespace afterimage {
         return recipe;
     }
 
+    inline bool hasSourceBoundRecipe(const EditRecipe& recipe) noexcept
+    {
+        return recipe.crop.has_value() || recipe.negative.has_value();
+    }
+
+    inline bool matchesRecipeSource(const EditRecipe& recipe, const AssetId& asset,
+        const FileHash& digest, SourceInterpretation source) noexcept
+    {
+        return (!recipe.crop || recipe.crop->matchesSource(asset, digest, source))
+            && (!recipe.negative || recipe.negative->matchesSource(asset, digest, source));
+    }
+
 } // namespace afterimage

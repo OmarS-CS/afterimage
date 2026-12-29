@@ -113,6 +113,9 @@ namespace afterimage::frontend {
         void createVirtualCopy();
         void copyEdits(bool activeVariant);
         void pasteEdits(bool activeVariant);
+        void updateHistoryActions();
+        void restoreHistory(bool redo);
+        void refreshCommittedRecipe(const Variant& before, const EditRecipe& after);
         [[nodiscard]] bool editTransferAvailable() const;
         void showPhotoPreview(PhotoPreviewResult result);
         void changeRawSource(RawSourceMode mode);
@@ -183,6 +186,8 @@ namespace afterimage::frontend {
         QAction* newCatalogAction_;
         QAction* openCatalogAction_;
         QAction* closeCatalogAction_;
+        QAction* undoEditAction_ { nullptr };
+        QAction* redoEditAction_ { nullptr };
         QAction* previewImportAction_;
         QAction* reviewImportAction_;
         QAction* reviewRecoveryAction_;

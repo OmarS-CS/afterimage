@@ -1,6 +1,7 @@
 #pragma once
 
 #include "application/batch_import_service.hpp"
+#include "application/edit_history.hpp"
 #include "core/edit_clipboard.hpp"
 
 #include <cstdint>
@@ -58,6 +59,10 @@ namespace afterimage {
         [[nodiscard]] Variant variant(const VariantId& id) const;
         [[nodiscard]] Variant createVirtualCopy(const VariantId& id) const;
         void setVariantRecipe(const VariantId& id, const EditRecipe& recipe) const;
+        void commitRecipeEdit(const VariantKey& key, SourceInterpretation source,
+            const EditRecipe& before, const EditRecipe& after, std::string label) const;
+        [[nodiscard]] const EditHistory& editHistory() const noexcept { return history_; }
+        [[nodiscard]] const HistoryEntry& restoreHistory(bool redo) const;
         [[nodiscard]] EditClipboard copyEdits(const VariantId& id, const EditComponents& selected) const;
         [[nodiscard]] VariantRecipeChange reviewEditPaste(const EditClipboard& clipboard, const VariantId& id) const;
         void applyEditPaste(const std::vector<VariantRecipeChange>& changes) const;
@@ -105,6 +110,7 @@ namespace afterimage {
         ImportBatchPlanner planner_;
         ImportService importer_;
         BatchImportService batch_;
+        mutable EditHistory history_;
     };
 
 } // namespace afterimage

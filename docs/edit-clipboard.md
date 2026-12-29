@@ -20,7 +20,7 @@ SQLite reuses the existing Variant recipe storage and `BEGIN IMMEDIATE` transact
 
 The review and verification run synchronously from the Edit command. Ordinary transfers are catalog-only. Verifying large negative batches may take considerably longer due to source I/O and hashing, including a second verification at Apply. The application does not decode a source merely to transfer adjustments.
 
-See [testing](testing.md) for qualification. Presets, undo/history, geometry transfer and batch export require separate review.
+See [testing](testing.md) for qualification. A successful paste is now one atomic [Undo/Redo v1](edit-history.md) entry. Presets and geometry transfer require separate review.
 
 ## Catalog performance
 

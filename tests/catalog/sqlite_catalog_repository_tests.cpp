@@ -99,6 +99,34 @@ TEST(EditClipboardTests, SelectiveSnapshotAndAtomicStaleBatch)
     EXPECT_EQ(repo.findVariant(copy->key.id)->recipe, copy->recipe);
 }
 
+TEST(EditHistoryTests, RepositoryRestorationRollsBackGeometryAndVersion)
+{
+    SqliteCatalogRepository repo { SqliteDatabase::inMemory() };
+    const Photo first { PhotoId::generate() }, second { PhotoId::generate() };
+    for (const auto& photo : {first, second}) repo.addPhotoWithAssets(photo, {makePrimaryAsset(photo.id())});
+    const auto a = repo.findVariantsForPhoto(first.id()).front();
+    const auto b = repo.findVariantsForPhoto(second.id()).front();
+    auto rotated = a.recipe;
+    rotated.rotation = UserRotation::Clockwise90;
+    auto legacy = b.recipe;
+    legacy.version = RecipeVersion::LinearRgb;
+    const std::vector<VariantRecipeChange> plan {{a, rotated, {}}, {b, legacy, {}}};
+    EXPECT_THROW(repo.applyVariantRecipes(plan), std::invalid_argument);
+    EXPECT_THROW(repo.applyVariantRecipes(plan, [] { return false; }, RecipeChangePurpose::HistoryRestore), std::runtime_error);
+    EXPECT_EQ(repo.findVariant(a.key.id)->recipe, a.recipe);
+    EXPECT_EQ(repo.findVariant(b.key.id)->recipe, b.recipe);
+    auto changed = b.recipe;
+    changed.exposure = ExposureAdjustment(4);
+    ASSERT_TRUE(repo.setVariantRecipe(b.key.id, changed));
+    EXPECT_THROW(repo.applyVariantRecipes(plan, {}, RecipeChangePurpose::HistoryRestore), std::runtime_error);
+    EXPECT_EQ(repo.findVariant(a.key.id)->recipe, a.recipe);
+    EXPECT_EQ(repo.findVariant(b.key.id)->recipe, changed);
+    ASSERT_TRUE(repo.setVariantRecipe(b.key.id, b.recipe));
+    repo.applyVariantRecipes(plan, {}, RecipeChangePurpose::HistoryRestore);
+    EXPECT_EQ(repo.findVariant(a.key.id)->recipe, rotated);
+    EXPECT_EQ(repo.findVariant(b.key.id)->recipe, legacy);
+}
+
 TEST(EditClipboardTests, NegativeEndpointsRetainTargetProvenance)
 {
     const PhotoId photo = PhotoId::generate();

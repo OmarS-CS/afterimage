@@ -111,6 +111,7 @@ add_library(afterimage-core
     src/application/import_batch_planner.cpp
     src/application/batch_import_service.cpp
     src/application/library_session.cpp
+    src/application/edit_history.cpp
     src/bootstrap/sqlite_library.cpp
 
     src/persistence/sqlite_database.cpp

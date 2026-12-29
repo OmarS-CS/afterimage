@@ -860,7 +860,7 @@ namespace afterimage {
     }
 
     void SqliteCatalogRepository::applyVariantRecipes(const std::vector<VariantRecipeChange>& changes,
-        const std::function<bool()>& stillCurrent)
+        const std::function<bool()>& stillCurrent, RecipeChangePurpose purpose)
     {
         SqliteTransaction transaction { database_ };
         std::set<std::string> seen;
@@ -872,20 +872,32 @@ namespace afterimage {
                 || current->source != expected.source || current->recipe != expected.recipe)
                 throw std::runtime_error("Batch review is stale. Review the targets again.");
             const auto& replacement = change.replacement;
-            if (replacement.version != expected.recipe.version || !(replacement.crop == expected.recipe.crop)
-                || replacement.rotation != expected.recipe.rotation || replacement.straightening != expected.recipe.straightening)
+            if (purpose == RecipeChangePurpose::Paste
+                && (replacement.version != expected.recipe.version || !(replacement.crop == expected.recipe.crop)
+                || replacement.rotation != expected.recipe.rotation || replacement.straightening != expected.recipe.straightening))
                 throw std::invalid_argument("Batch edit cannot change recipe semantics or geometry.");
-            if (!(replacement.negative == expected.recipe.negative)) {
+            if (purpose == RecipeChangePurpose::Paste && !(replacement.negative == expected.recipe.negative)) {
                 if (!change.verifiedPrimary || !replacement.negative || !expected.recipe.negative
                     || !(replacement.negative == expected.recipe.negative->withEndpoints(
                         replacement.negative->black(), replacement.negative->white())))
                     throw std::invalid_argument("Batch edit cannot change film-base provenance or conversion mode.");
             }
+            if (purpose == RecipeChangePurpose::HistoryRestore
+                && (hasSourceBoundRecipe(expected.recipe) || hasSourceBoundRecipe(replacement))) {
+                if (!change.verifiedPrimary
+                    || !matchesRecipeSource(expected.recipe, change.verifiedPrimary->id(),
+                        change.verifiedPrimary->fingerprint().contentHash, expected.source)
+                    || !matchesRecipeSource(replacement, change.verifiedPrimary->id(),
+                        change.verifiedPrimary->fingerprint().contentHash, expected.source))
+                    throw std::invalid_argument("History source binding is invalid.");
+            }
             if (change.verifiedPrimary) {
                 const auto& primary = *change.verifiedPrimary;
                 const auto assets = findAssetsForPhoto(expected.key.photoId);
                 const auto found = std::find_if(assets.begin(), assets.end(), [&](const Asset& asset) {
-                    return asset.role() == AssetRole::Primary && asset.id() == primary.id()
+                    return asset.role() == primary.role()
+                        && (purpose == RecipeChangePurpose::HistoryRestore || asset.role() == AssetRole::Primary)
+                        && asset.id() == primary.id()
                         && asset.path() == primary.path() && asset.fingerprint() == primary.fingerprint()
                         && asset.availability() == primary.availability();
                 });

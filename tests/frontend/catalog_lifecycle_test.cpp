@@ -54,6 +54,7 @@
 #include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -408,8 +409,98 @@ namespace {
         check(pastedTile.outcome == EditedThumbnailOutcome::Rendered && pastedTile.key
             && pastedTile.variant && pastedTile.variant->recipe == library->variant(thirdVariant.key.id).recipe,
             "Edited-thumbnail request reused a stale pre-paste recipe.");
+        auto* undo = window.findChild<QAction*>("undoEdit");
+        auto* redo = window.findChild<QAction*>("redoEdit");
+        check(undo && redo && undo->isEnabled() && undo->text().contains("2 Variants"),"Batch history action unavailable.");
+        const auto confirmHistory = [&](QAction* action, bool confirm) {
+            bool visited = false;
+            QTimer timer;
+            QObject::connect(&timer,&QTimer::timeout,&window,[&] {
+                if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    visited = true;
+                    dialog->button(confirm ? QMessageBox::Yes : QMessageBox::Cancel)->click();
+                }
+            });
+            timer.start(10); action->trigger(); timer.stop();
+            check(visited,"Batch undo/redo did not request confirmation.");
+        };
+        confirmHistory(undo,false);
+        check(library->variant(thirdVariant.key.id).recipe.exposure.tenths()==17,"Cancelled undo changed the target.");
+        confirmHistory(undo,true);
+        check(library->variant(thirdVariant.key.id).recipe==thirdVariant.recipe && redo->isEnabled(),"Batch undo failed.");
+        const auto undoneTile=loadEditedThumbnail(nativePath(catalog),third,thumbnailNamespace,thumbnailCache,&pastedTile);
+        check(undoneTile.outcome==EditedThumbnailOutcome::SourceOnly,"Undo retained an edited tile for an identity recipe.");
+        confirmHistory(redo,true);
+        check(library->variant(thirdVariant.key.id).recipe.exposure.tenths()==17,"Batch redo failed.");
+        check(library->variant(virtualCopy.key.id).recipe==virtualCopy.recipe,"Batch history modified an unrelated copy.");
         scope->setCurrentIndex(0);
         check(model->rowCount()==4 && sort->isEnabled(),"Leaving roll did not restore All Photos.");
+        window.closeCatalog();
+    }
+
+    void checkUndoRedo(afterimage::frontend::MainWindow& window, const QTemporaryDir& root)
+    {
+        using namespace afterimage;
+        using namespace afterimage::frontend;
+        const auto catalog=root.filePath("undo.db"), file=root.filePath("undo.jpg");
+        QImage fixture(48,32,QImage::Format_RGB32);
+        fixture.fill(QColor(70,120,180));
+        check(fixture.save(file,"JPEG"),"Could not create undo JPEG.");
+        auto library=LibrarySession::create(nativePath(catalog));
+        const auto photo=library->importPlan(library->previewImport({nativePath(file)})).imported.front().result.photoId;
+        const auto variant=library->variantsForPhoto(photo).front();
+        const auto digest=Sha256FileHasher{}.hashFile(nativePath(file));
+        checkSuccess(window.openCatalog(catalog),"Open undo fixture");
+        auto* undo=window.findChild<QAction*>("undoEdit");
+        auto* redo=window.findChild<QAction*>("redoEdit");
+        auto* exposure=window.findChild<QDoubleSpinBox*>("photoExposure");
+        auto* slider=window.findChild<QSlider*>("highlightsSlider");
+        auto* exportButton=window.findChild<QPushButton*>("exportJpeg");
+        auto* crop=window.findChild<QPushButton*>("beginCrop");
+        auto* search=window.findChild<QLineEdit*>("descriptiveMetadataSearch");
+        check(undo && redo && exposure && slider && exportButton && search && crop,"Undo controls unavailable.");
+        check(undo->shortcuts().contains(QKeySequence(Qt::CTRL | Qt::Key_Z)) && !redo->shortcuts().empty(),
+            "Standard history keyboard shortcuts are unavailable.");
+        waitFor([&]{return exportButton->isEnabled();},"Undo fixture preview unavailable.");
+        check(!undo->isEnabled() && !redo->isEnabled(),"New catalog inherited history.");
+        exposure->setValue(0.7);
+        waitFor([&]{return undo->isEnabled() && exportButton->isEnabled();},"Exposure commit did not enter history.");
+        const auto edited=library->variant(variant.key.id).recipe;
+        check(edited.exposure.tenths()==7,"Exposure did not persist.");
+        search->setFocus();search->insert("test");
+        QKeyEvent textUndo(QEvent::KeyPress,Qt::Key_Z,Qt::ControlModifier);
+        QApplication::sendEvent(search,&textUndo);
+        check(search->text().isEmpty() && library->variant(variant.key.id).recipe==edited,"Text undo changed the recipe.");
+        slider->setSliderDown(true);
+        slider->setValue(10);slider->setValue(20);slider->setValue(35);
+        check(!undo->isEnabled() && library->variant(variant.key.id).recipe==edited,"Tonal draft entered history before release.");
+        slider->setSliderDown(false);
+        waitFor([&]{return undo->isEnabled() && exportButton->isEnabled();},"Slider gesture did not commit.");
+        const auto tonal=library->variant(variant.key.id).recipe;
+        check(tonal.highlightsShadows.highlights()==35,"Slider gesture did not save final value.");
+        undo->trigger();
+        waitFor([&]{return exportButton->isEnabled();},"Undo preview unavailable.");
+        check(library->variant(variant.key.id).recipe==edited && slider->value()==0,"Gesture undo did not restore exact prior recipe.");
+        redo->trigger();
+        waitFor([&]{return exportButton->isEnabled();},"Redo preview unavailable.");
+        check(library->variant(variant.key.id).recipe==tonal && slider->value()==35,"Redo did not restore final gesture.");
+        undo->trigger();
+        undo->trigger();
+        waitFor([&]{return exportButton->isEnabled();},"Initial undo preview unavailable.");
+        check(library->variant(variant.key.id).recipe==variant.recipe && !undo->isEnabled(),"Gesture produced multiple history entries.");
+        exposure->setValue(-0.5);
+        waitFor([&]{return undo->isEnabled() && exportButton->isEnabled();},"Branch edit did not commit.");
+        check(!redo->isEnabled(),"New edit did not clear redo.");
+        crop->click();
+        auto* cancel=window.findChild<QPushButton*>("cancelCrop");
+        check(cancel && !undo->isEnabled(),"Crop draft did not block history.");
+        cancel->click();
+        check(undo->isEnabled() && !redo->isEnabled(),"Cancelled crop changed the history branch.");
+        check(Sha256FileHasher{}.hashFile(nativePath(file))==digest,"Undo/redo modified the original.");
+        window.closeCatalog();
+        check(!undo->isEnabled() && !redo->isEnabled(),"Closed catalog retained history actions.");
+        checkSuccess(window.openCatalog(catalog),"Reopen undo fixture");
+        check(!undo->isEnabled() && !redo->isEnabled(),"Reopened catalog retained session history.");
         window.closeCatalog();
     }
 
@@ -7836,6 +7927,14 @@ int main(int argc, char** argv)
             checkManualFilmRolls(window,fixtures);
             return 0;
         }
+        if (argc == 2 && command == "--undo-redo-check") {
+            QTemporaryDir fixtures;
+            check(fixtures.isValid(), "Could not create undo fixtures.");
+            afterimage::frontend::MainWindow window;
+            window.show();
+            checkUndoRedo(window, fixtures);
+            return 0;
+        }
         if (argc == 4 && command == "--negative-probe")
             return studyFilmNegative(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3]),{});
         if (argc == 2 && command == "--negative-production-check") {
@@ -8025,6 +8124,7 @@ int main(int argc, char** argv)
         checkAssetMetadata(window, root);
         checkManualCollections(window, root);
         checkManualFilmRolls(window, root);
+        checkUndoRedo(window, root);
         checkBatchJpegExport(window, root);
         checkBatchMetadata(window, root);
         checkImportPreview(window, root, first);

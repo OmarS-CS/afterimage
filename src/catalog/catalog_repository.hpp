@@ -23,6 +23,8 @@ namespace afterimage {
         std::optional<Asset> verifiedPrimary;
     };
 
+    enum class RecipeChangePurpose { Paste, CommittedEdit, HistoryRestore };
+
     struct PhotoMetadataContributors final {
         std::optional<Asset> raw;
         std::optional<Asset> jpeg;
@@ -145,7 +147,7 @@ namespace afterimage {
         }
 
         virtual void applyVariantRecipes(const std::vector<VariantRecipeChange>&,
-            const std::function<bool()>& = {})
+            const std::function<bool()>& = {}, RecipeChangePurpose = RecipeChangePurpose::Paste)
         {
             throw std::logic_error("This catalog does not support batch editing.");
         }

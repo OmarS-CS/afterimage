@@ -7,6 +7,8 @@
 #include "../persistence/catalog_schema_fixture.hpp"
 
 #include <filesystem>
+#include <chrono>
+#include <iostream>
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
@@ -709,6 +711,151 @@ TEST(EditClipboardTests, NegativePasteChecksRevisionAndPersistsAtomicResult)
     EXPECT_EQ(library->variant(variants[1].key.id).recipe, plan.replacement);
     EXPECT_EQ(library->variant(variants[0].key.id).recipe, variants[0].recipe);
     EXPECT_EQ(Sha256FileHasher{}.hashFile(path), plan.verifiedPrimary->fingerprint().contentHash);
+}
+
+TEST(EditHistoryTests, IndividualBranchAndSessionIsolation)
+{
+    TemporaryLibraryDirectory root;
+    const auto file = root.path / "history.jpg", catalog = root.path / "catalog.db";
+    writeFile(file, "original bytes");
+    auto library = LibrarySession::create(catalog);
+    const auto photo = library->importPlan(library->previewImport({file})).imported.front().result.photoId;
+    const auto original = library->variantsForPhoto(photo).front();
+    const auto copy = library->createVirtualCopy(original.key.id);
+    auto first = original.recipe;
+    first.exposure = ExposureAdjustment(7);
+    auto second = first;
+    second.rotation = UserRotation::Clockwise90;
+    library->commitRecipeEdit(original.key, original.source, original.recipe, first, "Exposure");
+    library->commitRecipeEdit(original.key, original.source, first, second, "Rotate");
+    EXPECT_EQ(library->editHistory().size(), 2u);
+    EXPECT_EQ(library->editHistory().nextUndo()->label, "Rotate");
+    (void)library->restoreHistory(false);
+    EXPECT_EQ(library->variant(original.key.id).recipe, first);
+    EXPECT_EQ(library->variant(copy.key.id).recipe, copy.recipe);
+    (void)library->restoreHistory(true);
+    EXPECT_EQ(library->variant(original.key.id).recipe, second);
+    (void)library->restoreHistory(false);
+    library->commitRecipeEdit(original.key, original.source, first, first, "No change");
+    ASSERT_TRUE(library->editHistory().nextRedo());
+    EXPECT_THROW(library->commitRecipeEdit(original.key, original.source, first, second,
+        std::string(EditHistory::maximumBytes, 'X')), std::runtime_error);
+    EXPECT_EQ(library->variant(original.key.id).recipe, first);
+    EXPECT_THROW(library->commitRecipeEdit(original.key, original.source, second, original.recipe, "Stale"), std::runtime_error);
+    ASSERT_TRUE(library->editHistory().nextRedo());
+    auto branch = first;
+    branch.highlightsShadows = HighlightsShadows(-40, 25);
+    library->commitRecipeEdit(original.key, original.source, first, branch, "Highlights and shadows");
+    EXPECT_FALSE(library->editHistory().nextRedo());
+    (void)library->restoreHistory(false);
+    EXPECT_EQ(library->variant(original.key.id).recipe, first);
+    (void)library->restoreHistory(false);
+    EXPECT_EQ(library->variant(original.key.id).recipe, original.recipe);
+    EXPECT_FALSE(library->editHistory().nextUndo());
+    (void)library->restoreHistory(true);
+    library = LibrarySession::open(catalog);
+    EXPECT_EQ(library->variant(original.key.id).recipe, first);
+    EXPECT_FALSE(library->editHistory().nextUndo());
+    EXPECT_FALSE(library->editHistory().nextRedo());
+}
+
+TEST(EditHistoryTests, RestoresBoundGeometryNegativeAndRejectsChangedSource)
+{
+    TemporaryLibraryDirectory root;
+    const auto file = root.path / "negative.jpg";
+    writeFile(file, "negative bytes");
+    auto library = LibrarySession::create(root.path / "catalog.db");
+    const auto photo = library->importPlan(library->previewImport({file})).imported.front().result.photoId;
+    const auto original = library->variantsForPhoto(photo).front();
+    const auto asset = library->assetsForPhoto(photo).front();
+    auto edited = original.recipe;
+    edited.crop = Crop::forSource({1,2,14,15},16,16,asset.id(),asset.fingerprint().contentHash,original.source);
+    edited.straightening = StraighteningAngle(200);
+    edited.rotation = UserRotation::Clockwise90;
+    edited.negative.emplace(NegativeMode::Color, FilmNegative::Base{.8,.4,.2},
+        FilmNegative::Stops{0,1000,2000}, FilmNegative::Stops{40000,50000,60000},
+        CropEdges{2,3,8,9},16,16,asset.id(),asset.fingerprint().contentHash,original.source,"raw");
+    library->commitRecipeEdit(original.key, original.source, original.recipe, edited, "Geometry and conversion");
+    (void)library->restoreHistory(false);
+    EXPECT_EQ(library->variant(original.key.id).recipe, original.recipe);
+    const auto stamp = std::filesystem::last_write_time(file);
+    writeFile(file, "modified bytes");
+    std::filesystem::last_write_time(file, stamp);
+    EXPECT_THROW((void)library->restoreHistory(true), std::runtime_error);
+    ASSERT_TRUE(library->editHistory().nextRedo());
+    EXPECT_FALSE(library->editHistory().nextUndo());
+    EXPECT_EQ(library->variant(original.key.id).recipe, original.recipe);
+    writeFile(file, "negative bytes");
+    std::filesystem::last_write_time(file, stamp);
+    (void)library->restoreHistory(true);
+    EXPECT_EQ(library->variant(original.key.id).recipe, edited);
+    EXPECT_EQ(Sha256FileHasher{}.hashFile(file), asset.fingerprint().contentHash);
+}
+
+TEST(EditHistoryTests, AtomicBatchAndStaleTarget)
+{
+    TemporaryLibraryDirectory root;
+    std::vector<std::filesystem::path> paths;
+    for (int i = 0; i < 37; ++i) {
+        paths.push_back(root.path / (std::to_string(i) + ".jpg"));
+        writeFile(paths.back(), std::to_string(i));
+    }
+    auto library = LibrarySession::create(root.path / "catalog.db");
+    const auto imported = library->importPlan(library->previewImport(paths));
+    ASSERT_EQ(imported.imported.size(), 37u);
+    auto donor = library->variantsForPhoto(imported.imported.front().result.photoId).front();
+    donor.recipe.exposure = ExposureAdjustment(10);
+    library->setVariantRecipe(donor.key.id, donor.recipe);
+    const auto clipboard = library->copyEdits(donor.key.id, {false,true,false,false,false,false,false,false});
+    std::vector<VariantRecipeChange> changes;
+    for (std::size_t i = 1; i < imported.imported.size(); ++i) {
+        const auto target = library->variantsForPhoto(imported.imported[i].result.photoId).front();
+        changes.push_back(library->reviewEditPaste(clipboard, target.key.id));
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    library->applyEditPaste(changes);
+    const auto pasted = std::chrono::steady_clock::now();
+    ASSERT_TRUE(library->editHistory().nextUndo());
+    EXPECT_EQ(library->editHistory().nextUndo()->changes.size(), 36u);
+    EXPECT_EQ(library->editHistory().size(), 1u);
+    (void)library->restoreHistory(false);
+    const auto undone = std::chrono::steady_clock::now();
+    for (const auto& change : changes) EXPECT_EQ(library->variant(change.expected.key.id).recipe, change.expected.recipe);
+    (void)library->restoreHistory(true);
+    const auto redone = std::chrono::steady_clock::now();
+    for (const auto& change : changes) EXPECT_EQ(library->variant(change.expected.key.id).recipe, change.replacement);
+    const auto elapsed = [](auto start, auto end) { return std::chrono::duration<double, std::milli>(end-start).count(); };
+    std::cout << "Undo history 36 targets: paste " << elapsed(begin,pasted) << " ms, undo "
+              << elapsed(pasted,undone) << " ms, redo " << elapsed(undone,redone)
+              << " ms, retained " << library->editHistory().retainedBytes() << " bytes\n";
+    auto changed = changes.back().replacement;
+    changed.exposure = ExposureAdjustment(-3);
+    library->setVariantRecipe(changes.back().expected.key.id, changed);
+    EXPECT_THROW((void)library->restoreHistory(false), std::runtime_error);
+    ASSERT_TRUE(library->editHistory().nextUndo());
+    EXPECT_FALSE(library->editHistory().nextRedo());
+    EXPECT_EQ(library->variant(changes.front().expected.key.id).recipe, changes.front().replacement);
+    EXPECT_EQ(library->variant(changes.back().expected.key.id).recipe, changed);
+}
+
+TEST(EditHistoryTests, EntryAndByteBudgetsPreserveRedoOnRejectedOperation)
+{
+    EditHistory history;
+    Variant source {{PhotoId::generate(), VariantId::generate()}, 0, {}, {}};
+    auto replacement = source.recipe;
+    replacement.exposure = ExposureAdjustment(1);
+    const std::vector<VariantRecipeChange> changes {{source, replacement, {}}};
+    for (std::size_t i = 0; i < EditHistory::maximumEntries + 5; ++i)
+        history.record(history.prepare("Exposure", changes));
+    EXPECT_EQ(history.size(), EditHistory::maximumEntries);
+    for (int i = 0; i < 40; ++i)
+        history.record(history.prepare(std::string(1024 * 1024, 'L'), changes));
+    EXPECT_LT(history.size(), EditHistory::maximumEntries);
+    EXPECT_LE(history.retainedBytes(), EditHistory::maximumBytes);
+    history.didUndo();
+    EXPECT_THROW((void)history.prepare(std::string(EditHistory::maximumBytes, 'X'), changes), std::runtime_error);
+    EXPECT_TRUE(history.nextRedo());
+    EXPECT_LE(history.retainedBytes(), EditHistory::maximumBytes);
 }
 
 TEST(LibrarySessionTests, FilmRollPersistsWithCompanionAndIndependentVariant)

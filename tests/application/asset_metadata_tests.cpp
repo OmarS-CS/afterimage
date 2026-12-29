@@ -1264,11 +1264,38 @@ TEST(MetadataFilter, MeasuresIndexedQueryOnTenThousandPhotos)
             changes.push_back({target, clipboard.paste(target), {}});
         }
         const auto reviewed = std::chrono::steady_clock::now();
+        EditHistory history;
+        auto entry = history.prepare("Paste edits", changes);
         catalog.applyVariantRecipes(changes);
+        history.record(std::move(entry));
         const auto committed = std::chrono::steady_clock::now();
         EXPECT_EQ(catalog.findVariant(changes.back().expected.key.id)->recipe, changes.back().replacement);
         std::cout << "Edit paste, 10,000-photo catalog, " << changes.size() << " targets: review "
                   << micros(reviewed-reviewStart) << " us, commit " << micros(committed-reviewed) << " us\n";
+        const auto* undo = history.nextUndo();
+        ASSERT_TRUE(undo);
+        std::vector<VariantRecipeChange> restoration;
+        restoration.reserve(undo->changes.size());
+        for (const auto& item : undo->changes) {
+            auto expected = item.before;
+            expected.recipe = item.after;
+            restoration.push_back({std::move(expected), item.before.recipe, {}});
+        }
+        catalog.applyVariantRecipes(restoration, {}, RecipeChangePurpose::HistoryRestore);
+        history.didUndo();
+        const auto undone = std::chrono::steady_clock::now();
+        for (const auto& item : undo->changes)
+            EXPECT_EQ(catalog.findVariant(item.before.key.id)->recipe, item.before.recipe);
+        const auto redoStart = std::chrono::steady_clock::now();
+        restoration.clear();
+        for (const auto& item : history.nextRedo()->changes)
+            restoration.push_back({item.before, item.after, {}});
+        catalog.applyVariantRecipes(restoration, {}, RecipeChangePurpose::HistoryRestore);
+        history.didRedo();
+        const auto redone = std::chrono::steady_clock::now();
+        std::cout << "Undo history, 10,000-photo catalog, " << undo->changes.size()
+                  << " changed targets: undo " << micros(undone-committed) << " us, redo "
+                  << micros(redone-redoStart) << " us, retained " << history.retainedBytes() << " bytes\n";
     }
 }
 
