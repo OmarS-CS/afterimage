@@ -717,3 +717,18 @@ The [Sharpening v1 report](sharpening.md) records schema 28, versioned exact nat
 All twelve admitted real production native-pixel region PNGs matched the qualified full-composition outputs byte for byte. The seven x64 and five x86 paint studies each processed ten draft updates, cancellation, commit and fully covered native inspection with zero additional source-loader requests. Two larger RAW negative inputs hit the existing x86 admission boundary. Real-image p95 draft response missed the provisional 100 ms target; see the measured limitations rather than treating the asynchronous scheduling latency as a complete paint measurement. No test retries or deadline changes were required for the Windows suites. The full matrix remains required for release qualification.
 
 Ubuntu GCC Release built and passed 40/40 focused numerical, migration, clipboard and history tests, the production sharpening/Comparison/negative Qt checks and the admitted real D40 production study. Its native region matched the Windows SHA-256, with complete inspection coverage and no additional source loading. Windows Debug x64/x86, Ubuntu Debug, full Ubuntu Release and Windows 7 SP1 remain deferred under standard validation. No runtime dependency or compatibility policy changes were introduced.
+
+## Noise Reduction v1 algorithm qualification
+
+This is a test-only phase. `NoiseQualification.*` exercises an independent direct 2D reference and guided rolling-row candidates, neutral and independent component behavior, signed/HDR working values, reflected tiny domains, synthetic noise and edge/texture metrics, combined sharpening neighborhood agreement and cancellation. The `--noise-study` harness compares native photographic patches and complete composition outputs, isolates operator/reader/sink time and measures bounded process memory and explicitly approximate reduced widget paint. See the [qualification report](noise-qualification.md) for source provenance, proposed mathematics, measurements, fidelity limitations and next-phase recommendation.
+
+Initial focused compilation exposed MSVC C++17 issues involving local capture and nested templated lambdas; these were corrected within the test harness before the passing focused tests. The subsequent running-sum refinement passed all four focused tests. The Windows Release suites used serial execution, two logical CPUs, two compiler jobs and unchanged deadlines. Both full suites passed without test retry or deadline failure.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 Release | 258/258 passed, 394.77 s total, CatalogLifecycle 111.33 s; eight real studies and 24 MP benchmark passed |
+| Windows 11 x86 Release | 258/258 passed, 504.81 s total, CatalogLifecycle 142.93 s; six admitted real studies and 24 MP benchmark passed; two larger RAW negatives safely rejected |
+
+The synthetic guided direct/rolling/reference comparison measured zero working-channel error at float precision on Windows. All 90 common cross-architecture PNGs matched byte for byte. An unsuccessful external corpus download was resolved by verifying the existing ISO 800 RAW fixture against its pinned digest. All original files retained their hashes. No production source, persistence, cache, version, dependency or deadline was changed.
+
+Ubuntu GCC Release built and passed 10/10 targeted noise and sharpening tests plus the real D40 study. All fifteen comparison PNGs matched Windows, and native region/full output and the independently calculated working pixels matched. Other configurations are deferred under the standard validation policy. The measured performance and visual limitations support a separately reviewed spatial preview qualification before approving production noise reduction.

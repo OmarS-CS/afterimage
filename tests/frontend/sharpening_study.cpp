@@ -1,5 +1,6 @@
 #include "sharpening_study.hpp"
 #include "../imaging/sharpening_reference.hpp"
+#include "noise_study.hpp"
 
 #include "application/library_session.hpp"
 #include "frontend/managed_render.hpp"
@@ -409,6 +410,73 @@ namespace afterimage::qualification {
         }
         require(Sha256FileHasher{}.hashFile(path)==digest,"Sharpening changed the original.");
         std::cout<<"Original digest unchanged.\n";
+        return 0;
+    }
+    int runNoiseStudy(const QStringList& arguments)
+    {
+        if (arguments.size() == 1 && arguments.front() == "synthetic") {
+            const QSize size(6000, 4000);
+            const NoiseSettings settings { 100, 100, 4, .04, .06 };
+            double checksum = 0;
+            memory("Before synthetic");
+            for (int mode : { 0, 1, 2 }) {
+                const bool combined = mode == 2, running = mode != 0;
+                const auto stats = noiseStudyRun(
+                    size, settings, combined,
+                    [](int y, LinearRgb* dst, std::size_t n) {
+                        for (std::size_t x = 0; x < n; ++x) {
+                            const float a = .2f + float((x * 17 + y * 13) % 73) * .004f;
+                            dst[x] = { a + .01f, a, a - .02f };
+                        }
+                    },
+                    [&](int, const LinearRgb* p, std::size_t n) { checksum += p[n / 2].red; },
+                    afterimage::Sharpening(100, 10, 3), running);
+                noiseStudyReport(combined ? "24MP running combined"
+                        : running         ? "24MP running guided"
+                                          : "24MP direct vertical guided",
+                    stats);
+                memory(combined ? "After synthetic combined" : "After synthetic guided");
+            }
+            std::cout << "Checksum=" << checksum << '\n';
+            return 0;
+        }
+        require(arguments.size() == 3,
+            "Usage: --noise-study <source> <existing directory> "
+            "<photo|geometry|ektar|double-x|superia|bw> or synthetic.");
+        const QDir output(arguments[1]);
+        require(output.exists(), "Create an existing study directory.");
+        QTemporaryDir temporary;
+        require(temporary.isValid(), "Cannot create study catalog.");
+        const auto path = nativePath(arguments[0]);
+        const auto digest = Sha256FileHasher {}.hashFile(path);
+        auto library = LibrarySession::create(nativePath(temporary.filePath("noise.db")));
+        const auto photo
+            = library->importPlan(library->previewImport({ path })).imported.at(0).result.photoId;
+        const auto variant = library->variantsForPhoto(photo).front();
+        QElapsedTimer timer;
+        timer.start();
+        memory("Before decode");
+        const auto source
+            = readPhotoForExport(library->assetsForPhoto(photo), variant.recipe, variant.source);
+        std::cout << "Source decode ms=" << timer.nsecsElapsed() / 1e6 << '\n';
+        memory("After decode");
+        if (!source.source || !source.hasRaster() || source.proxy) {
+            std::cout << "Source not admitted; RAW status="
+                      << (source.rawStatus ? int(*source.rawStatus) : -1) << '\n';
+            require(Sha256FileHasher {}.hashFile(path) == digest, "Rejected source changed.");
+            return 2;
+        }
+        require(source.source->contentHash == digest, "Source digest mismatch.");
+        CompositionRows composition(source, studyRecipe(source, arguments[2]));
+        std::cout << "Composition=" << composition.size().width() << 'x'
+                  << composition.size().height() << " SHA256=" << digest.toHex()
+                  << " materializedBytes=" << composition.materializedBytes() << '\n';
+        noiseStudyPhoto(
+            composition.size(),
+            [&](int y, LinearRgb* row, std::size_t n) { composition.read(y, row, n); }, memory,
+            output);
+        require(Sha256FileHasher {}.hashFile(path) == digest, "Noise study changed source.");
+        std::cout << "Original digest unchanged.\n";
         return 0;
     }
 }

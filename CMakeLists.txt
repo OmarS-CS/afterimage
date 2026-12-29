@@ -376,6 +376,7 @@ if(AFTERIMAGE_BUILD_TESTS)
         tests/imaging/highlights_shadows_tests.cpp
         tests/imaging/saturation_vibrance_tests.cpp
         tests/imaging/sharpening_tests.cpp
+        tests/imaging/noise_tests.cpp
         tests/imaging/film_negative_tests.cpp
         tests/imaging/color_management_tests.cpp
         tests/imaging/master_tone_curve_tests.cpp

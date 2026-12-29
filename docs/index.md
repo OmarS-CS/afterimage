@@ -38,6 +38,7 @@
 | Bounded session-scoped committed recipe restoration | [Undo/Redo v1](edit-history.md) |
 | Production native-resolution Variant sharpening | [Sharpening v1](sharpening.md) |
 | Native-resolution sharpening candidate evaluation | [Sharpening algorithm qualification](sharpening-qualification.md) |
+| Test-only native-resolution noise reduction | [Noise reduction algorithm qualification](noise-qualification.md) |
 | Reviewed default-Variant JPEG export | [Batch JPEG Export](batch-export.md) |
 | Library capture-date order, pagination, and persisted keys | [Capture-date sorting](capture-date-sorting.md) |
 | Explicit refresh for selected Photos | [Batch metadata discovery](metadata-batch.md) |
