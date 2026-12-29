@@ -28,7 +28,7 @@ The completed workflow, compatibility and verified package evidence support the 
 
 ## M5 expanded scope
 
-The first approved post-MVP phase is [Non-destructive Undo/Redo v1](edit-history.md), scoped to session history of committed Variant recipes. Further feature expansion requires explicit architectural approval.
+The first approved post-MVP phase is [Non-destructive Undo/Redo v1](edit-history.md), scoped to session history of committed Variant recipes. The subsequent [Sharpening v1 algorithm qualification](sharpening-qualification.md) is complete as an isolated experiment. Production sharpening requires explicit architectural approval. Further feature expansion requires explicit architectural approval.
 
 M5 includes developing Afterimage's established systems toward practical feature completeness, alongside the original performance, GPU acceleration, UI polish and public-release objectives. This includes:
 

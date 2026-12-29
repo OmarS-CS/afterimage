@@ -26,6 +26,7 @@
 #include "../persistence/catalog_schema_fixture.hpp"
 #include "../application/metadata_fixture.hpp"
 #include "../imaging/film_negative_candidate.hpp"
+#include "sharpening_study.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -7873,6 +7874,11 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
+        if (command == "--sharpen-study") {
+            QStringList arguments;
+            for (int i=2;i<argc;++i) arguments << QString::fromLocal8Bit(argv[i]);
+            return afterimage::qualification::runSharpeningStudy(arguments);
+        }
         if (argc == 2 && command == "--icc-readiness-check") {
             for (const bool switchSource : { false, true }) {
                 QTemporaryDir fixtures;

@@ -691,3 +691,16 @@ The initial focused x64 Release build and all nine history/clipboard backend and
 | Windows Debug x64/x86, Ubuntu Debug and Windows 7 SP1 | Deferred under standard validation |
 
 No test retries or deadline failures occurred. The 36-target and 8,964 changed-target measurements and accounted history sizes are in [Undo/Redo v1](edit-history.md#performance-qualification). The feature uses the existing Variant storage and canonical rendering/cache paths without introducing persistent history, changing recipe/source semantics or modifying the Alpha packages.
+
+## Non-destructive Sharpening v1 — algorithm qualification
+
+The test-only `SharpeningQualification.*` checks separable rolling-row Gaussian sharpening against independent direct 2D convolution, exact identity, signed/HDR and tiny-image boundaries, threshold and noise response, halo limits, chromaticity reconstruction, complete-composition neighborhood mapping and cancellation. The opt-in `afterimage-qt-shell-test --sharpen-study` exercises verified real JPEG, RAW, B&W and color negatives, crop/straightening/rotation, native output ROI comparisons, and a procedural 24 MP memory/timing workload. The study does not change production rendering, persistent recipes or caches. The [qualification report](sharpening-qualification.md) defines the candidate, provenance, measured visual and numerical results, memory and remaining integration requirements.
+
+| Configuration | Result |
+| --- | --- |
+| Windows 11 x64 Release | 251/251 passed, 426.45 s aggregate logged test duration, lifecycle 80.69 s; seven photographic studies and 24 MP synthetic workload passed |
+| Windows 11 x86 Release | 251/251 passed, 403.89 s total, lifecycle 82.80 s; five admitted photographic studies and 24 MP synthetic workload passed; two larger RAW negative sources rejected by existing canonical memory admission |
+| Ubuntu 24.04 GCC Release | Build passed; 5/5 focused tests and real D40 RAW smooth study passed |
+| Windows Debug x64/x86, Ubuntu Debug and Windows 7 SP1 | Deferred under standard validation |
+
+Windows suites ran serially with two logical CPUs and two compiler jobs. No test retries or deadline failures occurred. All 50 common photographic PNGs were byte-identical between the two Windows architectures and all four smooth D40 PNGs matched Ubuntu. Maximum independent synthetic working-channel error was 2.22e-16 approximately, and all admitted real smooth reference comparisons showed zero measurable error. All examined source digests matched the original fixtures. Both experimental RAW thumbnail renderers remain qualification-only and no new packages or version were produced.

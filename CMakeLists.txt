@@ -375,6 +375,7 @@ if(AFTERIMAGE_BUILD_TESTS)
         tests/imaging/straightening_tests.cpp
         tests/imaging/highlights_shadows_tests.cpp
         tests/imaging/saturation_vibrance_tests.cpp
+        tests/imaging/sharpening_tests.cpp
         tests/imaging/film_negative_tests.cpp
         tests/imaging/color_management_tests.cpp
         tests/imaging/master_tone_curve_tests.cpp
@@ -418,7 +419,7 @@ if(AFTERIMAGE_BUILD_TESTS)
         add_executable(afterimage-qt-probe tests/frontend/qt_compatibility_probe.cpp)
         target_link_libraries(afterimage-qt-probe PRIVATE afterimage-core Qt5::Widgets)
 
-        add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp)
+        add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp tests/frontend/sharpening_study.cpp)
         target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell)
         add_executable(afterimage-mvp-qualification tests/frontend/mvp_qualification.cpp)
         target_link_libraries(afterimage-mvp-qualification PRIVATE afterimage-qt-shell)
