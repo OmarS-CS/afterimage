@@ -512,6 +512,9 @@ TEST(LibrarySessionTests, SchemaEightMigratesExactlyOneDefaultAndPreservesSavedR
     EXPECT_EQ(old.front().source.version, SourceInterpretationVersion::LegacyEightBit);
     EXPECT_EQ(newer.front().source.version, SourceInterpretationVersion::LegacyLinearRgb);
     EXPECT_EQ(untouched.front().source.version, SourceInterpretationVersion::LegacyLinearRgb);
+    auto incompatible = old.front().recipe;
+    incompatible.noiseReduction = NoiseReduction(1, 0, 2);
+    EXPECT_THROW(library->setVariantRecipe(old.front().key.id, incompatible), std::invalid_argument);
     EXPECT_THROW(library->setVariantRawSourceMode(old.front().key.id, RawSourceMode::Embedded),
         std::runtime_error);
     {
@@ -775,6 +778,7 @@ TEST(EditHistoryTests, RestoresBoundGeometryNegativeAndRejectsChangedSource)
     edited.negative.emplace(NegativeMode::Color, FilmNegative::Base{.8,.4,.2},
         FilmNegative::Stops{0,1000,2000}, FilmNegative::Stops{40000,50000,60000},
         CropEdges{2,3,8,9},16,16,asset.id(),asset.fingerprint().contentHash,original.source,"raw");
+    edited.noiseReduction = NoiseReduction(40, 65, 2);
     library->commitRecipeEdit(original.key, original.source, original.recipe, edited, "Geometry and conversion");
     (void)library->restoreHistory(false);
     EXPECT_EQ(library->variant(original.key.id).recipe, original.recipe);
@@ -1033,4 +1037,79 @@ TEST(EditHistoryTests, SharpeningClipboardHistoryAndDormantParameters)
     EXPECT_EQ(library->variant(original.key.id).recipe,dormant);
     EXPECT_EQ(library->variant(copy.key.id).recipe,active);
     EXPECT_EQ(Sha256FileHasher{}.hashFile(file),digest);
+}
+
+TEST(EditHistoryTests, NoiseReductionSnapshotAtomicPasteAndIndependentCopies)
+{
+    TemporaryLibraryDirectory root;
+    const auto catalog = root.path / "catalog.db";
+    auto library = LibrarySession::create(catalog);
+    std::vector<Variant> variants;
+    std::vector<Asset> originals;
+    for (const auto* name : { "donor.jpg", "first.jpg", "last.jpg" }) {
+        const auto path = root.path / name;
+        writeFile(path, name);
+        const auto photo = library->importPlan(library->previewImport({ path })).imported.at(0).result.photoId;
+        variants.push_back(library->variantsForPhoto(photo).front());
+        originals.push_back(library->assetsForPhoto(photo).front());
+    }
+    auto& donor = variants[0];
+    auto& first = variants[1];
+    auto& last = variants[2];
+    donor.recipe.noiseReduction = NoiseReduction(37, 88, 4);
+    donor.recipe.sharpening = Sharpening(115, 21, 8);
+    first.recipe.noiseReduction = NoiseReduction(0, 100, 1);
+    first.recipe.sharpening = Sharpening(75, 10, 0);
+    last.recipe.noiseReduction = NoiseReduction(0, 0, 3);
+    for (const auto& variant : variants)
+        library->setVariantRecipe(variant.key.id, variant.recipe);
+
+    const auto copy = library->createVirtualCopy(donor.key.id);
+    ASSERT_EQ(copy.recipe, donor.recipe);
+    EditComponents components {};
+    components[static_cast<std::size_t>(EditComponent::NoiseReduction)] = true;
+    const auto clip = library->copyEdits(donor.key.id, components);
+    EXPECT_EQ(clip.components(), components);
+    auto reset = donor.recipe;
+    reset.noiseReduction = NoiseReduction {};
+    library->commitRecipeEdit(donor.key, donor.source, donor.recipe, reset, "Reset Noise Reduction");
+    ASSERT_EQ(library->variant(donor.key.id).recipe, reset);
+    EXPECT_EQ(library->variant(copy.key.id).recipe, donor.recipe);
+    EXPECT_EQ(library->copyEdits(donor.key.id, components).paste(copy), reset);
+    (void)library->restoreHistory(false);
+    EXPECT_EQ(library->variant(donor.key.id).recipe, donor.recipe);
+    (void)library->restoreHistory(true);
+
+    const std::vector<VariantRecipeChange> changes {
+        library->reviewEditPaste(clip, first.key.id), library->reviewEditPaste(clip, last.key.id)
+    };
+    for (const auto& change : changes) {
+        auto expected = change.expected.recipe;
+        expected.noiseReduction = donor.recipe.noiseReduction;
+        EXPECT_EQ(change.replacement, expected);
+    }
+    // The second target changed after review. Even a dormant radius is part
+    // of exact recipe identity, so the earlier write must roll back.
+    auto intervening = last.recipe;
+    intervening.noiseReduction = NoiseReduction(0, 0, 4);
+    library->setVariantRecipe(last.key.id, intervening);
+    EXPECT_THROW(library->applyEditPaste(changes), std::runtime_error);
+    EXPECT_EQ(library->variant(first.key.id).recipe, first.recipe);
+    EXPECT_EQ(library->variant(last.key.id).recipe, intervening);
+    EXPECT_EQ(library->editHistory().size(), 1u);
+    library->setVariantRecipe(last.key.id, last.recipe);
+    library->applyEditPaste(changes);
+    ASSERT_TRUE(library->editHistory().nextUndo());
+    EXPECT_EQ(library->editHistory().nextUndo()->changes.size(), 2u);
+    (void)library->restoreHistory(false);
+    for (const auto& change : changes)
+        EXPECT_EQ(library->variant(change.expected.key.id).recipe, change.expected.recipe);
+    (void)library->restoreHistory(true);
+    library = LibrarySession::open(catalog);
+    for (const auto& change : changes)
+        EXPECT_EQ(library->variant(change.expected.key.id).recipe, change.replacement);
+    EXPECT_EQ(library->variant(donor.key.id).recipe, reset);
+    EXPECT_EQ(library->variant(copy.key.id).recipe, donor.recipe);
+    for (const auto& asset : originals)
+        EXPECT_EQ(Sha256FileHasher {}.hashFile(asset.path()), asset.fingerprint().contentHash);
 }

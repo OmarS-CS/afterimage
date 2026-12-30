@@ -178,9 +178,9 @@ namespace afterimage::frontend {
             std::optional<imaging::InputProfileIdentity> input = { });
         void showPreview(const PhotoPreviewResult& result);
         void showTonalDraft(const PhotoPreviewResult& result);
-        bool showNativeSharpening(const EditRecipe& recipe);
+        bool showNativeSpatialDraft(const EditRecipe& recipe);
         void invalidateNativeEdit();
-        [[nodiscard]] bool canSharpenNative() const;
+        [[nodiscard]] bool canAdjustNativeSpatial() const;
         bool beginComparison(const PhotoPreviewResult& result);
         void endComparison();
         [[nodiscard]] bool comparing() const noexcept;

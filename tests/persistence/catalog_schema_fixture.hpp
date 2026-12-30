@@ -6,8 +6,16 @@
 
 namespace afterimage::test {
 
+    inline void dropNoiseReductionStorage(SqliteDatabase& database)
+    {
+        database.execute("ALTER TABLE photo_variants DROP COLUMN noise_luminance_v1;"
+                         "ALTER TABLE photo_variants DROP COLUMN noise_chrominance_v1;"
+                         "ALTER TABLE photo_variants DROP COLUMN noise_radius_v1;");
+    }
+
     inline void dropSharpeningStorage(SqliteDatabase& database)
     {
+        dropNoiseReductionStorage(database);
         database.execute("ALTER TABLE photo_variants DROP COLUMN sharpen_amount_v1;"
                          "ALTER TABLE photo_variants DROP COLUMN sharpen_radius_v1;"
                          "ALTER TABLE photo_variants DROP COLUMN sharpen_threshold_v1;");

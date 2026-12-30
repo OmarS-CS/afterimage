@@ -26,6 +26,29 @@ namespace afterimage::qualification::memory {
         }
         constexpr Reservations future { 256 * MiB, 256 * MiB };
 
+        TEST(AdaptiveAdmission, GuidedPatchLimitResetsWithTheActivePlan)
+        {
+            FakeClock clock;
+            Admission ledger(clock);
+            const auto healthy = Observation { clock.now(), constrained() };
+            // On a 64-pixel rebase grid, an interior 256x192 output at
+            // (200,200) with both radii at maximum needs 413x349 input.
+            const Bytes large = 413 * 349 * 12 + entryOverhead;
+            const Plan guided { 2, 2 * large, 1, large };
+            ASSERT_EQ(ledger.update(healthy, future, guided).target, guided.bytes);
+            EXPECT_FALSE(ledger.acquire(large + 1));
+            auto lease = ledger.acquire(large);
+            ASSERT_TRUE(lease);
+            lease->filled();
+            EXPECT_EQ(ledger.charged(), large);
+            lease.reset();
+
+            const auto sharp = regionPlan(960, 640);
+            ASSERT_GE(ledger.update(healthy, future, sharp).target, large);
+            EXPECT_FALSE(ledger.acquire(large));
+            EXPECT_TRUE(ledger.acquire(patchCost));
+        }
+
         TEST(AdaptiveAdmission, ProductionReservationsCloseTheGateAndWaitForFinalOwner)
         {
             std::promise<void> requested;

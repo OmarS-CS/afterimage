@@ -22,4 +22,6 @@ A `FilmRoll` has a stable `RollId`, a user-readable name and optional stock, for
 
 `EditClipboard` is a temporary, versioned snapshot of selected committed Variant recipe components. Its values can be applied to compatible Variants by stable ID after review. Copying density endpoints retains each target's independent film-base provenance. [Copy/Paste and Batch Editing](edit-clipboard.md)
 
+[Noise Reduction v1](noise-reduction.md) stores two independent percentages and a shared native-pixel radius per Variant. The whole group participates in committed equality and history. Two zero strengths preserve the existing output fingerprint for any valid radius.
+
 Sharpening v1 adds a fixed-precision `Sharpening` value to each Variant recipe. Its amount, radius and threshold form one committed group for clipboard transfer and exact recipe history. Amount zero is an exact rendering bypass, even with nondefault dormant settings; output fingerprints intentionally omit dormant settings. [Sharpening v1](sharpening.md)

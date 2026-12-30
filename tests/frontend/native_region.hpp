@@ -83,11 +83,18 @@ namespace afterimage::qualification {
                 return result;
 
             const auto settings = source.recipe.sharpening;
-            const int radius = settings.neutral() ? 0 : settings.support();
+            // This historical qualification arm measures sharpening alone.
+            if (!source.recipe.noiseReduction.neutral()) {
+                result.rejected = true;
+                return result;
+            }
+            const auto plan = imaging::spatialPlan(domain.width(), domain.height(), region.x(),
+                region.y(), region.width(), region.height(), NoiseReduction {}, settings);
             const auto expanded = [&](int halo) {
                 return region.adjusted(-halo, -halo, halo, halo).intersected(domain);
             };
-            const QRect required = expanded(radius);
+            const QRect required(plan.upstream.x, plan.upstream.y,
+                plan.upstream.width, plan.upstream.height);
             // Reserve the maximum sharpening support even for a neutral Before
             // patch. Radius and amount changes never alter pre-spatial pixels.
             const QRect prepared = expanded(Sharpening(100, 30, 0).support());
@@ -161,7 +168,7 @@ namespace afterimage::qualification {
             }
             result.transformSetupMs = stage.nsecsElapsed() / 1e6;
             result.displayMs = result.transformSetupMs;
-            frontend::native_detail::filterPatch(region, required, settings,
+            frontend::native_detail::filterPatch(plan, NoiseReduction {}, settings,
                 entry ? entry->rect : QRect {}, entry ? entry->pixels.get() : nullptr,
                 reader ? &*reader : nullptr, monitor_->transform, stop, result);
             result.scratchBytes = scratchReserve;

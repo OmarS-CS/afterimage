@@ -57,11 +57,15 @@ namespace afterimage::frontend {
             result.incompatibleStraightening = result.hasRaster() && result.recipe.straightening.centidegrees()
                 && result.compositionSize().isEmpty();
             if (result.incompatibleStraightening) return;
-            if (!result.recipe.sharpening.neutral() && !result.hasManagedRgb()) return;
+            if ((!result.recipe.noiseReduction.neutral() || !result.recipe.sharpening.neutral())
+                && !result.hasManagedRgb()) return;
             if (result.hasManagedRgb()) {
                 static const imaging::ProfileInput noProfile;
                 auto renderRecipe = result.recipe;
-                if (result.straightenPreparation) renderRecipe.sharpening = Sharpening {};
+                if (result.straightenPreparation) {
+                    renderRecipe.sharpening = Sharpening {};
+                    renderRecipe.noiseReduction = NoiseReduction {};
+                }
                 auto managed = renderManagedPhoto(result.raster,
                     result.embeddedProfile ? *result.embeddedProfile : noProfile,
                     result.rawRaster.get(), renderRecipe, result.straightenPreparation ? 768 : maxPreviewEdge, true,
@@ -579,7 +583,8 @@ namespace afterimage::frontend {
         pending_->decoded.fullGeometry = variant.source.managesEncodedRgb()
             || cropDraft || straightenPreparation || variant.recipe.crop.has_value()
             || variant.recipe.straightening.centidegrees() || !variant.recipe.highlightsShadows.neutral()
-            || !variant.recipe.saturationVibrance.neutral() || !variant.recipe.sharpening.neutral();
+            || !variant.recipe.saturationVibrance.neutral() || !variant.recipe.sharpening.neutral()
+            || !variant.recipe.noiseReduction.neutral();
         startPending();
     }
 
@@ -617,7 +622,9 @@ namespace afterimage::frontend {
         auto* worker = QThread::create([this, assets = std::move(pending_->assets), result] {
             try {
                 const bool bounded = assets.empty() && result->interpretation.managesEncodedRgb();
-                constexpr auto reserve = 256 * memory::MiB;
+                // Allow another 40 MiB for the worst guided + sharpening row
+                // chain (under 38 MiB at the admitted 16,384-pixel edge).
+                const auto reserve = (result->recipe.noiseReduction.neutral() ? 256 : 296) * memory::MiB;
                 memory::EssentialWork essential(bounded ? memory::Reservations {reserve, reserve}
                                                         : memory::Reservations {});
                 auto* source = QThread::currentThread();
@@ -1172,7 +1179,7 @@ namespace afterimage::frontend {
             ? *display_->monitor : imaging::ProfileInput {};
     }
 
-    bool PhotoPreviewView::canSharpenNative() const
+    bool PhotoPreviewView::canAdjustNativeSpatial() const
     {
         return nativeZoom() && !crop_ && !straighteningGuides_ && canInspect()
             && verifiedPreSpatialIdentity(*display_->inspectionSource, display_->epoch).has_value();
@@ -1186,12 +1193,13 @@ namespace afterimage::frontend {
         update();
     }
 
-    bool PhotoPreviewView::showNativeSharpening(const EditRecipe& recipe)
+    bool PhotoPreviewView::showNativeSpatialDraft(const EditRecipe& recipe)
     {
-        if (!canSharpenNative()) return false;
+        if (!canAdjustNativeSpatial()) return false;
         const auto& input = *display_->inspectionSource;
         auto changed = input.recipe;
         changed.sharpening = recipe.sharpening;
+        changed.noiseReduction = recipe.noiseReduction;
         if (changed != recipe) return false;
         display_->upstreamPending = false;
         if (input.recipe == recipe) return true;
@@ -1440,8 +1448,9 @@ namespace afterimage::frontend {
         if (visible.isEmpty() || visible == display_->failedRegion)
             return;
         const bool progressive = display_->mode != NativeMode::Legacy
-            && (display_->nativeEdit || display_->progressive || !display_->inspectionSource->recipe.sharpening.neutral())
-            && canSharpenNative();
+            && (display_->nativeEdit || display_->progressive || !display_->inspectionSource->recipe.sharpening.neutral()
+                || !display_->inspectionSource->recipe.noiseReduction.neutral())
+            && canAdjustNativeSpatial();
         if (!progressive && (display_->worker || (comparing() && display_->beforeImage.isNull()))) return;
         if (!progressive && !display_->nativeEdit && image_.size() == compositionSize()
             && (!comparing() || display_->beforeImage.size() == compositionSize())) {
@@ -1480,7 +1489,8 @@ namespace afterimage::frontend {
                                                ? std::shared_ptr<const imaging::ProfileInput>{} : display_->monitor, region, pixels,
                                            previous, priorPixels, priorBefore]() mutable {
             try {
-                memory::EssentialWork essential({64 * memory::MiB, 64 * memory::MiB});
+                const auto reserve = (source->recipe.noiseReduction.neutral() ? 64 : 104) * memory::MiB;
+                memory::EssentialWork essential({ reserve, reserve });
                 const imaging::ProfileInput fallback;
                 const auto& monitor = profile ? *profile : fallback;
                 const auto prepare = [&](const PhotoPreviewResult& input, const QImage& prior) -> QImage {
@@ -1753,8 +1763,9 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::paintComparison(QPainter& painter)
     {
-        if (display_->mode == NativeMode::Legacy || !canSharpenNative()
-            || (!display_->nativeEdit && display_->inspectionSource->recipe.sharpening.neutral()))
+        if (display_->mode == NativeMode::Legacy || !canAdjustNativeSpatial()
+            || (!display_->nativeEdit && display_->inspectionSource->recipe.sharpening.neutral()
+                && display_->inspectionSource->recipe.noiseReduction.neutral()))
             requestComparisonFit();
         if (nativeZoom()) requestInspection();
         const auto afterPane = comparisonPane(false);

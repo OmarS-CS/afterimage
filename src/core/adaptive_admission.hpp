@@ -16,6 +16,9 @@ namespace afterimage::memory {
         Bytes count = 0;
         Bytes bytes = 0;
         Bytes inFlight = 0;
+        // The sharpening-only grid keeps its original bound. A guided plan
+        // derives this limit from its largest checked upstream rectangle.
+        Bytes maxEntry = patchCost;
     };
 
     // Distinct panes multiply storage only for non-shareable keys. One active plan

@@ -4,7 +4,7 @@
 #include "imaging/romm_rgb.hpp"
 #include "imaging/scanline_edits.hpp"
 #include "imaging/straightening.hpp"
-#include "imaging/sharpening.hpp"
+#include "imaging/noise_reduction.hpp"
 
 #include <QColorSpace>
 #include <QColorTransform>
@@ -145,8 +145,8 @@ namespace afterimage::frontend {
         qint64* interpolationNs = nullptr)
     {
         QRect region = requestedRegion;
-        const bool sharpened = !recipe.sharpening.neutral();
-        if (sharpened && (compatibilityLinearInput || qualificationRows)) return {};
+        const bool spatial = !recipe.noiseReduction.neutral() || !recipe.sharpening.neutral();
+        if (spatial && (compatibilityLinearInput || qualificationRows)) return {};
         const bool rotated = recipe.rotation != UserRotation::Identity;
         const bool straightened = recipe.straightening.centidegrees() != 0;
         if (!validRotation(recipe.rotation))
@@ -174,12 +174,18 @@ namespace afterimage::frontend {
             bounds.right - bounds.left, bounds.bottom - bounds.top, recipe.straightening);
         if (!geometry || (straightened && qualificationRows))
             return {};
-        if (sharpened && !region.isEmpty()) {
+        std::optional<imaging::SpatialPlan> plan;
+        if (spatial) {
             const QSize trimmedSize(geometry->width, geometry->height);
             const QRect domain(QPoint {}, swapsAxes(recipe.rotation) ? trimmedSize.transposed() : trimmedSize);
-            if (!domain.contains(region)) return {};
-            const int halo = recipe.sharpening.support();
-            region = region.adjusted(-halo, -halo, halo, halo).intersected(domain);
+            const QRect output = region.isEmpty() ? domain : region;
+            if (!domain.contains(output)) return {};
+            plan = imaging::spatialPlan(domain.width(), domain.height(), output.x(), output.y(),
+                output.width(), output.height(), recipe.noiseReduction, recipe.sharpening);
+            if (!region.isEmpty()) {
+                const auto& input = plan->upstream;
+                region = QRect(input.x, input.y, input.width, input.height);
+            }
         }
         if (!region.isEmpty() && !straightened) {
             QSize composition { bounds.right - bounds.left, bounds.bottom - bounds.top };
@@ -209,8 +215,11 @@ namespace afterimage::frontend {
                             : encoded.convertToFormat(QImage::Format_RGB888);
         if (!raw && !qualificationRows && !packed && rgb.isNull())
             return {};
-        auto target = size;
-        if (maxEdge > 0 && std::max(size.width(), size.height()) > maxEdge) {
+        // Only the requested composition enters histogram, monitor and area sampling.
+        // The input row also spans the neighbourhood and any running-sum preroll.
+        const QSize outputSize = plan ? QSize(plan->output.width, plan->output.height) : size;
+        auto target = outputSize;
+        if (maxEdge > 0 && std::max(outputSize.width(), outputSize.height()) > maxEdge) {
             target.scale(maxEdge, maxEdge, Qt::KeepAspectRatio);
             target = target.expandedTo({ 1, 1 });
         }
@@ -243,6 +252,7 @@ namespace afterimage::frontend {
             ? std::optional(imaging::legacyExposureLevels(recipe.exposure))
             : std::nullopt;
         Row row(size.width());
+        Row filtered(spatial ? outputSize.width() : 0);
         Row outputRow(target.width());
         for (;;) {
             ManagedRenderResult rendered;
@@ -264,7 +274,7 @@ namespace afterimage::frontend {
                 canonical->pixels.resize(
                     static_cast<std::size_t>(target.width()) * target.height());
             }
-            WorkingDownsampler sampler { size, target };
+            WorkingDownsampler sampler { outputSize, target };
             bool badSource = false;
             // A short output strip and a tile-local source block keep arbitrary
             // rotation bounded without repeatedly decoding or retaining a second full raster.
@@ -456,16 +466,16 @@ namespace afterimage::frontend {
                     edits.apply(row.data(), row.size(), nullptr);
                 return true;
             };
-            const auto consumeRow = [&](int y) {
+            const auto consumeRow = [&](int y, const Row& composed) {
                 if (retainPreview && measureHistogram)
-                    rendered.histogram.add(row.data(), row.size());
+                    rendered.histogram.add(composed.data(), composed.size());
                 if (!compatibilityFullSize.isNull()) {
-                    writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), row);
+                    writeCompatibilitySrgb(compatibilityFullSize.scanLine(y), composed);
                 }
                 QElapsedTimer areaTimer;
                 if (areaAndOutputNs)
                     areaTimer.start();
-                sampler.add(y, row, [&](int outputY, const Row& pixels) {
+                sampler.add(y, composed, [&](int outputY, const Row& pixels) {
                     if (canonical) {
                         std::copy(pixels.begin(), pixels.end(),
                             canonical->pixels.data()
@@ -488,16 +498,16 @@ namespace afterimage::frontend {
                 if (areaAndOutputNs)
                     *areaAndOutputNs += areaTimer.nsecsElapsed();
             };
-            if (sharpened) {
+            if (plan) {
                 bool failedRead = false;
-                const bool complete = imaging::sharpenCompositionRows(size.width(), size.height(), recipe.sharpening,
+                const bool complete = imaging::spatialCompositionRows(*plan, recipe.noiseReduction, recipe.sharpening,
                     [&](int y, LinearRgb* pixels, std::size_t count) {
                         if (!readRow(y)) { failedRead = true; return; }
                         std::copy_n(row.data(), count, pixels);
                     },
                     [&](int y, const LinearRgb*, const LinearRgb* pixels, std::size_t count) {
-                        std::copy_n(pixels, count, row.data());
-                        consumeRow(y);
+                        std::copy_n(pixels, count, filtered.data());
+                        consumeRow(y, filtered);
                     }, [&] { return failedRead || interrupted(); });
                 if (!complete && !badSource) return {};
             }
@@ -507,7 +517,7 @@ namespace afterimage::frontend {
                         if (badSource) break;
                         return {};
                     }
-                    consumeRow(y);
+                    consumeRow(y, row);
                 }
             }
             if (!badSource) {
@@ -521,8 +531,6 @@ namespace afterimage::frontend {
                 rendered.canonical = std::move(canonical);
                 if (!displayTransform)
                     rendered.image.setColorSpace(QColorSpace { QColorSpace::SRgb });
-                if (sharpened && region != requestedRegion && !requestedRegion.isEmpty())
-                    rendered.image = rendered.image.copy(QRect(requestedRegion.topLeft() - region.topLeft(), requestedRegion.size()));
                 return rendered;
             }
             if (source->identity.status != imaging::InputProfileStatus::EmbeddedProfile) {
@@ -695,9 +703,9 @@ namespace afterimage::frontend {
         if (!source.source || !source.hasRaster() || !source.cropMatches() || !source.negativeMatches())
             return {};
         const auto& recipe = source.recipe;
-        // Sharpened drafts use the same native neighborhood and a smaller final
+        // Spatial drafts use the same native neighborhood and a smaller final
         // display target. Never apply a scaled-radius approximation to a proxy.
-        if (!recipe.sharpening.neutral()) {
+        if (!recipe.noiseReduction.neutral() || !recipe.sharpening.neutral()) {
             if (!source.hasManagedRgb()) return {};
             const imaging::ProfileInput fallback { true, {} }, none {};
             const bool useFallback = source.source->inputProfile
@@ -830,7 +838,7 @@ namespace afterimage::frontend {
                 source.rawRaster.get(), source.recipe, edge, false, true, areaAndOutputNs)
                 .image;
         }
-        if (!source.recipe.sharpening.neutral() && !source.hasManagedRgb()) return {};
+        if ((!source.recipe.noiseReduction.neutral() || !source.recipe.sharpening.neutral()) && !source.hasManagedRgb()) return {};
         if (source.recipe.straightening.centidegrees()) {
             if (source.rawRaster)
                 return renderWorkingPhoto({}, {}, source.rawRaster.get(), source.recipe, edge, false,
@@ -881,7 +889,7 @@ namespace afterimage::frontend {
                 source.recipe, 0, false, bpc, nullptr, {}, nullptr, false,
                 region, associated ? &display.transform : nullptr).image;
         }
-        if (!source.recipe.sharpening.neutral() && !source.hasManagedRgb()) return {};
+        if ((!source.recipe.noiseReduction.neutral() || !source.recipe.sharpening.neutral()) && !source.hasManagedRgb()) return {};
         if (source.recipe.straightening.centidegrees()) {
             const auto input = compatibilityInput(source.raster, source.linearInput);
             return renderWorkingPhoto(input, {}, nullptr, source.recipe, 0, false, std::nullopt,

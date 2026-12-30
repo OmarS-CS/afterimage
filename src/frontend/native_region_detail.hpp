@@ -3,7 +3,7 @@
 #include "frontend/native_region.hpp"
 #include "frontend/managed_render.hpp"
 #include "imaging/scanline_edits.hpp"
-#include "imaging/sharpening.hpp"
+#include "imaging/noise_reduction.hpp"
 #include "imaging/straightening.hpp"
 
 #include <QElapsedTimer>
@@ -134,14 +134,16 @@ namespace afterimage::frontend::native_detail {
         std::optional<imaging::SourceColorConversion> input_;
     };
 
-    // `required` is the requested region expanded by the exact filter support
-    // and clipped against the native composition. Either read from an admitted
-    // contiguous patch or pull canonical strips; both paths filter the same rows.
-    inline void filterPatch(QRect region, QRect required, Sharpening settings, QRect cachedRect,
-        const LinearRgb* cached, PreSpatialReader* reader, const imaging::IccTransform& transform,
+    // One plan controls both source access and the two rolling-row operators.
+    // 'upstream' includes the anchored running-sum prefix when NR is active.
+    inline void filterPatch(const imaging::SpatialPlan& plan, NoiseReduction noise,
+        Sharpening settings, QRect cachedRect, const LinearRgb* cached,
+        PreSpatialReader* reader, const imaging::IccTransform& transform,
         const std::function<bool()>& stop, NativeRegionResult& result)
     {
-        QImage image(region.size(), QImage::Format_RGB888);
+        const auto& required = plan.upstream;
+        const auto& region = plan.output;
+        QImage image(region.width, region.height, QImage::Format_RGB888);
         if (image.isNull()) {
             result.rejected = true;
             return;
@@ -158,8 +160,8 @@ namespace afterimage::frontend::native_detail {
         const auto read = [&](int y, LinearRgb* dst, std::size_t count) {
             if (cached) {
                 const std::size_t offset
-                    = std::size_t(required.y() + y - cachedRect.y()) * cachedRect.width()
-                    + required.x() - cachedRect.x();
+                    = std::size_t(required.y + y - cachedRect.y()) * cachedRect.width()
+                    + required.x - cachedRect.x();
                 std::copy_n(cached + offset, count, dst);
                 return;
             }
@@ -167,46 +169,43 @@ namespace afterimage::frontend::native_detail {
                 QElapsedTimer input;
                 input.start();
                 first = y;
-                end = std::min(first + stripRows, required.height());
+                end = std::min(first + stripRows, required.height);
                 strip.resize(count * (end - first));
                 interrupted = !reader->fill(
-                    QRect(required.x(), required.y() + first, required.width(), end - first),
+                    QRect(required.x, required.y + first, required.width, end - first),
                     strip.data(), stop);
                 sourceMs += input.nsecsElapsed() / 1e6;
             }
             std::copy_n(strip.data() + count * (y - first), count, dst);
         };
         frontend::WorkingPreview block;
-        block.pixels.resize(std::size_t(stripRows) * region.width());
-        const auto write = [&](int y, const LinearRgb*, const LinearRgb* pixels, std::size_t) {
-            const int outputY = required.y() + y - region.y();
-            if (outputY < 0 || outputY >= region.height())
-                return;
+        block.pixels.resize(std::size_t(stripRows) * region.width);
+        const auto write = [&](int outputY, const LinearRgb*, const LinearRgb* pixels, std::size_t) {
             const int line = outputY % stripRows;
-            std::copy_n(pixels + (region.x() - required.x()), region.width(),
-                block.pixels.data() + std::size_t(line) * region.width());
+            std::copy_n(pixels, region.width,
+                block.pixels.data() + std::size_t(line) * region.width);
             ++result.rows;
-            if (line + 1 < stripRows && outputY + 1 < region.height())
+            if (line + 1 < stripRows && outputY + 1 < region.height)
                 return;
             QElapsedTimer display;
             display.start();
-            block.size = { region.width(), line + 1 };
+            block.size = { region.width, line + 1 };
             const auto encoded = frontend::transformDisplay(block, transform);
             if (encoded.isNull())
                 throw std::runtime_error("Native region display conversion failed.");
             for (int i = 0; i <= line; ++i)
-                std::copy_n(encoded.constScanLine(i), 3 * region.width(),
+                std::copy_n(encoded.constScanLine(i), 3 * region.width,
                     image.scanLine(outputY - line + i));
             iccMs += display.nsecsElapsed() / 1e6;
         };
         QElapsedTimer stage;
         stage.start();
-        const bool complete = imaging::sharpenCompositionRows(required.width(),
-            required.height(), settings, read, write, [&] { return interrupted || stop(); });
+        const bool complete = imaging::spatialCompositionRows(plan, noise, settings,
+            read, write, [&] { return interrupted || stop(); });
         result.filterMs += std::max(0., stage.nsecsElapsed() / 1e6 - sourceMs - iccMs);
         result.prepareMs += sourceMs;
         result.displayMs += iccMs;
-        if (complete && !interrupted && !stop() && result.rows == region.height())
+        if (complete && !interrupted && !stop() && result.rows == region.height)
             result.image = std::move(image);
     }
 }

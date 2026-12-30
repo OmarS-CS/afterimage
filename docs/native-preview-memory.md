@@ -1,6 +1,8 @@
 # Native preview memory ownership
 
-The developed photograph is the expensive input. The native preview worker borrows it and can always evaluate a patch directly, subject to the existing photographic limits and bounded scratch. The only disposable working-image allocation here holds pixels **after geometry and before sharpening**. It can save a repeat of source color conversion, edits and geometry. It cannot authorize a source, approve an export, replace the committed histogram or become a catalog asset.
+The developed photograph is the expensive input. The native preview worker borrows it and can always evaluate a patch directly, subject to the existing photographic limits and bounded scratch. The only disposable working-image allocation here holds pixels **after geometry and before both spatial operators**. It can save a repeat of source color conversion, edits and geometry. It cannot authorize a source, approve an export, replace the committed histogram or become a catalog asset.
+
+The worked sizes here cover sharpening alone. [Noise Reduction v1](noise-region.md) adds guided support, deterministic running-sum prefixes and a 2 MiB native execution reservation when enabled. The cache holds the same pre-spatial pixels.
 
 ## Follow a request
 

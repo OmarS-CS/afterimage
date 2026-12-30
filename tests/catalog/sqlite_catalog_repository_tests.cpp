@@ -129,6 +129,32 @@ TEST(EditHistoryTests, RepositoryRestorationRollsBackGeometryAndVersion)
     EXPECT_EQ(repo.findVariant(b.key.id)->recipe, legacy);
 }
 
+TEST(EditClipboardTests, NoiseReductionPreservesExactSettingsAndRequiresManagedInput)
+{
+    EXPECT_THROW((void)NoiseReduction(-1, 0, 2), std::invalid_argument);
+    EXPECT_THROW((void)NoiseReduction(101, 0, 2), std::invalid_argument);
+    EXPECT_THROW((void)NoiseReduction(0, -1, 2), std::invalid_argument);
+    EXPECT_THROW((void)NoiseReduction(0, 101, 2), std::invalid_argument);
+    EXPECT_THROW((void)NoiseReduction(0, 0, 0), std::invalid_argument);
+    EXPECT_THROW((void)NoiseReduction(0, 0, 5), std::invalid_argument);
+    EXPECT_EQ(NoiseReduction {}, NoiseReduction(0, 0, 2));
+    EXPECT_EQ(NoiseReduction(100, 0, 4).support(), 8);
+    EXPECT_EQ(NoiseReduction(0, 100, 1).support(), 2);
+    EXPECT_EQ(NoiseReduction(0, 0, 4).support(), 0);
+    Variant source {{PhotoId::generate(), VariantId::generate()}, 0, {}, {}};
+    auto historical = source;
+    historical.source.encodedColor = EncodedColorVersion::Legacy;
+    source.recipe.noiseReduction = NoiseReduction(0, 0, 4);
+    EXPECT_NE(source.recipe, historical.recipe);
+    EditComponents components {};
+    components[static_cast<std::size_t>(EditComponent::NoiseReduction)] = true;
+    const EditClipboard dormant(source, components);
+    EXPECT_THROW((void)dormant.paste(historical), std::invalid_argument);
+    EXPECT_THROW((void)EditClipboard(historical, components), std::invalid_argument);
+    source.recipe.noiseReduction = NoiseReduction(100, 100, 1);
+    EXPECT_EQ(dormant.paste(source).noiseReduction, NoiseReduction(0, 0, 4));
+}
+
 TEST(EditClipboardTests, NegativeEndpointsRetainTargetProvenance)
 {
     const PhotoId photo = PhotoId::generate();
@@ -141,8 +167,17 @@ TEST(EditClipboardTests, NegativeEndpointsRetainTargetProvenance)
     const auto targetAsset = AssetId::generate();
     target.recipe.negative = FilmNegative(NegativeMode::Color, {4., 5., 6.}, {0, 0, 0},
         {10000, 10000, 10000}, {3, 4, 5, 6}, 20, 20, targetAsset, digest, target.source, "target");
+    target.recipe.noiseReduction = NoiseReduction(0, 80, 4);
+    target.recipe.sharpening = Sharpening(100, 20, 3);
+    target.recipe.rotation = UserRotation::Clockwise90;
+    const auto before = comparisonBaseline(target.recipe);
+    EXPECT_EQ(before.negative, target.recipe.negative);
+    EXPECT_EQ(before.rotation, target.recipe.rotation);
+    EXPECT_TRUE(before.sharpening.neutral());
+    EXPECT_TRUE(before.noiseReduction.neutral());
     const EditClipboard clipboard(source, {false, false, false, false, false, false, false, true});
     const auto result = clipboard.paste(target);
+    EXPECT_EQ(result.noiseReduction, target.recipe.noiseReduction);
     EXPECT_EQ(result.negative, target.recipe.negative->withEndpoints(source.recipe.negative->black(), source.recipe.negative->white()));
     target.recipe.negative.reset();
     EXPECT_THROW((void)clipboard.paste(target), std::invalid_argument);

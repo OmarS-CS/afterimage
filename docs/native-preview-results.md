@@ -70,6 +70,20 @@ For each repetition the main table counts four requests per arm, covering cold n
 | adaptive slider | 88 | 55 | 55 | 13 | 1826/4508 |
 | adaptive pan | 66 | 44 | 0 | 65 | 454/1366 |
 
+### Deadline population audit
+
+The 14/44 and 13/88 figures refer to different sets. The original log identity is (fixture and extent, zero-based repetition, arm, pane, case, occurrence within case). The later noise study also prints a monotonic local request ID. Each interval starts before dispatch. Only the first actual paint that includes the current After centre qualifies. A negative timestamp is a miss. Superseded requests remain in the interactive denominator, even when never painted.
+
+| Adaptive After case | Requests | Centre within 100 ms | In settled comparison | In slider sequence |
+|---|---:|---:|---|---|
+| Cold entry | 11 | 1 | Yes | No |
+| Change | 11 | 2 | Yes | Yes |
+| Reverse | 11 | 6 | Yes | Yes |
+| Final settle | 11 | 5 | Yes | Yes |
+| Superseded burst | 55 | 0 | No | Yes |
+
+Rechecking all eleven case sequences gave the same 13 hits among the 33 shared requests. The additional hit was D40 2560, repetition 0, adaptive After entry. The two headline counts are therefore consistent. The nine slower completions were five cold entries (JPEG 960 rep 0, D40 960 reps 0 and 2, D40 1600 rep 0, geometry rep 0), two changes (JPEG and D40 960 rep 0), one reversal (D40 1600 rep 1) and one settle (D40 960 rep 1). The four non-entry requests were full hits. Cold work explains only part of the tail. The control timed the old monolithic 100% inspector, while ordinary pre-integration slider dragging used a separate reduced Fit presentation.
+
 ### Cost by workload
 
 | Fixture | Peak working set MiB | Maximum observed charge MiB | Hits / misses / evictions / fallback or denial | Cancellations / coalesced | Release to Fit paint / authority ms |

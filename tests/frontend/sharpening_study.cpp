@@ -442,9 +442,10 @@ namespace afterimage::qualification {
             std::cout << "Checksum=" << checksum << '\n';
             return 0;
         }
-        require(arguments.size() == 3,
+        const bool production = arguments.size() == 4 && arguments[3] == "production";
+        require(arguments.size() == 3 || production,
             "Usage: --noise-study <source> <existing directory> "
-            "<photo|geometry|ektar|double-x|superia|bw> or synthetic.");
+            "<photo|geometry|ektar|double-x|superia|bw> [production] or synthetic.");
         const QDir output(arguments[1]);
         require(output.exists(), "Create an existing study directory.");
         QTemporaryDir temporary;
@@ -473,10 +474,13 @@ namespace afterimage::qualification {
         std::cout << "Composition=" << composition.size().width() << 'x'
                   << composition.size().height() << " SHA256=" << digest.toHex()
                   << " materializedBytes=" << composition.materializedBytes() << '\n';
-        noiseStudyPhoto(
-            composition.size(),
-            [&](int y, LinearRgb* row, std::size_t n) { composition.read(y, row, n); }, reportProcessMemory,
-            output);
+        const auto read = [&](int y, LinearRgb* row, std::size_t n) {
+            composition.read(y, row, n);
+        };
+        if (production)
+            noiseProductionPhoto(composition.size(), read, reportProcessMemory, output);
+        else
+            noiseStudyPhoto(composition.size(), read, reportProcessMemory, output);
         require(Sha256FileHasher {}.hashFile(path) == digest, "Noise study changed source.");
         std::cout << "Original digest unchanged.\n";
         return 0;

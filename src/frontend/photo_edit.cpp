@@ -243,7 +243,7 @@ namespace afterimage::frontend {
     QImage renderPhoto(
         QImage image, bool linearInput, EditRecipe recipe, imaging::RgbHistogram* histogram)
     {
-        if (image.isNull() || !validRotation(recipe.rotation) || !recipe.sharpening.neutral()) {
+        if (image.isNull() || !validRotation(recipe.rotation) || !recipe.noiseReduction.neutral() || !recipe.sharpening.neutral()) {
             return {};
         }
         if (recipe.straightening.centidegrees()) {
@@ -271,7 +271,7 @@ namespace afterimage::frontend {
     QImage renderRawPhoto(const imaging::RawLinearImage& image, EditRecipe recipe,
         imaging::RgbHistogram* histogram)
     {
-        if (recipe.straightening.centidegrees() || !recipe.sharpening.neutral()) {
+        if (recipe.straightening.centidegrees() || !recipe.noiseReduction.neutral() || !recipe.sharpening.neutral()) {
             auto rendered = renderManagedPhoto({}, {}, &image, recipe, 0, histogram != nullptr,
                 imaging::OutputTransformVersion::LegacySrgb);
             if (histogram) *histogram = rendered.histogram;

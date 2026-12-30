@@ -76,6 +76,7 @@ namespace afterimage::memory {
                     return {};
                 plan.inFlight = std::min<Bytes>(2, plan.inFlight
                     + std::min<Bytes>(2, worker->demand_.inFlight));
+                plan.maxEntry = std::max(plan.maxEntry, worker->demand_.maxEntry);
             }
             if (!sample || !plan.count)
                 return {};
@@ -152,7 +153,8 @@ namespace afterimage::memory {
     {
         auto& c = coordinator();
         std::lock_guard<std::mutex> lock(c.gate);
-        if (c.essential || c.blocked || !c.sample || drainRequested() || !demand_.count)
+        if (c.essential || c.blocked || !c.sample || drainRequested() || !demand_.count
+            || bytes > demand_.maxEntry)
             return {};
         return c.ledger->acquire(bytes);
     }

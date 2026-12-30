@@ -31,6 +31,7 @@ namespace afterimage::frontend {
             return std::nullopt;
         auto recipe = source.recipe;
         recipe.sharpening = Sharpening {};
+        recipe.noiseReduction = NoiseReduction {};
         return PreSpatialIdentity { *source.source, std::move(recipe), full,
             source.compositionSize(), epoch };
     }
@@ -49,38 +50,16 @@ namespace afterimage::frontend {
             return a + b;
         }
 
-        // Adjacent panes may have different partial last columns or rows.
-        // Count identical patch requests just once when both grids align.
-        memory::Plan demand(QRect after, QRect before, bool shared)
+        imaging::SpatialPlan planFor(QRect output, QSize size, NoiseReduction noise, Sharpening sharp)
         {
-            auto plan = memory::regionPlan(after.width(), after.height());
-            if (!before.isEmpty()) {
-                const auto other = memory::regionPlan(before.width(), before.height());
-                plan.count = checkedAdd(plan.count, other.count);
-                plan.bytes = checkedAdd(plan.bytes, other.bytes);
-                const auto overlap = after.intersected(before);
-                if (shared && !overlap.isEmpty() && (after.x() - before.x()) % width == 0
-                    && (after.y() - before.y()) % height == 0) {
-                    int w = overlap.width(), h = overlap.height();
-                    if (after.right() != before.right())
-                        w -= w % width;
-                    if (after.bottom() != before.bottom())
-                        h -= h % height;
-                    if (w && h) {
-                        const auto common = memory::regionPlan(w, h);
-                        plan.count -= common.count;
-                        plan.bytes -= common.bytes;
-                    }
-                }
-            }
-            plan.inFlight = 1; // One serial worker, even for comparison.
-            return plan;
+            return imaging::spatialPlan(size.width(), size.height(), output.x(), output.y(),
+                output.width(), output.height(), noise, sharp);
         }
 
-        QRect support(QRect region, int halo, QSize composition)
+        QRect upstream(const imaging::SpatialPlan& plan)
         {
-            return region.adjusted(-halo, -halo, halo, halo)
-                .intersected(QRect(QPoint {}, composition));
+            const auto& r = plan.upstream;
+            return { r.x, r.y, r.width, r.height };
         }
 
         std::size_t bytes(QRect rect)
@@ -94,30 +73,78 @@ namespace afterimage::frontend {
             QRect visible;
             std::optional<PhotoPreviewResult> source;
 
+            bool guided = false;
+
+            imaging::SpatialPlan required(QRect region) const
+            {
+                return planFor(region, key->compositionSize, source->recipe.noiseReduction,
+                    source->recipe.sharpening);
+            }
+
+            // Accommodate radius changes without refilling the same grid.
+            // A shared baseline pane can then supply the adjusted pane too.
+            QRect prepared(QRect region) const
+            {
+                const auto noise = guided ? NoiseReduction(100, 100, NoiseReduction::maximumRadius)
+                                          : NoiseReduction {};
+                return upstream(planFor(region, key->compositionSize, noise, Sharpening(100, 30, 0)));
+            }
+
             bool needs(QRect stored) const
             {
                 if (!key || !visible.intersects(stored))
                     return false;
                 // Only retain data which can still supply a complete grid patch.
-                // Even after a pan, a stored patch can span at most two new
-                // grid origins per axis. Include support, not just visible RGB.
+                // Include actual support and anchored prefixes on a pan.
                 const auto first = [](int origin, int left, int step) {
                     return origin + (std::max(0, left - origin) + step - 1) / step * step;
                 };
-                const auto settings = source->recipe.sharpening;
-                const auto halo = settings.neutral() ? 0 : settings.support();
                 for (int y = first(visible.y(), stored.y(), height);
                      y <= std::min(stored.bottom(), visible.bottom()); y += height) {
                     for (int x = first(visible.x(), stored.x(), width);
                          x <= std::min(stored.right(), visible.right()); x += width) {
                         const auto patch = QRect(x, y, width, height).intersected(visible);
-                        if (stored.contains(support(patch, halo, key->compositionSize)))
+                        if (stored.contains(upstream(required(patch))))
                             return true;
                     }
                 }
                 return false;
             }
         };
+
+        // The anchored box sums may need different prefixes at different
+        // origins. Sum actual prepared rectangles, including clipped prefixes
+        // and partial last cells. No viewport-sized buffer or map is needed.
+        memory::Plan demand(const Pane& after, const Pane& before)
+        {
+            memory::Plan plan;
+            for (const auto* pane : { &after, &before }) {
+                if (!pane->key)
+                    continue;
+                const auto view = pane->visible;
+                for (int y = view.y(); y <= view.bottom(); y += height) {
+                    for (int x = view.x(); x <= view.right(); x += width) {
+                        const auto cell = QRect(x, y, width, height);
+                        const auto patch = cell.intersected(view);
+                        if (pane == &before && after.key == before.key
+                            && (x - after.visible.x()) % width == 0
+                            && (y - after.visible.y()) % height == 0
+                            && cell.intersected(after.visible) == patch)
+                            continue;
+                        // Preserve the sharpening-only allowance, including
+                        // the original conservative margins at image edges.
+                        const Bytes cost = pane->guided
+                            ? checkedAdd(bytes(pane->prepared(patch)), memory::entryOverhead)
+                            : memory::regionPlan(patch.width(), patch.height()).bytes;
+                        plan.count = checkedAdd(plan.count, 1);
+                        plan.bytes = checkedAdd(plan.bytes, cost);
+                        plan.maxEntry = std::max(plan.maxEntry, cost);
+                    }
+                }
+            }
+            plan.inFlight = 1;
+            return plan;
+        }
 
         struct Entry {
             std::shared_ptr<const PreSpatialIdentity> key;
@@ -131,7 +158,8 @@ namespace afterimage::frontend {
 
     struct NativeRegionEvaluator::State {
         memory::PreviewMemory& budget;
-        memory::Reservations pending;
+        memory::Reservations display, pending {};
+        Bytes scratch = scratchReserve;
         Allocate allocate;
         std::array<Pane, 2> panes;
         memory::Plan plan;
@@ -142,10 +170,9 @@ namespace afterimage::frontend {
         std::optional<imaging::MonitorColorConversion> monitor;
         std::optional<FileHash> monitorDigest;
 
-        State(memory::PreviewMemory& memory, memory::Reservations display, Allocate allocator)
+        State(memory::PreviewMemory& memory, memory::Reservations displayReserve, Allocate allocator)
             : budget(memory)
-            , pending { checkedAdd(display.physical, scratchReserve),
-                checkedAdd(display.commit, scratchReserve) }
+            , display(displayReserve)
             , allocate(std::move(allocator))
         {
         }
@@ -166,11 +193,16 @@ namespace afterimage::frontend {
 
         void prune()
         {
+            // Aligned equivalent panes share one slot per cell. A former
+            // baseline-only hit must not permanently occupy the slot needed
+            // by the wider After neighbourhood when noise reduction starts.
+            const bool sharedGrid = panes[0].key == panes[1].key
+                && panes[0].visible == panes[1].visible;
             for (auto it = entries.begin(); it != entries.end();) {
                 const auto useful = [&](const Pane& pane) {
                     return it->key == pane.key && pane.needs(it->rect);
                 };
-                if (reuse && (useful(panes[0]) || useful(panes[1])))
+                if (reuse && (useful(panes[0]) || (!sharedGrid && useful(panes[1]))))
                     ++it;
                 else
                     it = evict(it);
@@ -305,12 +337,18 @@ namespace afterimage::frontend {
 
         auto& s = *state_;
         const bool shared = b && *a == *b;
-        s.plan = demand(visible, before ? beforeVisible : QRect {}, shared);
         auto first = s.pane(after, visible, std::move(*a));
         Pane second;
         if (before)
             second = shared ? Pane { first.key, beforeVisible, *before }
                             : s.pane(*before, beforeVisible, std::move(*b));
+        first.guided = !after.recipe.noiseReduction.neutral();
+        second.guided = before && !before->recipe.noiseReduction.neutral();
+        if (shared)
+            first.guided = second.guided = first.guided || second.guided;
+        s.scratch = first.guided || second.guided ? guidedScratchReserve : scratchReserve;
+        s.pending = { checkedAdd(s.display.physical, s.scratch), checkedAdd(s.display.commit, s.scratch) };
+        s.plan = demand(first, second);
         s.panes = { std::move(first), std::move(second) };
         s.reuse = useCache;
         s.prune();
@@ -333,10 +371,18 @@ namespace afterimage::frontend {
         }
 
         const auto settings = pane.source->recipe.sharpening;
-        const auto size = pane.key->compositionSize;
-        const auto required = support(region, settings.neutral() ? 0 : settings.support(), size);
-        // Reserve all qualified radii, even when this pane is currently neutral.
-        const auto prepared = support(region, Sharpening(100, 30, 0).support(), size);
+        const auto noise = pane.source->recipe.noiseReduction;
+        const auto spatial = pane.required(region);
+        const auto required = upstream(spatial);
+        const auto prepared = pane.prepared(region);
+        // Half a MiB covers the input and display strips, straightening block,
+        // encoded patch, transform scanline, vector headers and allocator slack.
+        constexpr Bytes auxiliary = 512 * 1024;
+        if (!prepared.contains(required)
+            || imaging::spatialScratchBytes(spatial, noise, settings) > s.scratch - auxiliary) {
+            result.rejected = true;
+            return result;
+        }
         const auto stale = [&] { return cancelled && cancelled(); };
         const auto stopFill = [&] { return stale() || s.budget.drainRequested(); };
 
@@ -348,7 +394,7 @@ namespace afterimage::frontend {
         if (!stale()) {
             s.prepareDisplay(monitor, result);
             if (entry)
-                native_detail::filterPatch(region, required, settings, entry->rect,
+                native_detail::filterPatch(spatial, noise, settings, entry->rect,
                     entry->pixels.get(), nullptr, s.monitor->transform, stopFill, result);
             // No reader or borrowed cache pointer can survive the drain.
             if (s.budget.drainRequested()) {
@@ -361,10 +407,10 @@ namespace afterimage::frontend {
                 timer.restart();
                 PreSpatialReader reader(*pane.source);
                 result.prepareMs += timer.nsecsElapsed() / 1e6;
-                native_detail::filterPatch(region, required, settings, {}, nullptr,
+                native_detail::filterPatch(spatial, noise, settings, {}, nullptr,
                     &reader, s.monitor->transform, stale, result);
             }
-            result.scratchBytes = scratchReserve;
+            result.scratchBytes = s.scratch;
         }
         if (s.budget.drainRequested())
             s.drain();

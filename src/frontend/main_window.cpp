@@ -385,7 +385,7 @@ namespace afterimage::frontend {
         });
         refreshNavigation();
         connect(fit, &QPushButton::clicked, this, [this, refreshNavigation] {
-            if (sharpeningGesture_) finishTonalDraft();
+            if (spatialGesture_) finishTonalDraft();
             photoPreview_->setNativeZoom(false);
             refreshNavigation();
             updateEditControls();
@@ -691,49 +691,71 @@ namespace afterimage::frontend {
             connect(input, QOverload<int>::of(&QSpinBox::valueChanged), slider, &QSlider::setValue);
             connect(reset, &QPushButton::clicked, this, [slider] { slider->setValue(0); });
         }
-        const std::array<QString, 3> sharpenNames { tr("Sharpening amount"), tr("Radius (px)"), tr("Threshold") };
-        const std::array<const char*, 3> sharpenIds { "sharpenAmount", "sharpenRadius", "sharpenThreshold" };
-        const std::array<int, 3> minimum { 0, 5, 0 }, maximum { 200, 30, 20 }, scale { 1, 10, 1000 };
-        for (std::size_t i = 0; i < sharpeningSliders_.size(); ++i) {
+        // Keep both native filters visible without taking another three rows
+        // away from the image on short displays.
+        auto* spatial = new QHBoxLayout;
+        std::array<QVBoxLayout*, 2> groups { new QVBoxLayout, new QVBoxLayout };
+        groups[0]->addWidget(new QLabel(tr("Sharpening"), tonalControls_));
+        groups[1]->addWidget(new QLabel(tr("Noise reduction"), tonalControls_));
+        for (auto* group : groups) spatial->addLayout(group, 1);
+        tonalLayout->addLayout(spatial);
+        const std::array<QString, 6> spatialNames { tr("Sharpening amount"), tr("Sharpening radius (px)"),
+            tr("Threshold"), tr("Luminance"), tr("Chrominance"), tr("Noise reduction radius (px)") };
+        const std::array<const char*, 6> spatialIds { "sharpenAmount", "sharpenRadius", "sharpenThreshold",
+            "noiseLuminance", "noiseChrominance", "noiseRadius" };
+        const std::array<int, 6> minimum { 0, 5, 0, 0, 0, 1 }, maximum { 200, 30, 20, 100, 100, 4 };
+        const std::array<int, 6> scale { 1, 10, 1000, 1, 1, 1 };
+        for (std::size_t i = 0; i < spatialSliders_.size(); ++i) {
             auto* line = new QHBoxLayout;
-            auto* label = new QLabel(sharpenNames[i], tonalControls_);
-            auto* slider = sharpeningSliders_[i] = new QSlider(Qt::Horizontal, tonalControls_);
-            auto* input = sharpeningInputs_[i] = new QDoubleSpinBox(tonalControls_);
-            slider->setObjectName(QString::fromLatin1(sharpenIds[i]) + QStringLiteral("Slider"));
-            input->setObjectName(QString::fromLatin1(sharpenIds[i]) + QStringLiteral("Input"));
-            slider->setAccessibleName(sharpenNames[i]); input->setAccessibleName(sharpenNames[i]);
+            const auto labelText = i == 0 ? tr("Amount") : i == 1 || i == 5 ? tr("Radius (px)") : spatialNames[i];
+            auto* label = new QLabel(labelText, tonalControls_);
+            auto* slider = spatialSliders_[i] = new QSlider(Qt::Horizontal, tonalControls_);
+            auto* input = spatialInputs_[i] = new QDoubleSpinBox(tonalControls_);
+            slider->setObjectName(QString::fromLatin1(spatialIds[i]) + QStringLiteral("Slider"));
+            input->setObjectName(QString::fromLatin1(spatialIds[i]) + QStringLiteral("Input"));
+            slider->setAccessibleName(spatialNames[i]); input->setAccessibleName(spatialNames[i]);
             slider->setRange(minimum[i], maximum[i]); slider->setSingleStep(1);
-            input->setDecimals(i == 0 ? 0 : i == 1 ? 1 : 3);
+            input->setDecimals(i == 1 ? 1 : i == 2 ? 3 : 0);
             input->setRange(double(minimum[i]) / scale[i], double(maximum[i]) / scale[i]);
             input->setSingleStep(1.0 / scale[i]); input->setKeyboardTracking(false);
-            if (i == 0) input->setSuffix(QStringLiteral("%"));
+            if (i == 0 || i == 3 || i == 4) input->setSuffix(QStringLiteral("%"));
             label->setBuddy(input);
             line->addWidget(label); line->addWidget(slider, 1); line->addWidget(input);
-            tonalLayout->addLayout(line);
+            groups[i / 3]->addLayout(line);
             connect(slider, &QSlider::sliderPressed, this, [this] {
-                sharpeningGesture_ = true;
+                spatialGesture_ = true;
                 beginTonalDraft();
                 if (tonalDraftActive_) {
-                    tonalStatus_->setText(photoPreview_->canSharpenNative()
-                        ? tr("Exact 100% sharpening draft. Dark areas are pending. Histogram is committed.")
-                        : tr("Sharpening draft uses native neighborhoods and reduced display size. Histogram is committed."));
-                } else sharpeningGesture_ = false;
+                    tonalStatus_->setText(photoPreview_->canAdjustNativeSpatial()
+                        ? tr("Exact 100% draft. Dark areas are pending. Histogram is committed.")
+                        : tr("Preparing Fit draft using native neighborhoods. Histogram is committed."));
+                } else spatialGesture_ = false;
             });
-            connect(slider, &QSlider::sliderReleased, this, [this] { sharpeningGesture_ = false; finishTonalDraft(); });
+            connect(slider, &QSlider::sliderReleased, this, [this] { spatialGesture_ = false; finishTonalDraft(); });
             connect(slider, &QSlider::valueChanged, this, [this, i, divisor = scale[i]](int value) {
-                const QSignalBlocker blocker(sharpeningInputs_[i]);
-                sharpeningInputs_[i]->setValue(double(value) / divisor);
+                const QSignalBlocker blocker(spatialInputs_[i]);
+                spatialInputs_[i]->setValue(double(value) / divisor);
                 if (tonalDraftActive_) {
-                    if (selectedRecipe_ && photoPreview_->showNativeSharpening(tonalRecipe(*selectedRecipe_))) return;
+                    if (selectedRecipe_ && photoPreview_->showNativeSpatialDraft(tonalRecipe(*selectedRecipe_))) return;
+                    tonalStatus_->setText(tr("Fit update pending. Histogram is committed."));
                     if (!tonalTimer_->isActive()) tonalTimer_->start();
-                } else if (!sharpeningSliders_[i]->isSliderDown()) changeTonalControls();
+                } else if (!spatialSliders_[i]->isSliderDown()) changeTonalControls();
             });
             connect(input, QOverload<double>::of(&QDoubleSpinBox::valueChanged), slider,
                 [slider, multiplier = scale[i]](double value) { slider->setValue(qRound(value * multiplier)); });
         }
         resetSharpening_ = new QPushButton(tr("Reset Sharpening"), tonalControls_);
         resetSharpening_->setObjectName(QStringLiteral("resetSharpening"));
-        tonalLayout->addWidget(resetSharpening_, 0, Qt::AlignLeft);
+        resetNoise_ = new QPushButton(tr("Reset Noise Reduction"), tonalControls_);
+        resetNoise_->setObjectName(QStringLiteral("resetNoiseReduction"));
+        groups[0]->addWidget(resetSharpening_, 0, Qt::AlignLeft);
+        groups[1]->addWidget(resetNoise_, 0, Qt::AlignLeft);
+        connect(resetNoise_, &QPushButton::clicked, this, [this] {
+            if (!selectedRecipe_) return;
+            auto recipe = *selectedRecipe_;
+            recipe.noiseReduction = NoiseReduction {};
+            if (recipe != *selectedRecipe_) applyRecipe(recipe);
+        });
         connect(resetSharpening_, &QPushButton::clicked, this, [this] {
             if (!selectedRecipe_) return;
             auto recipe = *selectedRecipe_; recipe.sharpening = Sharpening {};
@@ -2408,8 +2430,11 @@ namespace afterimage::frontend {
             if (tonalDraftActive_ && preview_ && selectedRecipe_ && result.source == preview_->source) {
                 if (result.recipe != tonalRecipe(*selectedRecipe_))
                     tonalTimer_->start();
-                else if (!result.image.isNull())
+                else if (!result.image.isNull()) {
                     photoPreview_->showTonalDraft(result);
+                    tonalStatus_->setText(tr("Fit draft. Histogram is committed."));
+                }
+                else tonalStatus_->setText(tr("Draft unavailable. Histogram is committed."));
             }
             return;
         }
@@ -2654,26 +2679,29 @@ namespace afterimage::frontend {
                 tonalInputs_[i]->setValue(tonalValues[i]);
                 tonalSliders_[i]->setValue(tonalValues[i]);
             }
-            tonalSliders_[i]->setEnabled(editable || (tonalDraftActive_ && !sharpeningGesture_));
+            tonalSliders_[i]->setEnabled(editable || (tonalDraftActive_ && !spatialGesture_));
             tonalInputs_[i]->setEnabled(editable);
             tonalResets_[i]->setEnabled(editable && tonalValues[i] != 0);
         }
         const auto sharpen = selectedRecipe_ ? selectedRecipe_->sharpening : Sharpening {};
-        const std::array<int, 3> sharpenValues { sharpen.amount(), sharpen.radiusTenths(), sharpen.thresholdThousandths() };
-        const std::array<int, 3> sharpenScale { 1, 10, 1000 };
-        const bool sharpenEditable = selectedRecipe_ && selectedInterpretation_.managesEncodedRgb();
-        const bool adjustSharpening = editable || (comparing && photoPreview_->canSharpenNative()
+        const auto noise = selectedRecipe_ ? selectedRecipe_->noiseReduction : NoiseReduction {};
+        const std::array<int, 6> spatialValues { sharpen.amount(), sharpen.radiusTenths(), sharpen.thresholdThousandths(),
+            noise.luminance(), noise.chrominance(), noise.radius() };
+        const std::array<int, 6> spatialScale { 1, 10, 1000, 1, 1, 1 };
+        const bool spatialEditable = selectedRecipe_ && selectedInterpretation_.managesEncodedRgb();
+        const bool adjustSpatial = editable || (comparing && photoPreview_->canAdjustNativeSpatial()
             && previewMatchesEdit());
-        for (std::size_t i = 0; i < sharpeningSliders_.size(); ++i) {
-            if (!tonalDraftActive_ && !sharpeningSliders_[i]->isSliderDown()) {
-                const QSignalBlocker sliderBlock(sharpeningSliders_[i]), inputBlock(sharpeningInputs_[i]);
-                sharpeningSliders_[i]->setValue(sharpenValues[i]);
-                sharpeningInputs_[i]->setValue(double(sharpenValues[i]) / sharpenScale[i]);
+        for (std::size_t i = 0; i < spatialSliders_.size(); ++i) {
+            if (!tonalDraftActive_ && !spatialSliders_[i]->isSliderDown()) {
+                const QSignalBlocker sliderBlock(spatialSliders_[i]), inputBlock(spatialInputs_[i]);
+                spatialSliders_[i]->setValue(spatialValues[i]);
+                spatialInputs_[i]->setValue(double(spatialValues[i]) / spatialScale[i]);
             }
-            sharpeningSliders_[i]->setEnabled(sharpenEditable && (adjustSharpening || sharpeningGesture_));
-            sharpeningInputs_[i]->setEnabled(sharpenEditable && adjustSharpening);
+            spatialSliders_[i]->setEnabled(spatialEditable && (adjustSpatial || spatialGesture_));
+            spatialInputs_[i]->setEnabled(spatialEditable && adjustSpatial);
         }
-        resetSharpening_->setEnabled(adjustSharpening && sharpen != Sharpening {});
+        resetSharpening_->setEnabled(adjustSpatial && sharpen != Sharpening {});
+        resetNoise_->setEnabled(adjustSpatial && noise != NoiseReduction {});
         tonalControls_->setVisible(!geometryDraft);
         tonalStatus_->setVisible(tonalDraftShown_);
         masterCurveButton_->setEnabled(editable && !legacy);
@@ -2872,8 +2900,8 @@ namespace afterimage::frontend {
         }
         applyStraightenButton_->setEnabled(false);
         straightenStatus_->setText(
-            tr("Preparing reduced draft (sharpening omitted). Histogram shows the committed composition."));
-        if (preview_->canonical && selectedRecipe_->sharpening.neutral() && !selectedRecipe_->straightening.centidegrees()
+            tr("Preparing reduced draft (spatial edits omitted). Histogram shows the committed composition."));
+        if (preview_->canonical && selectedRecipe_->noiseReduction.neutral() && selectedRecipe_->sharpening.neutral() && !selectedRecipe_->straightening.centidegrees()
             && selectedRecipe_->rotation == UserRotation::Identity) {
             straightenBase_ = std::make_unique<PhotoPreviewResult>(*preview_);
             updateStraighteningDraft();
@@ -2990,11 +3018,11 @@ namespace afterimage::frontend {
 
     void MainWindow::beginTonalDraft()
     {
-        const bool native = sharpeningGesture_ && photoPreview_->canSharpenNative();
+        const bool native = spatialGesture_ && photoPreview_->canAdjustNativeSpatial();
         if (!previewMatchesEdit() || (photoPreview_->comparing() && !native))
             return;
-        tonalStatus_->setText(!selectedRecipe_->sharpening.neutral()
-            ? tr("Native sharpening draft with reduced display. Histogram shows the committed composition.")
+        tonalStatus_->setText(!selectedRecipe_->noiseReduction.neutral() || !selectedRecipe_->sharpening.neutral()
+            ? tr("Preparing Fit draft using native neighborhoods. Histogram shows the committed composition.")
             : tr("Reduced tonal draft. Histogram shows the committed composition."));
         tonalDraftActive_ = true;
         tonalDraftShown_ = true;
@@ -3018,7 +3046,7 @@ namespace afterimage::frontend {
         }
         if (selectedRecipe_ && *selectedRecipe_ == tonalRecipe(*selectedRecipe_)) {
             if (tonalDraftShown_ && preview_) {
-                photoPreview_->showNativeSharpening(*selectedRecipe_);
+                photoPreview_->showNativeSpatialDraft(*selectedRecipe_);
                 photoPreview_->showPreview(*preview_);
             }
             tonalDraftShown_ = false;
@@ -3033,11 +3061,11 @@ namespace afterimage::frontend {
 
     void MainWindow::clearTonalDraft()
     {
-        sharpeningGesture_ = false;
+        spatialGesture_ = false;
         tonalDraftActive_ = false;
         tonalDraftShown_ = false;
         tonalTimer_->stop();
-        for (auto* slider : sharpeningSliders_) {
+        for (auto* slider : spatialSliders_) {
             const QSignalBlocker block(slider); slider->setSliderDown(false);
         }
         for (auto* slider : tonalSliders_) {
@@ -3050,7 +3078,9 @@ namespace afterimage::frontend {
     {
         recipe.highlightsShadows = HighlightsShadows(tonalInputs_[0]->value(), tonalInputs_[1]->value());
         recipe.saturationVibrance = SaturationVibrance(tonalInputs_[2]->value(), tonalInputs_[3]->value());
-        recipe.sharpening = Sharpening(sharpeningSliders_[0]->value(), sharpeningSliders_[1]->value(), sharpeningSliders_[2]->value());
+        recipe.noiseReduction = NoiseReduction(spatialSliders_[3]->value(),
+            spatialSliders_[4]->value(), spatialSliders_[5]->value());
+        recipe.sharpening = Sharpening(spatialSliders_[0]->value(), spatialSliders_[1]->value(), spatialSliders_[2]->value());
         return recipe;
     }
 
@@ -3120,7 +3150,8 @@ namespace afterimage::frontend {
         {
             return { QObject::tr("Rendered RGB white balance"), QObject::tr("Exposure"),
                 QObject::tr("Highlights"), QObject::tr("Shadows"), QObject::tr("Master tone curve"),
-                QObject::tr("Saturation"), QObject::tr("Vibrance"), QObject::tr("Negative density endpoints"), QObject::tr("Sharpening") };
+                QObject::tr("Saturation"), QObject::tr("Vibrance"), QObject::tr("Negative density endpoints"), QObject::tr("Sharpening"),
+                QObject::tr("Noise reduction (luminance / chrominance / radius)") };
         }
 
         QStringList editComponentValues(const EditRecipe& recipe)
@@ -3141,7 +3172,9 @@ namespace afterimage::frontend {
                 QString::fromStdString(recipe.masterCurve.toText()),
                 QString::number(recipe.saturationVibrance.saturation()),
                 QString::number(recipe.saturationVibrance.vibrance()), endpoints,
-                QStringLiteral("%1% / %2 px / %3").arg(recipe.sharpening.amount()).arg(recipe.sharpening.radiusTenths()/10.0).arg(recipe.sharpening.thresholdThousandths()/1000.0) };
+                QStringLiteral("%1% / %2 px / %3").arg(recipe.sharpening.amount()).arg(recipe.sharpening.radiusTenths()/10.0).arg(recipe.sharpening.thresholdThousandths()/1000.0),
+                QStringLiteral("%1% / %2% / %3 px").arg(recipe.noiseReduction.luminance())
+                    .arg(recipe.noiseReduction.chrominance()).arg(recipe.noiseReduction.radius()) };
         }
     }
 
@@ -3245,7 +3278,9 @@ namespace afterimage::frontend {
                 const bool available = (i != 7 || source.recipe.negative.has_value())
                     && (i != 0 || source.recipe.version >= RecipeVersion::RenderedRgbWhiteBalance)
                     && (i != 4 || source.recipe.version == RecipeVersion::MasterPointCurve)
-                    && (i != 8 || source.source.managesEncodedRgb());
+                    && ((i != static_cast<std::size_t>(EditComponent::Sharpening)
+                            && i != static_cast<std::size_t>(EditComponent::NoiseReduction))
+                        || source.source.managesEncodedRgb());
                 box->setEnabled(available);
                 box->setChecked(available && i != 7);
                 boxes[i] = box;
@@ -3353,8 +3388,11 @@ namespace afterimage::frontend {
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
         auto nonSpatial = recipe;
-        if (selectedRecipe_) nonSpatial.sharpening = selectedRecipe_->sharpening;
-        const bool comparisonEdit = photoPreview_->canSharpenNative() && selectedRecipe_
+        if (selectedRecipe_) {
+            nonSpatial.sharpening = selectedRecipe_->sharpening;
+            nonSpatial.noiseReduction = selectedRecipe_->noiseReduction;
+        }
+        const bool comparisonEdit = photoPreview_->canAdjustNativeSpatial() && selectedRecipe_
             && nonSpatial == *selectedRecipe_;
         if ((photoPreview_->comparing() && !comparisonEdit) || !photo || !library_ || !selectedRecipe_ || !editVariant_
             || editVariant_->photoId != photo->photo.id()
@@ -3386,6 +3424,7 @@ namespace afterimage::frontend {
             if (before.highlightsShadows.shadows() != recipe.highlightsShadows.shadows()) return tr("Shadows");
             if (before.saturationVibrance.saturation() != recipe.saturationVibrance.saturation()) return tr("Saturation");
             if (before.saturationVibrance.vibrance() != recipe.saturationVibrance.vibrance()) return tr("Vibrance");
+            if (before.noiseReduction != recipe.noiseReduction) return tr("Noise reduction");
             if (before.sharpening != recipe.sharpening) return tr("Sharpening");
             return tr("Recipe adjustment");
         }().toStdString();
@@ -3447,7 +3486,7 @@ namespace afterimage::frontend {
                     Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ });
             }
             else {
-                if (!photoPreview_->showNativeSharpening(*selectedRecipe_) && photoPreview_->nativeZoom())
+                if (!photoPreview_->showNativeSpatialDraft(*selectedRecipe_) && photoPreview_->nativeZoom())
                     photoPreview_->invalidateNativeEdit();
                 previewLoader_->render(*preview_, *selectedRecipe_);
             }

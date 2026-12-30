@@ -836,3 +836,28 @@ Standard validation plus targeted platform checks. Two host logical CPUs, at mos
 - **Windows 11 x64 Debug** passed 23/23 focused cases, the same 129 display comparisons, sharpening and the production interaction check at DPR 1, including stalled delivery, cancellation and closing with outstanding work. Synthetic peak was 116,289,536 bytes.
 
 All three targeted configurations passed on the first run. The native interaction checks on each reported 11 cancellations, zero stale results and zero reloads. Windows Debug and Ubuntu Release coverage was focused. Ubuntu Debug and full suites beyond Windows 11 Release were deferred under standard validation.
+
+## Production Noise Reduction v1
+
+See the [operator and developer walkthrough](noise-reduction.md), [region and admission arithmetic](noise-region.md) and [photographic, numerical and widget evidence](noise-results.md). Standard validation used two logical CPUs on the Windows host, at most two compiler jobs and serial tests. The two existing 2 GB guests ran separately. Ubuntu used one compiler job. No test deadline, performance assertion or photographic admission limit changed.
+
+### Initial findings and retries
+
+- MSVC rejected a new test variable named `small` because of a Windows header macro. Renaming it `resizedBatch` fixed the build. The focused Release run passed 69/69 backend cases.
+- The first focused native evaluator run failed the new spatial-only reuse assertion. The identical binary passed the immediate isolated retry. The test had run two synchronous full-image oracles inside the retention interval without servicing the memory observer. This could expire the observation, although the initial cause was not proved. Both reference renders now finish before opening that interval. The rebuilt test passed the original hit assertion and every exact comparison. The production observation lifetime and recovery policy are unchanged.
+- The Windows 7 launch preflight initially counted only 18 passes because it expected a single space before CTest numbers. Matching CTest padding found the three additional two-digit NoiseProduction results. This happened on the host before starting the guest. The runtime check required all 21 passes and unchanged hashes.
+
+### Final evidence
+
+| Platform | Executed coverage | Result |
+|---|---|---|
+| Windows 11 x64 Release, MSVC v142 | Rebuilt 69 focused backend tests, native and sharpening checks, both production interaction workflows, six photographic studies, matched widget runs and the complete serial CTest suite | **282/282** on the first complete run in 445.48 s. Catalog lifecycle passed in 61.37 s. |
+| Windows 11 x64 Debug, MSVC v142 | Memory and ownership, production noise, sharpening, history and clipboard, native evaluator, sharpening widget and both production workflows | **39/39** focused backend tests and all targeted Qt checks passed. Combined synthetic process peak 122,003,456 bytes. |
+| Ubuntu x64 Release, GCC 13.3.0 | Both noise suites, sharpening, memory, schema migrations, clipboard, history and historical replay, navigation geometry, native evaluator, sharpening widget and both production workflows | **69/69** focused backend tests and all targeted Qt checks passed. Combined synthetic process peak 116,326,400 bytes. Swap used, OOM-kill count remained zero. |
+| Windows 7 SP1 x64 Release | Same tested Windows 11 binaries and Qt runtime checked by SHA-256, three production noise, seven memory and eleven admission tests, Qt startup probe, navigation geometry, native evaluator and combined production workflow | **21/21** and all targeted Qt checks passed. Combined synthetic process peak 96,194,560 bytes. |
+
+All four configurations passed 56 production and 104 prior exact display comparisons. Each native interaction check reported eleven cancellations, zero stale results and zero reloads. The two production workflows are `--production-native-check` and `--production-native-check noise`. The combined run exercises the geometry fixture, isolated gesture, undo and redo, histogram, thumbnails, stale work, comparison, monitor changes, catalog switch and teardown. An intentional four-patch mailbox stall overlapped native and resized export. Individual and batch output hashes matched at both sizes and the resized JPEG retained the native ICC with a 311-pixel long edge.
+
+Windows 7 reported 613,400,576 available physical bytes in the live observation. The first combined native view painted all 251,075 pixels in 1,918 ms with 8,937,144 bytes charged. Under **injected** optional allocation failure, nine uncached patches retained zero optional bytes and painted the same area in 969 ms. These single timings exercise correctness, not relative speed. No deliberate OS exhaustion was used.
+
+The targeted Debug and guest checks passed on their first test runs. GCC emitted non-fatal warnings including a suggested explicit brace around a Google Test assertion in the new isolation check. The full Ubuntu suites, remaining Debug coverage and broader Windows 7 workflows are deferred to milestone or release validation. These results do not qualify a distributable.

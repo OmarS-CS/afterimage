@@ -69,6 +69,90 @@ namespace afterimage::qualification {
         const auto oracle = reference(after);
         const auto baseline = reference(before);
         {
+            // A worst-offset native patch exercises the full two-stage prefix
+            // and a partially visible last row and column. Test both panes
+            // against independent full-composition traversals and count leases.
+            mem::PreviewMemory budget({}, healthy);
+            Production worker(budget);
+            const auto original = nativeFixture({ 739, 619 });
+            auto combined = original;
+            combined.recipe.noiseReduction = NoiseReduction(100, 100, 4);
+            combined.recipe.sharpening = Sharpening(200, 30, 1);
+            const QRect requested(200, 200, 516, 387);
+            const QRect centre(requested.topLeft(), first.size());
+            const auto full = reference(combined);
+            const auto unchanged = reference(original);
+            // Keep slow full-image oracle traversals outside the live retention
+            // interval. They do not service the worker's memory observer.
+            auto singleChannel = [&](NoiseReduction setting) {
+                auto adjusted = combined;
+                adjusted.recipe.noiseReduction = setting;
+                adjusted.recipe.sharpening = Sharpening {};
+                return adjusted;
+            };
+            const auto luma = singleChannel(NoiseReduction(50, 0, 1));
+            const auto chroma = singleChannel(NoiseReduction(0, 75, 3));
+            const auto lumaReference = reference(luma);
+            const auto chromaReference = reference(chroma);
+            require(worker.begin(combined, requested, &original, requested, 1, true),
+                "Combined production request was rejected.");
+            mem::Bytes expected = 0;
+            for (int y = requested.y(); y <= requested.bottom(); y += Production::patchHeight) {
+                for (int x = requested.x(); x <= requested.right(); x += Production::patchWidth) {
+                    const auto rect = requested.intersected(
+                        QRect(x, y, Production::patchWidth, Production::patchHeight));
+                    const auto cold = worker.render(false, rect, {}, {});
+                    exact(cold, full, rect);
+                    if (rect == centre) {
+                        // Independent arithmetic: (200-9) floors to 128, the
+                        // model starts at 64, first sample is 60, end is 473/409.
+                        require(cold.cacheBytes == 413u * 349u * sizeof(LinearRgb)
+                                && cold.scratchBytes == Production::guidedScratchReserve,
+                            "Combined support or scratch reservation changed.");
+                    }
+                    const auto shared = worker.render(true, rect, {}, {});
+                    exact(shared, unchanged, rect);
+                    require(cold.misses == 1 && !cold.fallback && shared.hits == 1
+                            && shared.chargedBytes == cold.chargedBytes,
+                        "Paired spatial controls duplicated input or exceeded checked demand.");
+                    ++expected;
+                }
+            }
+            require(budget.entries() == expected, "Guided plan did not retain its active grid.");
+            const auto checkReuse = [&](const auto& adjusted, const QImage& expectedFrame) {
+                require(worker.begin(adjusted, requested, nullptr, {}, 1, true),
+                    "Single-channel noise reduction was rejected.");
+                const auto changed = worker.render(false, centre, {}, {});
+                exact(changed, expectedFrame, centre);
+                require(changed.hits == 1, "Spatial-only change discarded equivalent input.");
+            };
+            checkReuse(luma, lumaReference);
+            checkReuse(chroma, chromaReference);
+            // The old sharpening-only allocation is too small for guided
+            // preroll. Whether read through a new lease or direct, never use it.
+            worker.clear();
+            require(worker.begin(original, requested, nullptr, {}, 1, true),
+                "Neutral request was rejected.");
+            const auto old = worker.render(false, centre, {}, {});
+            exact(old, unchanged, centre);
+            require(!old.fallback && old.scratchBytes == Production::scratchReserve
+                    && old.chargedBytes == mem::patchCost,
+                "Neutral noise reduction changed sharpening-only demand.");
+            require(worker.begin(combined, requested, &original, requested, 1, true)
+                    && !budget.entries(),
+                "Insufficient baseline coverage occupied the shared guided slot.");
+            const auto expanded = worker.render(false, centre, {}, {});
+            exact(expanded, full, centre);
+            require(expanded.misses == 1 && !expanded.hits,
+                "Guided support reused an insufficient sharpening-only rectangle.");
+            require(worker.begin(combined, requested, nullptr, {}, 1, false),
+                "Direct combined rendering was rejected.");
+            const auto panned = centre.translated(7, 3);
+            const auto direct = worker.render(false, panned, {}, {});
+            exact(direct, full, panned);
+            require(!direct.chargedBytes, "Uncached noise reduction retained input.");
+        }
+        {
             mem::PreviewMemory budget({}, healthy);
             Production worker(budget);
             require(worker.begin(after, view, &before, view, 1, true),
@@ -170,6 +254,44 @@ namespace afterimage::qualification {
             require(worker.begin(after, view, nullptr, {}, 1, true)
                     && worker.render(false, first, {}, {}).rejected && !exhausted.charged(),
                 "Unavailable essential scratch was admitted.");
+        }
+        {
+            mem::PreviewMemory reduced({}, [&](const mem::Clock& clock) {
+                auto r = healthy(clock).value;
+                r.available = Production::guidedScratchReserve - 1;
+                return mem::Observation { clock.now(), r };
+            });
+            auto active = after;
+            active.recipe.noiseReduction = NoiseReduction(50, 75, 4);
+            Production worker(reduced);
+            require(worker.begin(active, view, nullptr, {}, 1, true)
+                    && worker.render(false, first, {}, {}).rejected && !reduced.charged(),
+                "Guided processing silently downgraded when scratch was denied.");
+        }
+        // Small true edges, non-aligned internal seams and right/bottom
+        // partial cells. No cache or settling time is needed to be exact.
+        for (QSize size : { QSize(1, 1), QSize(2, 31), QSize(269, 213) }) {
+            auto narrow = nativeFixture(size);
+            narrow.recipe.noiseReduction = NoiseReduction(50, 75, 4);
+            narrow.recipe.sharpening = Sharpening(100, 30, 3);
+            narrow.recipe.rotation = UserRotation::Clockwise90;
+            if (size.width() > 2) {
+                narrow.recipe.crop = Crop::forSource(CropEdges { 3, 4, 265, 209 },
+                    size.width(), size.height(), narrow.source->asset,
+                    narrow.source->contentHash, narrow.interpretation);
+                narrow.recipe.straightening = StraighteningAngle(-437);
+            }
+            const auto frame = reference(narrow);
+            const QRect whole(QPoint {}, narrow.compositionSize());
+            mem::PreviewMemory budget({}, healthy);
+            Production worker(budget);
+            require(worker.begin(narrow, whole, nullptr, {}, 1, false),
+                "Combined tiny or straightened request was rejected.");
+            for (int y = 0; y < whole.height(); y += 137)
+                for (int x = 0; x < whole.width(); x += 77) {
+                    const auto edge = whole.intersected(QRect(x, y, 77, 137));
+                    exact(worker.render(false, edge, {}, {}), frame, edge);
+                }
         }
         std::cout << "Production native display comparisons=" << comparisons
                   << " including two panes, changed support, memory drain and uncached recovery.\n";

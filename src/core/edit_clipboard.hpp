@@ -7,12 +7,12 @@
 namespace afterimage {
 
     enum class EditComponent { WhiteBalance, Exposure, Highlights, Shadows, Curve, Saturation,
-        Vibrance, NegativeEndpoints, Sharpening, Count };
+        Vibrance, NegativeEndpoints, Sharpening, NoiseReduction, Count };
     using EditComponents = std::array<bool, static_cast<std::size_t>(EditComponent::Count)>;
 
     class EditClipboard final {
     public:
-        static constexpr int semanticVersion = 2;
+        static constexpr int semanticVersion = 3;
         EditClipboard(const Variant& source, const EditComponents& selected)
             : version_(source.recipe.version), interpretation_(source.source)
         {
@@ -29,12 +29,17 @@ namespace afterimage {
                 if (!source.source.managesEncodedRgb()) throw std::invalid_argument("Sharpening requires managed ROMM RGB.");
                 sharpening_ = recipe.sharpening;
             }
+            if (includes(EditComponent::NoiseReduction)) {
+                if (!source.source.managesEncodedRgb())
+                    throw std::invalid_argument("Noise Reduction requires managed ROMM RGB.");
+                noiseReduction_ = recipe.noiseReduction;
+            }
             if (includes(EditComponent::NegativeEndpoints)) {
                 if (!recipe.negative) throw std::invalid_argument("Source negative conversion is disabled.");
                 endpoints_ = Endpoints { recipe.negative->mode(), recipe.negative->black(), recipe.negative->white() };
             }
             if (!whiteBalance_ && !exposure_ && !highlights_ && !shadows_ && !curve_
-                && !saturation_ && !vibrance_ && !endpoints_ && !sharpening_)
+                && !saturation_ && !vibrance_ && !endpoints_ && !sharpening_ && !noiseReduction_)
                 throw std::invalid_argument("Select at least one adjustment.");
             if (whiteBalance_ && version_ < RecipeVersion::RenderedRgbWhiteBalance)
                 throw std::invalid_argument("Source recipe does not support rendered RGB white balance.");
@@ -58,6 +63,7 @@ namespace afterimage {
                 saturation_.value_or(result.saturationVibrance.saturation()),
                 vibrance_.value_or(result.saturationVibrance.vibrance()));
             if (sharpening_) result.sharpening = *sharpening_;
+            if (noiseReduction_) result.noiseReduction = *noiseReduction_;
             if (endpoints_) {
                 if (!result.negative || result.negative->mode() != endpoints_->mode)
                     throw std::invalid_argument("Target needs an enabled negative conversion of the same mode.");
@@ -69,7 +75,8 @@ namespace afterimage {
         [[nodiscard]] EditComponents components() const noexcept
         {
             return { bool(whiteBalance_), bool(exposure_), bool(highlights_), bool(shadows_),
-                bool(curve_), bool(saturation_), bool(vibrance_), bool(endpoints_), bool(sharpening_) };
+                bool(curve_), bool(saturation_), bool(vibrance_), bool(endpoints_), bool(sharpening_),
+                bool(noiseReduction_) };
         }
     private:
         struct Endpoints { NegativeMode mode; FilmNegative::Stops black, white; };
@@ -82,5 +89,6 @@ namespace afterimage {
         std::optional<int> saturation_, vibrance_;
         std::optional<Endpoints> endpoints_;
         std::optional<afterimage::Sharpening> sharpening_;
+        std::optional<afterimage::NoiseReduction> noiseReduction_;
     };
 }

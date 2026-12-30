@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "noise_reference.hpp"
+#include "imaging/noise_reduction.hpp"
 #include "imaging/sharpening.hpp"
 #include <cstring>
 #include <iostream>
@@ -91,6 +92,45 @@ namespace {
             = afterimage::imaging::sharpenCompositionRows(width, height, sharp, next, sink, cancel);
         EXPECT_TRUE(complete);
         return result;
+    }
+
+    using afterimage::NoiseReduction;
+    using afterimage::Sharpening;
+    using afterimage::imaging::spatialCompositionRows;
+    using afterimage::imaging::SpatialPlan;
+    using afterimage::imaging::spatialPlan;
+    using afterimage::imaging::spatialScratchBytes;
+
+    std::vector<LinearRgb> productionNoise(const std::vector<LinearRgb>& input,
+        const SpatialPlan& plan, NoiseReduction noise, Sharpening sharp)
+    {
+        const auto source = plan.upstream;
+        const auto region = plan.output;
+        std::vector<LinearRgb> output(std::size_t(region.width) * region.height);
+        int reads = 0, writes = 0;
+        const bool complete = spatialCompositionRows(plan, noise, sharp,
+            [&](int y, LinearRgb* row, std::size_t count) {
+                EXPECT_EQ(y, reads++);
+                EXPECT_EQ(count, std::size_t(source.width));
+                const auto first = std::size_t(source.y + y) * plan.width + source.x;
+                std::copy_n(input.data() + first, count, row);
+            },
+            [&](int y, const LinearRgb*, const LinearRgb* row, std::size_t count) {
+                EXPECT_EQ(y, writes++);
+                EXPECT_EQ(count, std::size_t(region.width));
+                std::copy_n(row, count, output.data() + std::size_t(y) * region.width);
+            },
+            [] { return false; });
+        EXPECT_TRUE(complete);
+        EXPECT_EQ(reads, source.height);
+        EXPECT_EQ(writes, region.height);
+        return output;
+    }
+
+    std::vector<LinearRgb> productionNoise(const std::vector<LinearRgb>& input,
+        int w, int h, NoiseReduction noise, Sharpening sharp = Sharpening {})
+    {
+        return productionNoise(input, spatialPlan(w, h, 0, 0, w, h, noise, sharp), noise, sharp);
     }
 }
 
@@ -192,13 +232,21 @@ TEST(NoiseQualification, CleanSignalNoiseEdgesAndTexture)
               << " textureAmplitude clean/noisy=" << textureAmplitude(clean) << '/'
               << textureAmplitude(noisy) << '\n';
     std::cout << "Original flat RMS Y=" << baseline.luma << " C=" << baseline.chroma << '\n';
-    for (auto settings :
-        { NoiseSettings { 50, 75, 2, .02, .03 }, NoiseSettings { 100, 100, 4, .04, .06 } }) {
+    for (auto settings : { NoiseSettings { 50, 75, 2, .02, .03 },
+             NoiseSettings { 100, 100, 4, .04, .06 }, NoiseSettings { 100, 100, 4, .02, .03 } }) {
         for (auto method :
             { NoiseMethod::Gaussian, NoiseMethod::JointBilateral, NoiseMethod::Guided }) {
-            const auto result = method == NoiseMethod::Guided
+            auto result = method == NoiseMethod::Guided
                 ? guided(noisy, w, h, settings)
                 : noiseReference(noisy, w, h, settings, method);
+            if (method == NoiseMethod::Guided && settings.sigmaY == .02) {
+                const auto actual = productionNoise(noisy, w, h,
+                    NoiseReduction(settings.luminance, settings.chrominance, settings.radius));
+                difference(actual, result);
+                difference(actual, noiseReference(noisy, w, h, settings, method));
+                result = actual;
+                std::cout << "Production guided ";
+            }
             const auto flat = error(result, clean, w, 8, 92, 4, 12),
                        step = error(result, clean, w, 47, 53, 20, 28),
                        color = error(result, clean, w, 47, 53, 36, 44),
@@ -208,6 +256,7 @@ TEST(NoiseQualification, CleanSignalNoiseEdgesAndTexture)
             const auto colorStep
                 = noiseDecompose(result[40 * w + 50]).u - noiseDecompose(result[40 * w + 49]).u;
             std::cout << "Method=" << int(method) << " strength=" << settings.luminance
+                      << " sigmaY=" << settings.sigmaY << " sigmaC=" << settings.sigmaC
                       << " flatY=" << flat.luma << " flatC=" << flat.chroma
                       << " stepY=" << step.luma << " colorC=" << color.chroma
                       << " textureY=" << texture.luma << " edgeY=" << cleanStep
@@ -254,4 +303,126 @@ TEST(NoiseQualification, CombinedHaloRegionAndCancellation)
     std::vector<LinearRgb> row(w);
     EXPECT_FALSE(stream.read(0, row.data(), w));
     EXPECT_EQ(calls, 6);
+}
+
+TEST(NoiseProduction, OracleIdentityIsolationAndSignedValues)
+{
+    double oracleError = 0, candidateError = 0;
+    for (const auto& size : { std::pair<int, int> { 1, 1 }, { 1, 137 }, { 135, 1 },
+             { 2, 3 }, { 5, 9 }, { 139, 133 } }) {
+        const int w = size.first, h = size.second;
+        std::vector<LinearRgb> input(std::size_t(w) * h);
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            const double ramp = double(i % w) / w;
+            input[i] = pixel(-.3 + 1.8 * ramp, double(i % 3) * .012, -.02 * double(i % 5));
+            if (i % 59 == 0)
+                input[i] = { 4.2f, -.6f, 2.7f };
+        }
+        for (int r : { 1, 2, 3, 4 }) {
+            const auto zero = productionNoise(input, w, h, NoiseReduction(0, 0, r));
+            EXPECT_EQ(std::memcmp(zero.data(), input.data(), input.size() * sizeof(LinearRgb)), 0);
+            for (const auto noise : { NoiseReduction(100, 0, r), NoiseReduction(0, 100, r),
+                     NoiseReduction(50, 75, r), NoiseReduction(100, 100, r) }) {
+                const NoiseSettings settings { noise.luminance(), noise.chrominance(), r };
+                const auto actual = productionNoise(input, w, h, noise);
+                const auto ref = noiseReference(input, w, h, settings, NoiseMethod::Guided);
+                oracleError = std::max(oracleError, difference(actual, ref));
+                candidateError = std::max(candidateError, difference(actual, guided(input, w, h, settings)));
+                for (std::size_t i = 0; i < input.size(); ++i) {
+                    const auto a = noiseDecompose(input[i]), b = noiseDecompose(actual[i]);
+                    if (!noise.luminance())
+                        ASSERT_NEAR(a.y, b.y, 3e-7);
+                    if (!noise.chrominance()) {
+                        ASSERT_NEAR(a.u, b.u, 5e-7);
+                        ASSERT_NEAR(a.v, b.v, 5e-7);
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < input.size(); ++i)
+            input[i] = pixel(.63 * (i % 7) - 1.);
+        for (const auto p : productionNoise(input, w, h, NoiseReduction(100, 100, 4))) {
+            EXPECT_EQ(p.red, p.green);
+            EXPECT_EQ(p.red, p.blue);
+        }
+    }
+    std::cout << "Production guided maximum oracle error=" << oracleError
+              << " prior running-sum maximum difference=" << candidateError << '\n';
+}
+
+TEST(NoiseProduction, RegionAndFullCompositionAgreeBitForBit)
+{
+    constexpr int w = 493, h = 436;
+    std::vector<LinearRgb> input(w * h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            // Low-contrast edges around the sharpening threshold, signed ramps
+            // and saturated transitions across both kinds of sum anchors.
+            const double detail = ((x + y) & 1) ? .003000001 : -.002999999;
+            input[y * w + x] = pixel(-.05 + .001 * y + detail, (x % 7) * .003,
+                x % 64 == 0 ? 1.2 : -.03);
+        }
+    std::size_t regions = 0;
+    for (const auto sharp : { Sharpening {}, Sharpening(100, 17, 3), Sharpening(200, 30, 0) })
+        for (const auto noise : { NoiseReduction(0, 0, 4), NoiseReduction(50, 75, 2),
+                 NoiseReduction(100, 0, 1), NoiseReduction(0, 75, 3), NoiseReduction(100, 100, 4) }) {
+            const auto full = productionNoise(input, w, h, noise, sharp);
+            if (noise.neutral()) {
+                const auto legacy = combinedNoise(input, w, h, { 0, 0, 4 }, sharp);
+                ASSERT_EQ(std::memcmp(full.data(), legacy.data(), full.size() * sizeof(LinearRgb)), 0);
+            }
+            for (const auto box : { afterimage::imaging::SpatialRect { 0, 0, 17, 17 },
+                     { 1, 64, 71, 4 }, { 63, 127, 3, 19 }, { 129, 192, 67, 57 },
+                     { 200, 200, 256, 192 }, { 256, 192, 237, 192 }, { 491, 434, 2, 2 },
+                     { 288, 399, 1, 37 }, { 436, 127, 57, 1 } }) {
+                const auto plan = spatialPlan(w, h, box.x, box.y, box.width, box.height, noise, sharp);
+                const auto region = productionNoise(input, plan, noise, sharp);
+                const auto expected = cropped(full, w, box.x, box.y, box.width, box.height);
+                ASSERT_EQ(std::memcmp(expected.data(), region.data(), region.size() * sizeof(LinearRgb)), 0)
+                    << "at " << box.x << "," << box.y << " r=" << noise.radius()
+                    << " sharpening=" << sharp.amount();
+                ++regions;
+            }
+        }
+    std::cout << "Production spatial exact working region checks=" << regions << '\n';
+}
+
+TEST(NoiseProduction, SupportScratchCancellationAndInvalidInputs)
+{
+    const NoiseReduction noise(100, 100, 4);
+    const Sharpening sharp(200, 30, 0);
+    const auto plan = spatialPlan(1024, 1024, 200, 200, 256, 192, noise, sharp);
+    EXPECT_EQ(afterimage::imaging::spatialSupport(noise, sharp), 17);
+    EXPECT_EQ(plan.denoised.width, 274);
+    EXPECT_EQ(plan.denoised.height, 210);
+    EXPECT_EQ(plan.upstream.width, 413);
+    EXPECT_EQ(plan.upstream.height, 349);
+    const auto scratch = spatialScratchBytes(plan, noise, sharp);
+    EXPECT_LT(scratch, 1024u * 1024);
+    const auto canonical = spatialScratchBytes(16384, 2500, noise, sharp);
+    EXPECT_EQ(canonical, spatialScratchBytes(16384, 96, noise, sharp));
+    EXPECT_LT(canonical, 38u * 1024 * 1024);
+    std::cout << "Max native guided+sharp filter allowance=" << scratch
+              << " 16384-wide allowance=" << canonical << '\n';
+    EXPECT_THROW(spatialPlan(3, 3, 1, 1, std::numeric_limits<int>::max(), 2, noise, sharp),
+        std::invalid_argument);
+    EXPECT_THROW(spatialScratchBytes(16384, 16384, noise, sharp), std::invalid_argument);
+    EXPECT_THROW(spatialScratchBytes(plan, NoiseReduction(50, 75, 1), sharp), std::invalid_argument);
+
+    std::vector<LinearRgb> invalid(1, { -0.f, 1.f, std::numeric_limits<float>::quiet_NaN() });
+    EXPECT_THROW(productionNoise(invalid, 1, 1, noise), std::runtime_error);
+    const auto bypass = productionNoise(invalid, 1, 1, NoiseReduction {});
+    EXPECT_EQ(std::memcmp(bypass.data(), invalid.data(), sizeof(LinearRgb)), 0);
+
+    int reads = 0, writes = 0;
+    const bool done = spatialCompositionRows(plan, noise, sharp,
+        [&](int, LinearRgb* p, std::size_t n) {
+            ++reads;
+            std::fill_n(p, n, LinearRgb {});
+        },
+        [&](int, const LinearRgb*, const LinearRgb*, std::size_t) { ++writes; },
+        [&] { return reads >= 6; });
+    EXPECT_FALSE(done);
+    EXPECT_EQ(reads, 6);
+    EXPECT_EQ(writes, 0);
 }

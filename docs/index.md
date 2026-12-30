@@ -40,7 +40,8 @@
 | Bounded session-scoped committed recipe restoration | [Undo/Redo v1](edit-history.md) |
 | Production native-resolution Variant sharpening | [Sharpening v1](sharpening.md) |
 | Native-resolution sharpening candidate evaluation | [Sharpening algorithm qualification](sharpening-qualification.md) |
-| Test-only native-resolution noise reduction | [Noise reduction algorithm qualification](noise-qualification.md) |
+| Production Noise Reduction v1 | [Controls and algorithm](noise-reduction.md) · [Native regions](noise-region.md) · [Results](noise-results.md) |
+| Initial noise reduction experiment | [Noise reduction algorithm qualification](noise-qualification.md) |
 | Test-only exact spatial region reuse and paint latency | [Bounded spatial preview qualification](spatial-preview-qualification.md) |
 | Production native inspection and sharpening delivery | [Walkthrough](native-preview.md) · [Memory](native-preview-memory.md) · [Evidence](native-preview-results.md) |
 | Historical progressive inspection experiment | [Native preview integration qualification](native-preview-qualification.md) |

@@ -855,6 +855,19 @@ namespace afterimage {
             )sql");
         }
 
+        void migrateVersion28To29(SqliteDatabase& database)
+        {
+            database.execute(R"sql(
+                ALTER TABLE photo_variants ADD COLUMN noise_luminance_v1 INTEGER NOT NULL DEFAULT 0
+                    CHECK(noise_luminance_v1 BETWEEN 0 AND 100);
+                ALTER TABLE photo_variants ADD COLUMN noise_chrominance_v1 INTEGER NOT NULL DEFAULT 0
+                    CHECK(noise_chrominance_v1 BETWEEN 0 AND 100);
+                ALTER TABLE photo_variants ADD COLUMN noise_radius_v1 INTEGER NOT NULL DEFAULT 2
+                    CHECK(noise_radius_v1 BETWEEN 1 AND 4);
+                PRAGMA user_version = 29;
+            )sql");
+        }
+
         struct SchemaObject final {
             std::string name;
             std::string sql;
@@ -962,6 +975,8 @@ namespace afterimage {
                 schemas[25] = readSchema(reference);
                 migrateVersion27To28(reference);
                 schemas[26] = readSchema(reference);
+                migrateVersion28To29(reference);
+                schemas[27] = readSchema(reference);
                 return schemas;
             }();
             auto expected
@@ -1137,6 +1152,9 @@ namespace afterimage {
             }
             if (version < 28) {
                 migrateVersion27To28(database);
+            }
+            if (version < 29) {
+                migrateVersion28To29(database);
             }
             if (!descriptiveIndexCurrent(database))
                 rebuildDescriptiveSearchIndex(database);

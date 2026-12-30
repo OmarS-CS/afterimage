@@ -145,7 +145,7 @@ namespace afterimage::memory {
                 resetVotes();
                 return;
             }
-            if (limit && proposed < plan.bytes && proposed - limit < std::max(patchCost, limit / 10)) {
+            if (limit && proposed < plan.bytes && proposed - limit < std::max(plan.maxEntry, limit / 10)) {
                 resetVotes();
                 return;
             }
@@ -218,7 +218,7 @@ namespace afterimage::memory {
         auto& s = *state_;
         std::lock_guard<std::mutex> guard(s.lock);
         s.expire(s.clock.now());
-        if (!bytes || bytes > patchCost || bytes > difference(s.limit, s.used)
+        if (!bytes || bytes > s.plan.maxEntry || bytes > difference(s.limit, s.used)
             || s.active.size() >= s.plan.count || s.pending >= s.plan.inFlight)
             return {};
         // Publish the owner only after the potentially throwing allocations.

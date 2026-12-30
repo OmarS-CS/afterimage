@@ -4,6 +4,7 @@
 #include "core/memory_observation.hpp"
 #include "frontend/batch_export.hpp"
 #include "frontend/export_file.hpp"
+#include "frontend/edited_thumbnail.hpp"
 #include "frontend/main_window.hpp"
 #include "frontend/managed_render.hpp"
 #include "frontend/monitor_profile_provider.hpp"
@@ -14,6 +15,8 @@
 #include <QAction>
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
+#include <QColorSpace>
 #include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QPaintEvent>
@@ -100,7 +103,12 @@ namespace afterimage::frontend {
         StudyApplication& app;
         MainWindow window;
         PhotoPreviewView& view = *window.photoPreview_;
-        QSlider& amount = *window.sharpeningSliders_[0];
+        QSlider& amount = *window.spatialSliders_[0];
+        bool adjustNoise {};
+        QSlider& control() { return adjustNoise ? *window.spatialSliders_[4] : amount; }
+        int initialValue() const { return adjustNoise ? 75 : 95; }
+        int changedValue() const { return adjustNoise ? 90 : 150; }
+        unsigned requestId {};
         QTimer heartbeat;
         QElapsedTimer clock;
         double start {}, tick {}, gap {}, audit {};
@@ -226,7 +234,8 @@ namespace afterimage::frontend {
             if (switching && view.nativeZoom() && !view.nativeSnapshot(false).coverage.isEmpty())
                 error = "Retired native delivery painted during a source or Variant change.";
             if (awaitingFit && fitPaint < 0 && !view.nativeZoom() && window.previewMatchesEdit()
-                && window.preview_->recipe.sharpening.amount() == 150
+                && (adjustNoise ? window.preview_->recipe.noiseReduction.chrominance() == 90
+                                    : window.preview_->recipe.sharpening.amount() == 150)
                 && event.region().contains(view.contentsRect().center()))
                 fitPaint = now() - commitStart;
             if (!tracing || !view.nativeZoom() || error)
@@ -278,6 +287,7 @@ namespace afterimage::frontend {
 
         void begin(const QImage& after, const QImage& before = {})
         {
+            ++requestId;
             panes = {};
             panes[0].reference = after;
             comparing = !before.isNull();
@@ -307,7 +317,7 @@ namespace afterimage::frontend {
                 const auto& p = panes[i];
                 const auto target = p.target ? p.target : area(view.inspectionRect());
                 check(target > 0, "No requested pixels.");
-                std::cout << "PAINT rep=" << repetition << " mode="
+                std::cout << "PAINT rep=" << repetition << " id=" << requestId << " mode="
                     << (mode == Mode::Adaptive ? "adaptive" : mode == Mode::Uncached ? "uncached" : "legacy")
                     << " case=" << operation << " pane=" << (i ? "before" : "after")
                     << " superseded=" << int(superseded) << " unseen=" << int(p.first < 0)
@@ -353,7 +363,7 @@ namespace afterimage::frontend {
         {
             wait([&] {
                 return window.exportJpegButton_->isEnabled() && window.previewMatchesEdit()
-                    && !window.previewLoader_->loading() && amount.value() == value;
+                    && !window.previewLoader_->loading() && control().value() == value;
             }, "Committed preview did not settle.");
         }
 
@@ -385,22 +395,22 @@ namespace afterimage::frontend {
             finish("entry");
 
             begin(adjusted);
-            amount.setSliderDown(true);
-            amount.setValue(150);
+            control().setSliderDown(true);
+            control().setValue(changedValue());
             finish("change");
             check(!window.exportJpegButton_->isEnabled(), "Native draft authorized export.");
             begin(base);
-            amount.setValue(95);
+            control().setValue(initialValue());
             finish("repeat");
             for (int i = 0; i < 6; ++i) {
                 begin(i % 2 ? base : adjusted);
-                amount.setValue(i % 2 ? 95 : 150);
+                control().setValue(i % 2 ? initialValue() : changedValue());
                 if (i < 5)
                     pump(32);
                 finish(i < 5 ? "burst" : "settle", i < 5);
             }
-            amount.setSliderDown(false);
-            authoritative(95);
+            control().setSliderDown(false);
+            authoritative(initialValue());
             wait([&] { return view.inspectionReady(); }, "Sharpness commit lost native inspection.");
 
             // Move several times before the exposed band is ready. Retained
@@ -436,23 +446,23 @@ namespace afterimage::frontend {
             window.findChild<QPushButton*>("previewNative")->click();
             finish("dual");
             verifyPlacement(base, before);
-            check(amount.isEnabled(), "Cannot adjust sharpening during native comparison.");
+            check(control().isEnabled(), "Cannot adjust sharpening during native comparison.");
             begin(adjusted, before);
-            amount.setSliderDown(true);
-            amount.setValue(150);
+            control().setSliderDown(true);
+            control().setValue(changedValue());
             finish("dualChange", false, false);
             const auto old = view.nativeSnapshot(true).coverage;
             check((QRegion(view.inspectionRect()) - old).isEmpty(), "Lost comparison Before while changing After.");
             snapshot("comparison");
             begin(base, before);
-            amount.setValue(95);
+            control().setValue(initialValue());
             finish("dualReverse", false, false);
-            amount.setSliderDown(false);
+            control().setSliderDown(false);
             wait([&] { return !window.previewLoader_->loading() && !window.tonalDraftActive_; },
                 "Comparison never left draft mode.");
             if (view.comparing())
                 window.comparisonButton_->click();
-            authoritative(95);
+            authoritative(initialValue());
         }
 
         void memoryChecks(const QImage& base)
@@ -515,16 +525,17 @@ namespace afterimage::frontend {
             const auto loads = window.previewLoader_->sourceLoadCount();
             view.setNativeZoom(true);
             begin(adjusted);
-            amount.setSliderDown(true);
-            amount.setValue(150);
+            control().setSliderDown(true);
+            control().setValue(changedValue());
             finish("preCommit");
             commitStart = now();
             awaitingFit = true;
-            amount.setSliderDown(false);
+            control().setSliderDown(false);
             window.fitPreviewButton_->click();
-            authoritative(150);
+            authoritative(changedValue());
             const auto authorized = now() - commitStart;
-            wait([&] { return fitPaint >= 0 && window.savedRecipe_.sharpening.amount() == 150; },
+            wait([&] { return fitPaint >= 0 && (adjustNoise ? window.savedRecipe_.noiseReduction.chrominance() == 90
+                    : window.savedRecipe_.sharpening.amount() == 150); },
                 "A committed full render did not restore Fit.");
             awaitingFit = false;
             std::cout << "COMMITTED authorized=" << authorized << " fitPaint=" << fitPaint
@@ -566,6 +577,96 @@ namespace afterimage::frontend {
             window.close();
         }
 
+        void fitRoundTrip(const QImage& base)
+        {
+            const auto requestsBefore = window.previewLoader_->sourceLoadCount();
+            const auto original = window.savedRecipe_;
+            view.setNativeZoom(false);
+            for (int value : { 0, 95 }) {
+                amount.setValue(value);
+                authoritative(value);
+                const auto expected = value ? base : reference(false);
+                for (int step = 0; step != 2; ++step) {
+                    begin(expected);
+                    view.setNativeZoom(true);
+                    finish(value ? "fitReturnSharp" : "fitReturnZero");
+                    verifyPlacement(expected);
+                    view.setNativeZoom(false);
+                    pump(20);
+                }
+            }
+            check(window.savedRecipe_ == original && window.previewLoader_->sourceLoadCount() == requestsBefore,
+                "Fit round trip changed edits or reloaded the source.");
+        }
+
+        void noiseControls(const QImage& base)
+        {
+            const auto before = window.savedRecipe_;
+            const auto requestsBefore = window.previewLoader_->sourceLoadCount();
+            check(comparisonBaseline(before).noiseReduction.neutral(), "Before retained noise reduction.");
+            const auto equal = [](const auto& a, const auto& b) {
+                return a.red.bins == b.red.bins && a.green.bins == b.green.bins && a.blue.bins == b.blue.bins;
+            };
+            const auto savedHistogram = window.preview_->histogram;
+            auto copy = *window.preview_;
+            auto& chroma = *window.spatialSliders_[4];
+            auto draft = before;
+            draft.noiseReduction = NoiseReduction(50, 90, 2);
+            const auto adjusted = reference(false, &draft);
+            check(adjusted != base, "Noise adjustment did not change pixels.");
+            view.setNativeZoom(false);
+            hold();
+            view.setNativeZoom(true);
+            queued();
+            chroma.setSliderDown(true);
+            chroma.setValue(10);
+            chroma.setValue(85);
+            begin(adjusted);
+            chroma.setValue(90);
+            release();
+            finish("lateChroma");
+            check(window.savedRecipe_ == before && !window.exportJpegButton_->isEnabled()
+                    && equal(savedHistogram, window.preview_->histogram),
+                "A spatial draft changed histogram, export authority or recipe.");
+            chroma.setSliderDown(false);
+            authoritative(95);
+            check(window.savedRecipe_ == draft && !equal(savedHistogram, window.preview_->histogram),
+                "Committed chrominance missing from recipe or histogram.");
+            window.undoEditAction_->trigger();
+            authoritative(95);
+            check(window.savedRecipe_ == before && equal(savedHistogram, window.preview_->histogram),
+                "Continuous gesture did not restore in one history step.");
+            window.redoEditAction_->trigger();
+            authoritative(95);
+            check(window.savedRecipe_ == draft, "Noise redo lost an adjustment.");
+            view.setNativeZoom(false);
+            window.resetNoise_->click();
+            authoritative(95);
+            auto reset = before;
+            reset.noiseReduction = NoiseReduction {};
+            check(window.savedRecipe_ == reset, "Noise reset changed another edit.");
+            window.spatialInputs_[5]->setValue(4);
+            authoritative(95);
+            const auto dormant = window.savedRecipe_;
+            check(dormant.noiseReduction == NoiseReduction(0, 0, 4)
+                    && thumbnailRecipeFingerprint(dormant) == thumbnailRecipeFingerprint(reset)
+                    && thumbnailRecipeFingerprint(before) != thumbnailRecipeFingerprint(reset),
+                "Noise thumbnail identity mismatch.");
+            copy.recipe = before;
+            const auto changedTile = renderEditedThumbnail(copy, 128);
+            copy.recipe = dormant;
+            const auto oldTile = renderEditedThumbnail(copy, 128);
+            copy.recipe = reset;
+            check(!changedTile.isNull() && !oldTile.isNull() && changedTile != oldTile
+                    && renderEditedThumbnail(copy, 128) == oldTile, "Incorrect edited thumbnail.");
+            for (int i = 0; i < 3; ++i) {
+                window.undoEditAction_->trigger();
+                authoritative(95);
+            }
+            check(window.savedRecipe_ == before && window.previewLoader_->sourceLoadCount() == requestsBefore,
+                "Noise control restoration or source reuse failed.");
+        }
+
         void boundaries(const QImage& base, const QImage& adjusted)
         {
             const auto before = window.savedRecipe_;
@@ -597,7 +698,7 @@ namespace afterimage::frontend {
             authoritative(95);
 
             const auto gesture = [&](int index, int value, const QImage& expected, const char* name) {
-                auto* slider = window.sharpeningSliders_[index];
+                auto* slider = window.spatialSliders_[index];
                 const auto previous = slider->value();
                 begin(expected);
                 slider->setSliderDown(true);
@@ -693,6 +794,7 @@ namespace afterimage::frontend {
             auto task = std::async(std::launch::async, [=] {
                 auto library = LibrarySession::open(catalog);
                 const auto assets = library->assetsForPhoto(photo);
+                check(library->variantsForPhoto(photo).front().recipe == recipe, "Reopen lost spatial settings.");
                 const auto plan = planBatchExport(*library, { photo }, nativePath(folder), { 99, 0 },
                     BatchExportNaming::SourceBasename, BatchExportCollision::Skip);
                 check(exportPhotoJpeg(assets, recipe, source, individual, { 99, 0 })
@@ -701,6 +803,19 @@ namespace afterimage::frontend {
                 check(result.size() == 1 && result[0].status == BatchExportStatus::Exported
                     && Sha256FileHasher {}.hashFile(individual)
                         == Sha256FileHasher {}.hashFile(result[0].destination), "Batch output differs.");
+                const QImage native(displayPath(individual));
+                check(!native.isNull() && native.colorSpace().isValid(), "Missing native export ICC.");
+                const auto scaled = nativePath(QDir(folder).filePath("resizedBatch.jpg"));
+                const auto resized = planBatchExport(*library, { photo }, nativePath(folder), { 91, 311 },
+                    BatchExportNaming::SourceBasename, BatchExportCollision::Suffix);
+                check(exportPhotoJpeg(assets, recipe, source, scaled, { 91, 311 })
+                    == JpegExportResult::Published, "Resized individual failed.");
+                const auto resizedBatch = executeBatchExport(resized);
+                const QImage image(displayPath(scaled));
+                check(resizedBatch.size() == 1 && resizedBatch[0].status == BatchExportStatus::Exported
+                        && Sha256FileHasher {}.hashFile(scaled) == Sha256FileHasher {}.hashFile(resizedBatch[0].destination)
+                        && std::max(image.width(), image.height()) == 311 && image.colorSpace() == native.colorSpace(),
+                    "Resized batch output or ICC differs.");
             });
             wait([&] { return task.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
                 "Stalled delivery blocked photographic work.");
@@ -769,7 +884,11 @@ namespace afterimage::frontend {
             check(repetitions >= 0 && repetitions <= 100 && requested.width() >= 256
                 && requested.height() >= 192 && requested.width() <= 4096 && requested.height() <= 2160,
                 "Invalid native study dimensions or repetitions.");
-            captures = args.value(self ? 1 : 6);
+            const bool noiseCheck = self && args.value(1) == "noise";
+            captures = noiseCheck ? QString {} : args.value(self ? 1 : 6);
+            if (captures == "-") captures.clear();
+            const auto kind = args.value(7);
+            adjustNoise = !self && (kind == "noise" || kind == "combined");
             QTemporaryDir root;
             check(root.isValid(), "Cannot create native study directory.");
             const auto filename = self ? root.filePath("fixture.jpg") : args[2];
@@ -792,7 +911,8 @@ namespace afterimage::frontend {
             recipe.whiteBalance = RenderedRgbGains(1040, 1000, 970);
             recipe.highlightsShadows = HighlightsShadows(-12, 15);
             recipe.saturationVibrance = SaturationVibrance(8, 6);
-            recipe.sharpening = Sharpening(95, 17, 3);
+            recipe.sharpening = Sharpening(kind == "noise" ? 0 : 95, 17, 3);
+            if (adjustNoise || noiseCheck) recipe.noiseReduction = NoiseReduction(50, 75, 2);
             if (self || args[1] == "geometry" || args[1] == "ektar") {
                 auto source = readPhotoForExport(library->assetsForPhoto(photo), variant.recipe, variant.source);
                 check(source.source && source.hasManagedRgb(), "Missing geometry fixture.");
@@ -829,24 +949,33 @@ namespace afterimage::frontend {
             window.resize(view.width()+550, view.height()+240);
             window.show();
             check(window.openCatalog(displayPath(catalog)).isEmpty(), "Cannot open native study catalog.");
-            authoritative(95);
+            authoritative(initialValue());
             std::cout << "BEGIN dpr=" << view.devicePixelRatioF() << " view=" << view.width()
                 << "x" << view.height() << " peak=" << peakBytes() << std::endl;
             const auto loads = window.previewLoader_->sourceLoadCount();
             auto draft = recipe;
-            draft.sharpening = Sharpening(150, 17, 3);
+            if (adjustNoise) draft.noiseReduction = NoiseReduction(50, 90, 2);
+            else draft.sharpening = Sharpening(150, 17, 3);
             const auto base = reference(false);
             const auto adjusted = reference(false, &draft);
             const Mode modes[] = { Mode::Legacy, Mode::Uncached, Mode::Adaptive };
-            for (; repetition < repetitions; ++repetition)
-                for (int i = 0; i < 3; ++i)
-                    arm(modes[(i + repetition) % 3], base, adjusted);
+            for (; repetition < repetitions; ++repetition) {
+                if (adjustNoise) {
+                    for (int i = 0; i < 2; ++i)
+                        arm((i + repetition) % 2 ? Mode::Adaptive : Mode::Legacy, base, adjusted);
+                } else {
+                    for (int i = 0; i < 3; ++i)
+                        arm(modes[(i + repetition) % 3], base, adjusted);
+                }
+            }
             if (!repetitions)
                 arm(Mode::Adaptive, base, adjusted);
             screenshots(base);
             compare(base, adjusted);
             check(window.previewLoader_->sourceLoadCount() == loads, "Inspection reloaded the source.");
             if (self) {
+                if (noiseCheck) noiseControls(base);
+                else fitRoundTrip(base);
                 boundaries(base, adjusted);
                 exportCheck(root, catalog, photo);
                 memoryChecks(base);

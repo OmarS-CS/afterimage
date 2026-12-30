@@ -1,5 +1,7 @@
 #pragma once
 #include "../imaging/noise_reference.hpp"
+#include "imaging/noise_reduction.hpp"
+#include <cstring>
 #include "../imaging/sharpening_candidate.hpp"
 #include "imaging/color_management.hpp"
 #include <QApplication>
@@ -182,6 +184,139 @@ namespace afterimage::qualification {
                   << " operatorMs=" << stats.totalMs - stats.readerMs - stats.sinkMs
                   << " scratchBytes=" << stats.scratch << '\n';
     }
+
+    // Render a fixed central native crop in four states. The comparison
+    // panels use one verified source and one pre-spatial composition.
+    template <typename Read, typename Memory>
+    void noiseProductionPhoto(QSize size, Read&& read, Memory&& memory, const QDir& output)
+    {
+        const int width = size.width(), height = size.height();
+        const int w = std::min(384, width), h = std::min(256, height);
+        const int left = (width - w) / 2, top = (height - h) / 2;
+        const NoiseReduction moderate(50, 75, 2);
+        const Sharpening sharp(100, 10, 3);
+        const auto plan = [&](NoiseReduction noise, Sharpening sharpen) {
+            return imaging::spatialPlan(width, height, left, top, w, h, noise, sharpen);
+        };
+        const auto saved = plan(NoiseReduction(100, 100, 4), sharp).upstream;
+        std::vector<LinearRgb> source(std::size_t(saved.width) * saved.height), row(width);
+        for (int y = 0; y < saved.height; ++y) {
+            read(saved.y + y, row.data(), row.size());
+            std::copy_n(row.data() + saved.x, saved.width,
+                source.data() + std::size_t(y) * saved.width);
+        }
+        const auto region = [&](NoiseReduction noise, Sharpening sharpen) {
+            const auto request = plan(noise, sharpen);
+            const auto b = request.upstream;
+            if (b.x < saved.x || b.y < saved.y || b.x + b.width > saved.x + saved.width
+                || b.y + b.height > saved.y + saved.height)
+                throw std::runtime_error("Study support mismatch.");
+            std::vector<LinearRgb> pixels(std::size_t(w) * h);
+            QElapsedTimer timer;
+            timer.start();
+            const bool ok = imaging::spatialCompositionRows(request, noise, sharpen,
+                [&](int y, LinearRgb* dst, std::size_t n) {
+                    const auto offset = std::size_t(y + b.y - saved.y) * saved.width + b.x - saved.x;
+                    std::copy_n(source.data() + offset, n, dst);
+                },
+                [&](int y, const LinearRgb*, const LinearRgb* p, std::size_t n) {
+                    std::copy_n(p, n, pixels.data() + std::size_t(y) * w);
+                },
+                [] { return false; });
+            if (!ok)
+                throw std::runtime_error("Incomplete regional study.");
+            std::cout << "Production patch L=" << noise.luminance() << " C=" << noise.chrominance()
+                      << " r=" << noise.radius() << " sharp=" << sharpen.amount()
+                      << " ms=" << timer.nsecsElapsed() / 1e6
+                      << " allowance=" << imaging::spatialScratchBytes(request, noise, sharpen)
+                      << '\n';
+            return pixels;
+        };
+        const auto original = region(NoiseReduction {}, Sharpening {});
+        const auto filtered = region(moderate, Sharpening {});
+        const auto sharpened = region(NoiseReduction {}, sharp);
+        const auto combined = region(moderate, sharp);
+        const auto strong = region(NoiseReduction(100, 100, 4), Sharpening {});
+        const auto verify = [&](NoiseSettings settings, const std::vector<LinearRgb>& actual) {
+            const auto ref = noiseReference(source, saved.width, saved.height, settings,
+                NoiseMethod::Guided);
+            double maxError = 0;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const auto a = actual[y * w + x];
+                    const auto b = ref[std::size_t(y + top - saved.y) * saved.width
+                        + x + left - saved.x];
+                    for (const auto& channel : { std::pair<float, float> { a.red, b.red },
+                             { a.green, b.green }, { a.blue, b.blue } }) {
+                        const auto error = std::abs(double(channel.first) - channel.second);
+                        maxError = std::max(maxError, error);
+                        if (error > 3e-6 * std::max(1., std::abs(double(channel.second))))
+                            throw std::runtime_error("Production guided oracle mismatch.");
+                    }
+                }
+            std::cout << "Production guided L=" << settings.luminance
+                      << " oracleMaxError=" << maxError << '\n';
+        };
+        verify({ 50, 75, 2 }, filtered);
+        verify({ 100, 100, 4 }, strong);
+
+        // Compare the actual full native traversal before encoding. Keep no
+        // second full-frame output. A one-bit working mismatch is a failure.
+        memory("Before full production combined");
+        QElapsedTimer timer;
+        timer.start();
+        int checked = 0;
+        const bool complete = imaging::spatialCompositionRows(width, height, moderate, sharp, read,
+            [&](int y, const LinearRgb*, const LinearRgb* p, std::size_t) {
+                if (y < top || y >= top + h)
+                    return;
+                if (std::memcmp(p + left, combined.data() + std::size_t(y - top) * w,
+                        std::size_t(w) * sizeof(LinearRgb)))
+                    throw std::runtime_error("Regional and full working pixels differ.");
+                ++checked;
+            },
+            [] { return false; });
+        if (!complete || checked != h)
+            throw std::runtime_error("Incomplete production comparison.");
+        std::cout << "Exact full/region pixels=" << w * h << " fullMs=" << timer.nsecsElapsed() / 1e6
+                  << " fullAllowance=" << imaging::spatialScratchBytes(width, height, moderate, sharp)
+                  << '\n';
+        memory("After full production combined");
+
+        // Adjacent-pixel RMS measures all local detail, including texture,
+        // subject contrast and grain. It does not isolate sensor noise.
+        QImage panels(4 * w, h, QImage::Format_RGB888);
+        if (panels.isNull())
+            throw std::runtime_error("Comparison allocation failed.");
+        panels.setColorSpace(QColorSpace(QColorSpace::SRgb));
+        const auto save = [&](const std::vector<LinearRgb>& pixels, const char* name, int slot) {
+            double deltaY = 0, deltaC = 0;
+            for (int y = 0; y < h; ++y)
+                for (int x = 1; x < w; ++x) {
+                    const auto a = noiseDecompose(pixels[y * w + x]);
+                    const auto b = noiseDecompose(pixels[y * w + x - 1]);
+                    deltaY += (a.y - b.y) * (a.y - b.y);
+                    deltaC += noiseChromaSquared(a.u - b.u, a.v - b.v) / 3;
+                }
+            const auto n = std::max(1, h * (w - 1));
+            std::cout << name << " pairRMS_Y=" << std::sqrt(deltaY / n)
+                      << " pairRMS_C=" << std::sqrt(deltaC / n) << '\n';
+            const auto image = noiseStudyImage(pixels, { w, h });
+            if (!image.save(output.filePath(QString::fromLatin1(name) + ".png")))
+                throw std::runtime_error("Cannot save comparison.");
+            if (slot >= 0)
+                for (int y = 0; y < h; ++y)
+                    std::copy_n(image.constScanLine(y), w * 3, panels.scanLine(y) + slot * w * 3);
+        };
+        save(original, "mOff", 0);
+        save(filtered, "mNoise", 1);
+        save(sharpened, "mSharpen", 2);
+        save(combined, "mBoth", 3);
+        save(strong, "strong", -1);
+        if (!panels.save(output.filePath("four.png")))
+            throw std::runtime_error("Cannot save comparison panels.");
+    }
+
     template <typename Read, typename Memory>
     void noiseStudyPhoto(QSize size, Read&& read, Memory&& memory, const QDir& output)
     {

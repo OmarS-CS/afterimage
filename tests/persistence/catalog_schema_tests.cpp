@@ -548,3 +548,37 @@ TEST(CatalogSchemaTests, MigratesSchema27SharpeningAsIdentity)
     EXPECT_THROW(database.execute("UPDATE photo_variants SET sharpen_radius_v1=4;"), SqliteError);
     EXPECT_THROW(database.execute("UPDATE photo_variants SET sharpen_threshold_v1=21;"), SqliteError);
 }
+
+TEST(CatalogSchemaTests, MigratesSchema28NoiseReductionAsIdentity)
+{
+    auto database = SqliteDatabase::inMemory();
+    initializeCatalogSchema(database);
+    test::dropNoiseReductionStorage(database);
+    database.execute("PRAGMA user_version=28;"
+                     "INSERT INTO photos(id) VALUES ('550e8400-e29b-41d4-a716-446655440000');"
+                     "UPDATE photo_variants SET exposure_tenths=-8, sharpen_amount_v1=145;"
+                     "INSERT INTO photo_variants(photo_id, copy_number, recipe_version, source_version, "
+                     "encoded_color_version) SELECT id, 1, 1, 1, 0 FROM photos;");
+    openExistingCatalogSchema(database);
+    EXPECT_EQ(catalogSchemaVersion(database), CATALOG_SCHEMA_VERSION);
+    auto row = database.prepare("SELECT noise_luminance_v1, noise_chrominance_v1, noise_radius_v1, "
+                                "exposure_tenths, sharpen_amount_v1, recipe_version, source_version, "
+                                "encoded_color_version FROM photo_variants ORDER BY copy_number;");
+    for (int copy = 0; copy < 2; ++copy) {
+        ASSERT_TRUE(row.step());
+        EXPECT_EQ(row.columnInt(0), 0);
+        EXPECT_EQ(row.columnInt(1), 0);
+        EXPECT_EQ(row.columnInt(2), 2);
+        EXPECT_EQ(row.columnInt(3), copy ? 0 : -8);
+        EXPECT_EQ(row.columnInt(4), copy ? 0 : 145);
+        EXPECT_EQ(row.columnInt(5), copy ? 1 : 4);
+        EXPECT_EQ(row.columnInt(6), copy ? 1 : 3);
+        EXPECT_EQ(row.columnInt(7), copy ? 0 : 1);
+    }
+    EXPECT_FALSE(row.step());
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET noise_luminance_v1=-1;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET noise_chrominance_v1=101;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET noise_radius_v1=0;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET noise_radius_v1=5;"), SqliteError);
+    EXPECT_THROW(database.execute("UPDATE photo_variants SET noise_radius_v1=1.5;"), SqliteError);
+}

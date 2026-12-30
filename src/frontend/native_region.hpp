@@ -11,7 +11,7 @@
 
 namespace afterimage::frontend {
     // An upstream working-pixel identity, independent of the display transform
-    // and the current sharpening settings. The source owner's verification epoch
+    // and both spatial adjustments. The source owner's verification epoch
     // makes revalidation a prerequisite even when the digest is unchanged.
     struct PreSpatialIdentity {
         SourceRevision source;
@@ -47,6 +47,8 @@ namespace afterimage::frontend {
         // 19 sharpening rows (RGB and two doubles), two 16-row strips, a
         // straightening block, RGB888 patch and ICC strip/row, with headroom.
         static constexpr std::size_t scratchReserve = 1024 * 1024;
+        // Also covers guided statistics, coefficients and deterministic preroll.
+        static constexpr std::size_t guidedScratchReserve = 2 * 1024 * 1024;
         using Allocate = std::function<std::unique_ptr<imaging::LinearRgb[]>(std::size_t)>;
 
         explicit NativeRegionEvaluator(memory::PreviewMemory& memory,

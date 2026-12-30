@@ -1,6 +1,6 @@
 # Production Non-destructive Sharpening v1
 
-Sharpening belongs to each committed Variant and operates on the native-resolution composition after negative conversion, tonal and color edits, crop, straightening and quarter-turn rotation. It precedes histogram measurement, area downsampling, monitor or destination conversion and JPEG encoding. Source interpretation, camera processing, original files and Source Thumbnail v1 retain their existing semantics.
+Sharpening belongs to each committed Variant and operates on the native-resolution composition after negative conversion, tonal and color edits, crop, straightening, quarter-turn rotation and [Noise Reduction v1](noise-reduction.md). It precedes histogram measurement, area downsampling, monitor or destination conversion and JPEG encoding. Source interpretation, camera processing, original files and Source Thumbnail v1 retain their existing semantics.
 
 ## Controls and persistence
 

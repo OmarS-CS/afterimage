@@ -9,6 +9,7 @@
 #include "highlights_shadows.hpp"
 #include "saturation_vibrance.hpp"
 #include "film_negative.hpp"
+#include "noise_reduction.hpp"
 #include "sharpening.hpp"
 
 namespace afterimage {
@@ -29,6 +30,7 @@ namespace afterimage {
         SaturationVibrance saturationVibrance {};
         std::optional<FilmNegative> negative {};
         Sharpening sharpening {};
+        NoiseReduction noiseReduction {};
 
         friend bool operator==(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
         {
@@ -38,7 +40,7 @@ namespace afterimage {
                 && lhs.straightening == rhs.straightening
                 && lhs.highlightsShadows == rhs.highlightsShadows
                 && lhs.saturationVibrance == rhs.saturationVibrance && lhs.negative == rhs.negative
-                && lhs.sharpening == rhs.sharpening;
+                && lhs.sharpening == rhs.sharpening && lhs.noiseReduction == rhs.noiseReduction;
         }
 
         friend bool operator!=(const EditRecipe& lhs, const EditRecipe& rhs) noexcept
@@ -54,6 +56,7 @@ namespace afterimage {
         recipe.highlightsShadows = HighlightsShadows {};
         recipe.masterCurve = MasterToneCurve {};
         recipe.saturationVibrance = SaturationVibrance {};
+        recipe.noiseReduction = NoiseReduction(0, 0, recipe.noiseReduction.radius());
         recipe.sharpening = Sharpening(0, recipe.sharpening.radiusTenths(), recipe.sharpening.thresholdThousandths());
         return recipe;
     }

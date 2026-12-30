@@ -32,11 +32,13 @@ Afterimage 0.1.0-alpha.1 remains the final supported Windows x86 release. Future
 
 The [adaptive memory assessment](adaptive-memory-review.md) and [admission qualification](adaptive-memory-qualification.md) informed [production native sharpening inspection](native-preview.md). The observer and shared ledger govern disposable pre-spatial pixels. Broader M5 work and GPU acceleration remain separate decisions.
 
+## Post-MVP photographic editing
+
+[Undo/Redo v1](edit-history.md) provides session history for committed Variant recipes. The [sharpening study](sharpening-qualification.md) led to [Production Sharpening v1](sharpening.md). The [noise reduction study](noise-qualification.md) and [spatial experiments](spatial-preview-qualification.md) informed [Production Noise Reduction v1](noise-reduction.md). The two operators now share native inspection and canonical rendering, with guided filtering before sharpening.
+
+Review [the qualification results](noise-results.md), including disabled-path timing variability and complete coverage latency, before deciding on further work. Feature expansion and release preparation require separate approval.
+
 ## M5 expanded scope
-
-The [original spatial study](spatial-preview-qualification.md) includes a combined noise reduction experiment. Production integration covers sharpening only. Noise reduction still requires separate approval.
-
-The first approved post-MVP phase is [Non-destructive Undo/Redo v1](edit-history.md), scoped to session history of committed Variant recipes. The subsequent [Sharpening v1 algorithm qualification](sharpening-qualification.md) is complete as an isolated experiment. [Production Sharpening v1](sharpening.md) was subsequently approved. The [Noise Reduction v1 algorithm qualification](noise-qualification.md) investigates bounded spatial filtering. Further production integration depends on architectural review of photographic and interactive performance evidence. Further feature expansion requires explicit architectural approval.
 
 M5 includes developing Afterimage's established systems toward practical feature completeness, alongside the original performance, GPU acceleration, UI polish and public-release objectives. This includes:
 

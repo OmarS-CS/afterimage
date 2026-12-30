@@ -503,7 +503,10 @@ namespace afterimage {
         constexpr std::string_view variantColumns
             = "id, photo_id, copy_number, exposure_tenths, recipe_version, "
               "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1, sharpen_amount_v1, sharpen_radius_v1, sharpen_threshold_v1";
+              "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, "
+              "straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1, "
+              "sharpen_amount_v1, sharpen_radius_v1, sharpen_threshold_v1, "
+              "noise_luminance_v1, noise_chrominance_v1, noise_radius_v1";
 
         Variant deserializeVariant(SqliteStatement& statement)
         {
@@ -536,6 +539,11 @@ namespace afterimage {
             const auto amount = statement.columnInt64(20), radius = statement.columnInt64(21), threshold = statement.columnInt64(22);
             if (amount < 0 || amount > 200 || radius < 5 || radius > 30 || threshold < 0 || threshold > 20)
                 throw std::runtime_error("The variant has invalid saved sharpening.");
+            const auto luminance = statement.columnInt64(23), chrominance = statement.columnInt64(24);
+            const auto noiseRadius = statement.columnInt64(25);
+            if (luminance < 0 || luminance > 100 || chrominance < 0 || chrominance > 100
+                || noiseRadius < 1 || noiseRadius > NoiseReduction::maximumRadius)
+                throw std::runtime_error("The variant has invalid saved noise reduction.");
             const auto parsedCrop = crop.empty() ? std::nullopt : Crop::fromText(crop);
             if (parsedCrop && angle.centidegrees()) {
                 const auto edges = parsedCrop->edges();
@@ -551,7 +559,9 @@ namespace afterimage {
                     HighlightsShadows(static_cast<int>(highlights), static_cast<int>(shadows)),
                     SaturationVibrance(static_cast<int>(saturation), static_cast<int>(vibrance)),
                     statement.columnText(19).empty() ? std::nullopt : std::optional<FilmNegative>(FilmNegative::fromText(statement.columnText(19))),
-                    Sharpening(static_cast<int>(amount), static_cast<int>(radius), static_cast<int>(threshold)) },
+                    Sharpening(static_cast<int>(amount), static_cast<int>(radius), static_cast<int>(threshold)),
+                    NoiseReduction(static_cast<int>(luminance), static_cast<int>(chrominance),
+                        static_cast<int>(noiseRadius)) },
                 { static_cast<SourceInterpretationVersion>(statement.columnInt(9)),
                     static_cast<RawSourceMode>(statement.columnInt(10)),
                     static_cast<EncodedColorVersion>(statement.columnInt(11)) } };
@@ -810,12 +820,18 @@ namespace afterimage {
         auto statement = database_.prepare(
             "INSERT INTO photo_variants(photo_id, copy_number, exposure_tenths, recipe_version, "
             "rendered_red_thousandths, rendered_green_thousandths, rendered_blue_thousandths, "
-            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1, sharpen_amount_v1, sharpen_radius_v1, sharpen_threshold_v1) "
+            "master_curve_points, source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, "
+            "straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1, "
+            "sharpen_amount_v1, sharpen_radius_v1, sharpen_threshold_v1, "
+            "noise_luminance_v1, noise_chrominance_v1, noise_radius_v1) "
             "SELECT source.photo_id, "
             "(SELECT MAX(copy_number) + 1 FROM photo_variants WHERE photo_id = source.photo_id), "
             "exposure_tenths, recipe_version, rendered_red_thousandths, "
             "rendered_green_thousandths, rendered_blue_thousandths, master_curve_points, "
-            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1, sharpen_amount_v1, sharpen_radius_v1, sharpen_threshold_v1 "
+            "source_version, raw_source_mode, encoded_color_version, crop, rotation_v1, straightening_v1, "
+            "highlights_v1, shadows_v1, saturation_v1, vibrance_v1, negative_v1, "
+            "sharpen_amount_v1, sharpen_radius_v1, sharpen_threshold_v1, "
+            "noise_luminance_v1, noise_chrominance_v1, noise_radius_v1 "
             "FROM photo_variants source WHERE source.id = ?1 RETURNING "
             + std::string { variantColumns } + ";");
         statement.bindText(1, id.toString());
@@ -830,11 +846,11 @@ namespace afterimage {
 
     bool SqliteCatalogRepository::setVariantRecipe(const VariantId& id, const EditRecipe& recipe)
     {
-        if (!recipe.sharpening.neutral()) {
+        if (!recipe.sharpening.neutral() || !recipe.noiseReduction.neutral()) {
             const auto current = findVariant(id);
             if (!current) return false;
             if (!current->source.managesEncodedRgb())
-                throw std::invalid_argument("Sharpening requires the managed ROMM RGB interpretation.");
+                throw std::invalid_argument("Spatial edits require the managed ROMM RGB interpretation.");
         }
         if (recipe.crop && recipe.straightening.centidegrees()) {
             const auto edges = recipe.crop->edges();
@@ -844,7 +860,11 @@ namespace afterimage {
         auto statement = database_.prepare(
             "UPDATE photo_variants SET exposure_tenths = ?2, recipe_version = ?3, "
             "rendered_red_thousandths = ?4, rendered_green_thousandths = ?5, "
-            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, straightening_v1 = ?10, highlights_v1 = ?11, shadows_v1 = ?12, saturation_v1 = ?13, vibrance_v1 = ?14, negative_v1 = ?15, sharpen_amount_v1 = ?16, sharpen_radius_v1 = ?17, sharpen_threshold_v1 = ?18 "
+            "rendered_blue_thousandths = ?6, master_curve_points = ?7, crop = ?8, rotation_v1 = ?9, "
+            "straightening_v1 = ?10, highlights_v1 = ?11, shadows_v1 = ?12, saturation_v1 = ?13, "
+            "vibrance_v1 = ?14, negative_v1 = ?15, sharpen_amount_v1 = ?16, sharpen_radius_v1 = ?17, "
+            "sharpen_threshold_v1 = ?18, noise_luminance_v1 = ?19, noise_chrominance_v1 = ?20, "
+            "noise_radius_v1 = ?21 "
             "WHERE id = ?1 RETURNING id;");
         statement.bindText(1, id.toString());
         statement.bindInt(2, recipe.exposure.tenths());
@@ -864,6 +884,9 @@ namespace afterimage {
         statement.bindInt(16, recipe.sharpening.amount());
         statement.bindInt(17, recipe.sharpening.radiusTenths());
         statement.bindInt(18, recipe.sharpening.thresholdThousandths());
+        statement.bindInt(19, recipe.noiseReduction.luminance());
+        statement.bindInt(20, recipe.noiseReduction.chrominance());
+        statement.bindInt(21, recipe.noiseReduction.radius());
         const auto updated = statement.step();
         if (updated) {
             // Finish the write before reporting success.
