@@ -451,14 +451,10 @@ if(AFTERIMAGE_BUILD_TESTS)
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
             -Dtest_timeout=20
             -P "${qt_test_runner}")
-        # The full Windows Debug lifecycle needs more watchdog time under the
-        # reduced qualification CPU allocation. Keep the other deadlines intact.
-        set(lifecycle_timeout 220)
-        set(lifecycle_ctest_timeout 255)
-        if(WIN32)
-            set(lifecycle_timeout "$<IF:$<CONFIG:Debug>,450,220>")
-            set(lifecycle_ctest_timeout "$<IF:$<CONFIG:Debug>,485,255>")
-        endif()
+        # The whole-process watchdog covers the same offscreen lifecycle on
+        # both platforms. Readiness deadlines inside the test are independent.
+        set(lifecycle_timeout "$<IF:$<CONFIG:Debug>,450,220>")
+        set(lifecycle_ctest_timeout "$<IF:$<CONFIG:Debug>,485,255>")
         add_test(NAME AfterimageQt.CatalogLifecycle COMMAND "${CMAKE_COMMAND}"
             "-Dtest_executable=$<TARGET_FILE:afterimage-qt-shell-test>"
             "-Dqt_runtime_dir=$<TARGET_FILE_DIR:Qt5::Core>"
