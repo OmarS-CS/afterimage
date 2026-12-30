@@ -8,7 +8,7 @@
 | M3/M4 integrated workflows, package and compatibility evidence | [MVP Alpha qualification](mvp-alpha-qualification.md) |
 | Build and platform requirements | [Compatibility](compatibility.md) |
 | x64 transition, hardware targets and proposed cache budgeting | [Adaptive memory policy review](adaptive-memory-review.md) |
-| Test-only memory observers, admission and native-region measurements | [Adaptive memory qualification](adaptive-memory-qualification.md) |
+| Memory policy calibration and simulated demand | [Adaptive memory qualification](adaptive-memory-qualification.md) |
 | Windows build and packaging menu | [Developer tools](dev-tools.md) |
 | Code organization and threading | [Architecture](architecture.md) |
 | Photo and variant identity, assets, and file metadata | [Domain model](domain-model.md) |
@@ -42,7 +42,8 @@
 | Native-resolution sharpening candidate evaluation | [Sharpening algorithm qualification](sharpening-qualification.md) |
 | Test-only native-resolution noise reduction | [Noise reduction algorithm qualification](noise-qualification.md) |
 | Test-only exact spatial region reuse and paint latency | [Bounded spatial preview qualification](spatial-preview-qualification.md) |
-| Progressive native sharpening, exact coverage and delivery costs | [Native preview integration qualification](native-preview-qualification.md) |
+| Production native inspection and sharpening delivery | [Walkthrough](native-preview.md) · [Memory](native-preview-memory.md) · [Evidence](native-preview-results.md) |
+| Historical progressive inspection experiment | [Native preview integration qualification](native-preview-qualification.md) |
 | Reviewed default-Variant JPEG export | [Batch JPEG Export](batch-export.md) |
 | Library capture-date order, pagination, and persisted keys | [Capture-date sorting](capture-date-sorting.md) |
 | Explicit refresh for selected Photos | [Batch metadata discovery](metadata-batch.md) |

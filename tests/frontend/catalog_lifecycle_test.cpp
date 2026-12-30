@@ -9,6 +9,7 @@
 #include "frontend/photo_histogram_view.hpp"
 #include "frontend/thumbnail_delegate.hpp"
 #include "frontend/thumbnail_cache.hpp"
+#include "production_native_study.hpp"
 #include "frontend/qt_path.hpp"
 #include "frontend/managed_render.hpp"
 #include "frontend/film_negative_dialog.hpp"
@@ -7955,8 +7956,12 @@ int main(int argc, char** argv)
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
-    QApplication application { argc, argv };
+    afterimage::frontend::StudyApplication application { argc, argv };
     try {
+        if (argc >= 2 && (QString::fromLocal8Bit(argv[1]) == "--production-native-check"
+                || QString::fromLocal8Bit(argv[1]) == "--production-native-study"))
+            return afterimage::frontend::runProductionNativeStudy(application,
+                QApplication::arguments().mid(1));
         if (argc == 5 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--qualify-half-size")) {
             const auto mode = QString::fromLocal8Bit(argv[4]);
             check(mode == QStringLiteral("half") || mode == QStringLiteral("full")

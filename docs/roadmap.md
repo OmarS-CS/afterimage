@@ -30,11 +30,11 @@ The completed workflow, compatibility and verified package evidence support the 
 
 Afterimage 0.1.0-alpha.1 remains the final supported Windows x86 release. Future development and packages target x64 exclusively, with Windows 7 SP1 x64 runtime qualification retained in the [five-configuration matrix](compatibility.md). The next planned feature release remains **0.2.0-alpha.1**. The platform change preserves existing catalogs, Variants, recipes, source interpretation and the published Alpha.
 
-The [adaptive memory assessment](adaptive-memory-review.md) informs future M5 planning. A production memory policy, integration of the [native preview experiment](native-preview-qualification.md), noise reduction and GPU work each require separate approval.
+The [adaptive memory assessment](adaptive-memory-review.md) and [admission qualification](adaptive-memory-qualification.md) informed [production native sharpening inspection](native-preview.md). The observer and shared ledger govern disposable pre-spatial pixels. Broader M5 work and GPU acceleration remain separate decisions.
 
 ## M5 expanded scope
 
-The bounded spatial preview investigation is confined to the [qualification harness](spatial-preview-qualification.md). Production noise reduction and any spatial-preview cache integration require a separate architectural decision.
+The [original spatial study](spatial-preview-qualification.md) includes a combined noise reduction experiment. Production integration covers sharpening only. Noise reduction still requires separate approval.
 
 The first approved post-MVP phase is [Non-destructive Undo/Redo v1](edit-history.md), scoped to session history of committed Variant recipes. The subsequent [Sharpening v1 algorithm qualification](sharpening-qualification.md) is complete as an isolated experiment. [Production Sharpening v1](sharpening.md) was subsequently approved. The [Noise Reduction v1 algorithm qualification](noise-qualification.md) investigates bounded spatial filtering. Further production integration depends on architectural review of photographic and interactive performance evidence. Further feature expansion requires explicit architectural approval.
 

@@ -1,6 +1,7 @@
 #include "edited_thumbnail.hpp"
 #include "application/library_session.hpp"
 #include "core/file_hasher.hpp"
+#include "core/preview_memory.hpp"
 #include "managed_render.hpp"
 #include "photo_preview.hpp"
 
@@ -180,8 +181,8 @@ namespace afterimage::frontend {
             const auto& variant = *result.variant;
             QElapsedTimer timer;
             timer.start();
-            const auto source = readThumbnailSource(
-                assets, variant, [&](const Asset& asset, PhotoFileType decoder) {
+            const auto probe = [&](const Asset& asset, PhotoFileType decoder) {
+                    memory::EssentialWork lookup({ 32 * memory::MiB, 32 * memory::MiB });
                     if (interrupted() || nameSpace.isEmpty())
                         return false;
                     const auto stamp = stampThumbnailSource(asset.path());
@@ -210,6 +211,17 @@ namespace afterimage::frontend {
                     result.key = key;
                     result.outcome = EditedThumbnailOutcome::Disk;
                     return true;
+                };
+            // loadPhoto probes before each eligible development. Only a miss
+            // can require the full native source. Keep that gate through render.
+            std::optional<memory::EssentialWork> development;
+            const auto source = readThumbnailSource(
+                assets, variant, [&](const Asset& asset, PhotoFileType decoder) {
+                    if (probe(asset, decoder))
+                        return true;
+                    if (!development)
+                        development.emplace();
+                    return false;
                 });
             result.decodeNs = timer.nsecsElapsed();
             timer.restart();

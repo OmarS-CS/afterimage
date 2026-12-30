@@ -1,10 +1,12 @@
 #include "adaptive_admission.hpp"
+#include "core/preview_memory.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <future>
 #include <iostream>
 #include <thread>
 #include <vector>
@@ -23,6 +25,73 @@ namespace afterimage::qualification::memory {
                 Accounting::Windows, false, true, "simulation" };
         }
         constexpr Reservations future { 256 * MiB, 256 * MiB };
+
+        TEST(AdaptiveAdmission, ProductionReservationsCloseTheGateAndWaitForFinalOwner)
+        {
+            std::promise<void> requested;
+            auto wake = requested.get_future();
+            PreviewMemory memory([&] { requested.set_value(); }, [](const Clock& clock) {
+                return Observation { clock.now(), constrained() };
+            });
+            const auto plan = regionPlan(960, 640);
+            ASSERT_GT(memory.refresh(plan, future), 0u);
+            auto held = memory.acquire(patchCost);
+            ASSERT_TRUE(held);
+            held->filled();
+            auto pinned = held;
+            std::atomic_bool started { false };
+            {
+                // A single known envelope fits without sacrificing warm hits.
+                EssentialWork bounded({ MiB, MiB });
+                EXPECT_FALSE(memory.drainRequested());
+                EXPECT_FALSE(memory.acquire(patchCost));
+                EXPECT_EQ(memory.charged(), patchCost);
+                std::thread exportWorker([&] {
+                    EssentialWork unknown;
+                    started = true;
+                });
+                EXPECT_EQ(wake.wait_for(2s), std::future_status::ready);
+                EXPECT_TRUE(memory.drainRequested());
+                EXPECT_EQ(memory.refresh(plan, future), 0u);
+                held.reset();
+                EXPECT_FALSE(started.load());
+                EXPECT_EQ(memory.charged(), patchCost);
+                pinned.reset();
+                memory.drained();
+                exportWorker.join();
+                EXPECT_TRUE(started.load());
+                EXPECT_FALSE(memory.drainRequested());
+                EXPECT_FALSE(memory.acquire(patchCost));
+            }
+            EXPECT_EQ(memory.entries(), 0u);
+            EXPECT_FALSE(memory.acquire(patchCost)); // Need a post-operation sample.
+            EXPECT_GT(memory.refresh(plan, future), 0u);
+            EXPECT_TRUE(memory.acquire(patchCost));
+        }
+
+        TEST(AdaptiveAdmission, EssentialWorkCannotMaskInsufficientCombinedScratch)
+        {
+            const auto simulated = [](const Clock& clock) {
+                auto reading = constrained();
+                reading.available = 63 * MiB;
+                return Observation { clock.now(), reading };
+            };
+            const auto plan = regionPlan(960, 640);
+            const Reservations display { 37 * MiB, 37 * MiB };
+            EssentialWork exportWork;
+            PreviewMemory retiring({}, simulated);
+            EXPECT_EQ(retiring.refresh(plan, display), 0u);
+            EXPECT_TRUE(retiring.scratchAllowed());
+            PreviewMemory next({}, simulated);
+            EXPECT_EQ(next.refresh(plan, display), 0u);
+            EXPECT_FALSE(next.scratchAllowed());
+            EXPECT_EQ(retiring.refresh(plan, display), 0u);
+            EXPECT_FALSE(retiring.scratchAllowed());
+            retiring.refresh({});
+            EXPECT_EQ(next.refresh(plan, display), 0u);
+            EXPECT_TRUE(next.scratchAllowed());
+            EXPECT_FALSE(next.acquire(patchCost));
+        }
 
         TEST(AdaptiveAdmission, SeparatesInitialCreditFromGrowthAndRecovery)
         {

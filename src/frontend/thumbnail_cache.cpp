@@ -1,6 +1,7 @@
 #include "thumbnail_cache.hpp"
 #include "core/file_hasher.hpp"
 #include "core/file_publication.hpp"
+#include "core/preview_memory.hpp"
 #include "imaging/color_management.hpp"
 #include "managed_render.hpp"
 #include "photo_preview.hpp"
@@ -509,6 +510,10 @@ namespace afterimage::frontend {
             || spec.edge > sourceThumbnailEdge) {
             return { };
         }
+        // Allow the 8 MiB retained JPEG prefix, verification buffers and a
+        // bounded PNG hit. A miss may enter a third-party decoder, so require
+        // a full drain before proceeding past the cache probe.
+        memory::EssentialWork lookup({ 32 * memory::MiB, 32 * memory::MiB });
         std::vector<char> jpegBytes;
         std::optional<FileHash> sourceHash;
         if (!nameSpace.isEmpty()) {
@@ -559,6 +564,7 @@ namespace afterimage::frontend {
         }
         PreviewStatus status { };
         std::optional<FileHash> decodedHash;
+        memory::EssentialWork decode;
         imaging::ProfileInput profile;
         if (timing)
             timer.start();

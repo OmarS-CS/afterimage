@@ -2,6 +2,7 @@
 #include "export_file.hpp"
 #include "qt_path.hpp"
 #include "core/file_hasher.hpp"
+#include "core/preview_memory.hpp"
 #include "core/metadata_filter.hpp"
 
 #include <QFileInfo>
@@ -318,6 +319,9 @@ namespace afterimage::frontend {
                         for (const auto& candidate : item.sources)
                             if (admissibleEncodedSize(candidate))
                                 verifyBytes(candidate, stopping);
+                    // One independent reservation per sequential item. It spans
+                    // development, encoding and destruction of the decoded source.
+                    memory::EssentialWork exportWork;
                     auto decoded = readPhotoForExport(
                         item.assets, item.variant->recipe, item.variant->source);
                     if (!decoded.source || decoded.proxy)

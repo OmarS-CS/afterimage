@@ -53,7 +53,7 @@ namespace afterimage::qualification::memory {
             const auto single = regionPlan(view.width, view.height);
             const auto pair = regionPlan(view.width, view.height, 2);
             EXPECT_EQ(view.count, single.count);
-            EXPECT_EQ(payload + view.count * 512, single.bytes);
+            EXPECT_EQ(payload + view.count * (1024 + 4096), single.bytes);
             EXPECT_EQ(single.count * 2, pair.count);
             EXPECT_EQ(single.bytes * 2, pair.bytes);
             EXPECT_EQ(std::min<Bytes>(view.count, 2), single.inFlight);

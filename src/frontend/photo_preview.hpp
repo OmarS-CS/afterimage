@@ -7,6 +7,7 @@
 #include "imaging/raw_source.hpp"
 #include "imaging/rgb_histogram.hpp"
 #include "imaging/color_management.hpp"
+#include "native_delivery.hpp"
 
 #include <QImage>
 #include <QLabel>
@@ -177,6 +178,9 @@ namespace afterimage::frontend {
             std::optional<imaging::InputProfileIdentity> input = { });
         void showPreview(const PhotoPreviewResult& result);
         void showTonalDraft(const PhotoPreviewResult& result);
+        bool showNativeSharpening(const EditRecipe& recipe);
+        void invalidateNativeEdit();
+        [[nodiscard]] bool canSharpenNative() const;
         bool beginComparison(const PhotoPreviewResult& result);
         void endComparison();
         [[nodiscard]] bool comparing() const noexcept;
@@ -212,6 +216,27 @@ namespace afterimage::frontend {
     private:
         // Offscreen qualification observes the production viewport mapping.
         friend class NativeInspectionStudy;
+        friend class ProductionNativeStudy;
+        enum class NativeMode { Legacy, Uncached, Adaptive };
+        struct NativeSnapshot {
+            QRegion coverage;
+            QRect visible, bounds;
+            QImage pixels;
+            quint64 generation;
+        };
+        using NativeStats = NativeDelivery::Stats;
+        static constexpr auto queueLimit = NativeDelivery::queueLimit;
+        static constexpr auto queueByteLimit = NativeDelivery::queueByteLimit;
+        void setNativeMode(NativeMode mode);
+        void setNativeProbes(NativeDelivery::Sample sample, NativeDelivery::Allocate allocate);
+        void holdNativeDelivery(bool hold);
+        NativeStats nativeStats() const;
+        NativeSnapshot nativeSnapshot(bool before) const;
+        const PhotoPreviewResult* nativeInput(bool before) const;
+        imaging::ProfileInput nativeMonitor() const;
+        void consumeNative();
+        void requestProgressive(QRect visible);
+        void paintProgressive(QPainter& painter, QRectF target, bool before);
         [[nodiscard]] QSize compositionSize() const;
         [[nodiscard]] QRectF inspectionPane() const;
         [[nodiscard]] QRectF comparisonPane(bool before) const;

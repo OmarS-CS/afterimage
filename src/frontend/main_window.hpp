@@ -60,6 +60,7 @@ namespace afterimage::frontend {
         void closeEvent(QCloseEvent* event) override;
 
     private:
+        friend class ProductionNativeStudy;
         enum class CatalogOperation { Create, Open };
         enum class CollectionAction { Create, Rename, Delete, Add, Remove };
         enum class RollAction { Create, Edit, Delete, Assign, Remove, Frame, Sequential };

@@ -379,15 +379,21 @@ namespace afterimage::frontend {
                     ? tr("Inspect native pixels. Drag the middle mouse button to pan.")
                     : tr("Full-resolution preview is unavailable."));
         };
-        photoPreview_->setNavigationChanged(refreshNavigation);
+        photoPreview_->setNavigationChanged([this, refreshNavigation] {
+            refreshNavigation();
+            if (photoPreview_->comparing()) updateEditControls();
+        });
         refreshNavigation();
         connect(fit, &QPushButton::clicked, this, [this, refreshNavigation] {
+            if (sharpeningGesture_) finishTonalDraft();
             photoPreview_->setNativeZoom(false);
             refreshNavigation();
+            updateEditControls();
         });
         connect(native, &QPushButton::clicked, this, [this, refreshNavigation] {
             photoPreview_->setNativeZoom(true);
             refreshNavigation();
+            updateEditControls();
         });
         cropButton_ = new QPushButton(tr("Crop…"), assetPane);
         applyCropButton_ = new QPushButton(tr("Apply Crop"), assetPane);
@@ -708,7 +714,9 @@ namespace afterimage::frontend {
                 sharpeningGesture_ = true;
                 beginTonalDraft();
                 if (tonalDraftActive_) {
-                    tonalStatus_->setText(tr("Sharpening draft uses native neighborhoods and reduced display size. Histogram is committed."));
+                    tonalStatus_->setText(photoPreview_->canSharpenNative()
+                        ? tr("Exact 100% sharpening draft. Dark areas are pending. Histogram is committed.")
+                        : tr("Sharpening draft uses native neighborhoods and reduced display size. Histogram is committed."));
                 } else sharpeningGesture_ = false;
             });
             connect(slider, &QSlider::sliderReleased, this, [this] { sharpeningGesture_ = false; finishTonalDraft(); });
@@ -716,6 +724,7 @@ namespace afterimage::frontend {
                 const QSignalBlocker blocker(sharpeningInputs_[i]);
                 sharpeningInputs_[i]->setValue(double(value) / divisor);
                 if (tonalDraftActive_) {
+                    if (selectedRecipe_ && photoPreview_->showNativeSharpening(tonalRecipe(*selectedRecipe_))) return;
                     if (!tonalTimer_->isActive()) tonalTimer_->start();
                 } else if (!sharpeningSliders_[i]->isSliderDown()) changeTonalControls();
             });
@@ -2583,7 +2592,7 @@ namespace afterimage::frontend {
         const bool comparing = photoPreview_->comparing();
         comparisonButton_->setChecked(comparing);
         comparisonButton_->setText(comparing ? tr("Exit Comparison") : tr("Compare"));
-        comparisonButton_->setEnabled(comparing || previewMatchesEdit());
+        comparisonButton_->setEnabled(!tonalDraftActive_ && (comparing || previewMatchesEdit()));
         const bool editable = selectedRecipe_ && !geometryDraft && !tonalDraftActive_ && !comparing
             && !importWorker_ && !relinkWorker_ && !reviewingRecovery_ && !batchExportCancel_;
         negativeButton_->setEnabled(editable && !catalogBusy() && !exportWorker_ && !previewLoader_->loading()
@@ -2645,7 +2654,7 @@ namespace afterimage::frontend {
                 tonalInputs_[i]->setValue(tonalValues[i]);
                 tonalSliders_[i]->setValue(tonalValues[i]);
             }
-            tonalSliders_[i]->setEnabled(editable || tonalDraftActive_);
+            tonalSliders_[i]->setEnabled(editable || (tonalDraftActive_ && !sharpeningGesture_));
             tonalInputs_[i]->setEnabled(editable);
             tonalResets_[i]->setEnabled(editable && tonalValues[i] != 0);
         }
@@ -2653,16 +2662,18 @@ namespace afterimage::frontend {
         const std::array<int, 3> sharpenValues { sharpen.amount(), sharpen.radiusTenths(), sharpen.thresholdThousandths() };
         const std::array<int, 3> sharpenScale { 1, 10, 1000 };
         const bool sharpenEditable = selectedRecipe_ && selectedInterpretation_.managesEncodedRgb();
+        const bool adjustSharpening = editable || (comparing && photoPreview_->canSharpenNative()
+            && previewMatchesEdit());
         for (std::size_t i = 0; i < sharpeningSliders_.size(); ++i) {
             if (!tonalDraftActive_ && !sharpeningSliders_[i]->isSliderDown()) {
                 const QSignalBlocker sliderBlock(sharpeningSliders_[i]), inputBlock(sharpeningInputs_[i]);
                 sharpeningSliders_[i]->setValue(sharpenValues[i]);
                 sharpeningInputs_[i]->setValue(double(sharpenValues[i]) / sharpenScale[i]);
             }
-            sharpeningSliders_[i]->setEnabled(sharpenEditable && (editable || sharpeningGesture_));
-            sharpeningInputs_[i]->setEnabled(sharpenEditable && editable);
+            sharpeningSliders_[i]->setEnabled(sharpenEditable && (adjustSharpening || sharpeningGesture_));
+            sharpeningInputs_[i]->setEnabled(sharpenEditable && adjustSharpening);
         }
-        resetSharpening_->setEnabled(editable && sharpen != Sharpening {});
+        resetSharpening_->setEnabled(adjustSharpening && sharpen != Sharpening {});
         tonalControls_->setVisible(!geometryDraft);
         tonalStatus_->setVisible(tonalDraftShown_);
         masterCurveButton_->setEnabled(editable && !legacy);
@@ -2979,14 +2990,15 @@ namespace afterimage::frontend {
 
     void MainWindow::beginTonalDraft()
     {
-        if (!previewMatchesEdit() || photoPreview_->comparing())
+        const bool native = sharpeningGesture_ && photoPreview_->canSharpenNative();
+        if (!previewMatchesEdit() || (photoPreview_->comparing() && !native))
             return;
         tonalStatus_->setText(!selectedRecipe_->sharpening.neutral()
             ? tr("Native sharpening draft with reduced display. Histogram shows the committed composition.")
             : tr("Reduced tonal draft. Histogram shows the committed composition."));
         tonalDraftActive_ = true;
         tonalDraftShown_ = true;
-        photoPreview_->showTonalDraft(*preview_);
+        if (!native) photoPreview_->showTonalDraft(*preview_);
         updateEditControls();
     }
 
@@ -3005,8 +3017,10 @@ namespace afterimage::frontend {
             previewLoader_->clear();
         }
         if (selectedRecipe_ && *selectedRecipe_ == tonalRecipe(*selectedRecipe_)) {
-            if (tonalDraftShown_ && preview_)
+            if (tonalDraftShown_ && preview_) {
+                photoPreview_->showNativeSharpening(*selectedRecipe_);
                 photoPreview_->showPreview(*preview_);
+            }
             tonalDraftShown_ = false;
             if (previewLoader_->loading())
                 showEditedPreview();
@@ -3338,7 +3352,11 @@ namespace afterimage::frontend {
     void MainWindow::applyRecipe(EditRecipe recipe)
     {
         const auto* photo = photoModel_->photoAt(photoList_->currentIndex());
-        if (photoPreview_->comparing() || !photo || !library_ || !selectedRecipe_ || !editVariant_
+        auto nonSpatial = recipe;
+        if (selectedRecipe_) nonSpatial.sharpening = selectedRecipe_->sharpening;
+        const bool comparisonEdit = photoPreview_->canSharpenNative() && selectedRecipe_
+            && nonSpatial == *selectedRecipe_;
+        if ((photoPreview_->comparing() && !comparisonEdit) || !photo || !library_ || !selectedRecipe_ || !editVariant_
             || editVariant_->photoId != photo->photo.id()
             || importWorker_ || relinkWorker_ || reviewingRecovery_ || batchExportCancel_) {
             return;
@@ -3428,8 +3446,11 @@ namespace afterimage::frontend {
                 previewLoader_->request(displayedAssets_,
                     Variant { *editVariant_, 0, *selectedRecipe_, selectedInterpretation_ });
             }
-            else
+            else {
+                if (!photoPreview_->showNativeSharpening(*selectedRecipe_) && photoPreview_->nativeZoom())
+                    photoPreview_->invalidateNativeEdit();
                 previewLoader_->render(*preview_, *selectedRecipe_);
+            }
         }
     }
 

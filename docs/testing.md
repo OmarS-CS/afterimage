@@ -816,3 +816,23 @@ The [study and command guide](adaptive-memory-qualification.md) covers the real 
 - **Windows 7 SP1 x64.** Ran the 15 memory cases only through the developer tools' SSH staging and cleanup path with a targeted GoogleTest filter. All passed using the tested Windows 11 Release backend binary. The live observer read 89,378,816 available physical bytes and 2,392,449,024 bytes of process and system commit headroom. The safety margin ruled out optional growth. Checked hashes before and after guest execution. Both VMs remained at their original 2 GB, ran separately and were suspended after use. VMware reported zero running VMs.
 
 The existing native checks on both development platforms recorded 11 cancellations, no accepted stale results and no reloads. The three live studies verified 1,713 display patches against their corresponding full compositions. This is an exact-output qualification of evaluator work. It does not measure current-parameter GUI presentation. The full platform-transition record above remains separate from these standard validation and targeted platform checks.
+
+## Production native-region preview v1
+
+[Implementation](native-preview.md) · [Memory accounting](native-preview-memory.md) · [Acceptance, widget measurements and reproduction](native-preview-results.md)
+
+Standard validation plus targeted platform checks. Two host logical CPUs, at most two compiler jobs, serial tests. The 2 GB guests ran separately with one Ubuntu compiler job. All watchdogs, readiness checks and photographic assertions remained in force.
+
+### Windows 11 x64 Release
+
+- During development the focused backend set passed 23/23 (7 memory-budget, 10 admission and 6 sharpening cases). The native check passed 25 production evaluator and 104 existing exact display comparisons. The sharpening production check passed. Fresh Qt processes passed the production interaction check at DPR 1, 1.25, 1.5 and 2. The real study ran all six workload combinations. Short reverse pans revealed unnecessary refills. After retaining eligible overlap and narrowing missing rectangles, the focused tests, four scales and all six workloads passed again.
+- The first complete run passed 274/275 in 1,233.09 s. The catalog lifecycle watchdog stopped the remaining test after 223.21 s. An isolated retry of the same build failed in 201.22 s on “Returning to a cached inspection region rendered it again.” Releasing the ordinary unsharpened monitor buffer on return to Fit had defeated existing inspection reuse. The retry exposed a specific regression. It does not establish the cause of the initial timeout.
+- Restored the ordinary Fit round trip while keeping progressive cancellation. Rebuilt and passed navigation geometry, the native evaluator/display check and the production interaction check at DPR 1. The complete rebuilt suite passed **275/275 in 938.29 s**, including lifecycle in 162.09 s. The paired sharpening measurements precede that final unsharpened-only correction.
+
+### Targeted compatibility
+
+- **Windows 7 SP1 x64 Release** passed all 17 memory and admission cases, the Qt probe, navigation geometry, native checks and the production interaction check using the hash-verified Windows 11 binaries. Live available memory was 156,680,192 bytes, below the optional safety reserve. Cold entry retained zero bytes. All nine patches used exact direct evaluation and covered 251,075 pixels in 1,003.77 ms with first centre paint at 172.27 ms and zero extra loads. The synthetic process peaked at 89,513,984 working-set bytes. Pressure and allocation failure checks passed.
+- **Ubuntu x64 GCC Release** built with GCC 13.3.0 and passed the 23 focused backend cases, navigation geometry, 25 production and 104 existing native display comparisons, sharpening and the production interaction check. The live unified cgroup v2 observation was valid. The synthetic process peaked at 96,174,080 bytes. The guest used swap and its OOM-kill counter remained zero.
+- **Windows 11 x64 Debug** passed 23/23 focused cases, the same 129 display comparisons, sharpening and the production interaction check at DPR 1, including stalled delivery, cancellation and closing with outstanding work. Synthetic peak was 116,289,536 bytes.
+
+All three targeted configurations passed on the first run. The native interaction checks on each reported 11 cancellations, zero stale results and zero reloads. Windows Debug and Ubuntu Release coverage was focused. Ubuntu Debug and full suites beyond Windows 11 Release were deferred under standard validation.

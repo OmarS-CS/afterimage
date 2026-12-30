@@ -107,6 +107,9 @@ configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "metadata-notices/utf8proc.tx
 
 add_library(afterimage-core
     src/core/crop.cpp
+    src/core/adaptive_admission.cpp
+    src/core/memory_observation.cpp
+    src/core/preview_memory.cpp
     src/core/film_negative.cpp
     src/core/uuid.cpp
     src/core/file_hash.cpp
@@ -152,6 +155,7 @@ if(WIN32)
     target_link_libraries(afterimage-core
         PRIVATE
             ole32
+            Psapi
     )
 elseif(UNIX)
     target_link_libraries(afterimage-core
@@ -336,6 +340,8 @@ if(AFTERIMAGE_BUILD_DESKTOP)
         src/frontend/batch_export.cpp
         src/frontend/photo_histogram_view.cpp
         src/frontend/photo_preview.cpp
+        src/frontend/native_region.cpp
+        src/frontend/native_delivery.cpp
         src/frontend/thumbnail_cache.cpp
         src/frontend/edited_thumbnail.cpp
         src/frontend/thumbnail_delegate.cpp
@@ -429,19 +435,9 @@ if(AFTERIMAGE_BUILD_TESTS)
             lcms2
             GTest::gtest_main
     )
-
-    # Only the test executables can observe or admit experimental cache memory.
-    add_library(afterimage-memory-study STATIC
-        tests/qualification/memory_observation.cpp
-        tests/qualification/adaptive_admission.cpp)
-    if(WIN32)
-        target_link_libraries(afterimage-memory-study PRIVATE Psapi)
-    endif()
     target_sources(afterimage-tests PRIVATE
         tests/qualification/memory_budget_tests.cpp
         tests/qualification/adaptive_admission_tests.cpp)
-    target_link_libraries(afterimage-tests PRIVATE afterimage-memory-study)
-
     include(GoogleTest)
     gtest_discover_tests(afterimage-tests)
 
@@ -449,8 +445,9 @@ if(AFTERIMAGE_BUILD_TESTS)
         add_executable(afterimage-qt-probe tests/frontend/qt_compatibility_probe.cpp)
         target_link_libraries(afterimage-qt-probe PRIVATE afterimage-core Qt5::Widgets)
 
-        add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp tests/frontend/sharpening_study.cpp)
-        target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell afterimage-memory-study)
+        add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp
+            tests/frontend/sharpening_study.cpp tests/frontend/production_native_study.cpp)
+        target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell)
         add_executable(afterimage-mvp-qualification tests/frontend/mvp_qualification.cpp)
         target_link_libraries(afterimage-mvp-qualification PRIVATE afterimage-qt-shell)
         if(WIN32)

@@ -6,6 +6,7 @@
 #include "imaging/scanline_edits.hpp"
 #include "imaging/romm_rgb.hpp"
 #include "core/file_hasher.hpp"
+#include "core/preview_memory.hpp"
 
 #include <QColorSpace>
 #include <QFile>
@@ -385,6 +386,9 @@ namespace afterimage::frontend {
         const std::shared_ptr<const imaging::RawLinearImage>& approvedRaw)
     {
         validateExportRequest(path, options);
+        // Even the retained RAW fast path needs a full destination and JPEG
+        // encoder. Drain optional native retention before allocating either.
+        memory::EssentialWork exportWork;
         if (recipe.crop
             && !recipe.crop->matchesSource(
                 previewSource.asset, previewSource.contentHash, previewSource.interpretation))

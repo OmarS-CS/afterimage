@@ -1,6 +1,7 @@
 #pragma once
 
 #include "noise_study.hpp"
+#include "frontend/native_region_detail.hpp"
 #include "frontend/managed_render.hpp"
 #include "frontend/photo_preview.hpp"
 #include "imaging/scanline_edits.hpp"
@@ -29,151 +30,9 @@ namespace afterimage::qualification {
     constexpr std::size_t spatialPixelBudget = 1024 * 1024;
     constexpr std::size_t spatialCacheBudget = spatialPixelBudget * sizeof(LinearRgb);
 
-    struct PreSpatialIdentity {
-        SourceRevision source;
-        EditRecipe recipe;
-        QSize nativeSize, compositionSize;
-        std::uint64_t verificationEpoch;
-        int representation = 1; // signed canonical linear ROMM float32, upright composition
-        bool operator==(const PreSpatialIdentity& rhs) const noexcept
-        {
-            return source == rhs.source && recipe == rhs.recipe && nativeSize == rhs.nativeSize
-                && compositionSize == rhs.compositionSize
-                && verificationEpoch == rhs.verificationEpoch
-                && representation == rhs.representation;
-        }
-    };
-    inline std::optional<PreSpatialIdentity> verifiedPreSpatialIdentity(
-        const PhotoPreviewResult& source, std::uint64_t epoch)
-    {
-        if (!epoch || !source.complete || !source.source || source.proxy || !source.hasRaster()
-            || !source.hasManagedRgb() || !source.interpretation.managesEncodedRgb()
-            || (!source.rawRaster && !source.decodedAtNativeSize) || !source.cropMatches()
-            || !source.negativeMatches() || source.compositionSize().isEmpty())
-            return std::nullopt;
-        auto recipe = source.recipe;
-        recipe.sharpening = Sharpening {};
-        return PreSpatialIdentity { *source.source, recipe, source.fullRasterSize(),
-            source.compositionSize(), epoch };
-    }
-
-    // Qualification-only reader. Uses the same canonical source interpretation,
-    // scanline edits, geometry mapping and Catmull-Rom sampler as managed_render.
-    // No developed full-frame copy; arbitrary straightening uses small source blocks.
-    class PreSpatialReader final {
-    public:
-        explicit PreSpatialReader(const PhotoPreviewResult& source)
-            : source_(source), edits_(source.recipe)
-        {
-            const auto full = source.fullRasterSize();
-            bounds_ = source.recipe.crop ? source.recipe.crop->edges()
-                                         : CropEdges { 0, 0, full.width(), full.height() };
-            geometry_ = straighteningGeometry(bounds_.right - bounds_.left,
-                bounds_.bottom - bounds_.top, source.recipe.straightening);
-            if (!geometry_)
-                throw std::invalid_argument("Invalid pre-spatial geometry.");
-            if (!source.rawRaster) {
-                const bool fallback = source.source->inputProfile
-                    && source.source->inputProfile->status
-                        == imaging::InputProfileStatus::InvalidProfileFallbackSRGB;
-                input_.emplace(
-                    imaging::sourceColorConversion(fallback ? imaging::ProfileInput { true, {} }
-                            : source.embeddedProfile        ? *source.embeddedProfile
-                                                            : imaging::ProfileInput {}));
-                if (!source.source->inputProfile
-                    || !(input_->identity == *source.source->inputProfile))
-                    throw std::runtime_error("Unverified pre-spatial input profile.");
-            }
-        }
-        template <typename Cancel> bool fill(QRect rect, LinearRgb* destination, Cancel&& cancel)
-        {
-            const QRect domain(QPoint {}, source_.compositionSize());
-            if (rect.isEmpty() || !domain.contains(rect))
-                throw std::invalid_argument("Region outside verified composition.");
-            if (source_.recipe.straightening.centidegrees() == 0) {
-                for (int y = 0; y < rect.height(); ++y) {
-                    if (cancel())
-                        return false;
-                    auto* row = destination + std::size_t(y) * rect.width();
-                    if (source_.rawRaster && source_.recipe.rotation == UserRotation::Identity) {
-                        const auto offset
-                            = std::size_t(rect.top() + y + bounds_.top) * source_.rawRaster->width
-                            + rect.left() + bounds_.left;
-                        std::copy_n(source_.rawRaster->pixels.data() + offset, rect.width(), row);
-                    }
-                    else
-                        for (int x = 0; x < rect.width(); ++x) {
-                            const auto p = rotationSourcePixel(rect.left() + x, rect.top() + y,
-                                geometry_->width, geometry_->height, source_.recipe.rotation);
-                            row[x] = pixel(p.x + bounds_.left, p.y + bounds_.top);
-                        }
-                    edit(row, rect.width());
-                }
-                return !cancel();
-            }
-            const auto point = [&](int x, int y) {
-                const auto p = rotationSourcePixel(
-                    x, y, geometry_->width, geometry_->height, source_.recipe.rotation);
-                return geometry_->source(p.x, p.y);
-            };
-            constexpr int tileWidth = 32, tileHeight = 16;
-            std::vector<LinearRgb> block;
-            for (int top = rect.top(); top <= rect.bottom(); top += tileHeight)
-                for (int left = rect.left(); left <= rect.right(); left += tileWidth) {
-                    if (cancel())
-                        return false;
-                    const int right = std::min(rect.right(), left + tileWidth - 1),
-                              bottom = std::min(rect.bottom(), top + tileHeight - 1);
-                    const auto a = point(left, top), b = point(right, top), c = point(left, bottom),
-                               d = point(right, bottom);
-                    const int x0 = int(std::floor(std::min({ a.x, b.x, c.x, d.x }))) - 1,
-                              y0 = int(std::floor(std::min({ a.y, b.y, c.y, d.y }))) - 1;
-                    const int x1 = int(std::floor(std::max({ a.x, b.x, c.x, d.x }))) + 2,
-                              y1 = int(std::floor(std::max({ a.y, b.y, c.y, d.y }))) + 2;
-                    if (x0 < 0 || y0 < 0 || x1 >= geometry_->inputWidth
-                        || y1 >= geometry_->inputHeight)
-                        throw std::runtime_error("Straightening sample outside source crop.");
-                    const int stride = x1 - x0 + 1;
-                    block.resize(std::size_t(stride) * (y1 - y0 + 1));
-                    for (int y = y0; y <= y1; ++y) {
-                        auto* row = block.data() + std::size_t(y - y0) * stride;
-                        for (int x = x0; x <= x1; ++x)
-                            row[x - x0] = pixel(x + bounds_.left, y + bounds_.top);
-                        edit(row, stride);
-                    }
-                    for (int y = top; y <= bottom; ++y)
-                        for (int x = left; x <= right; ++x) {
-                            const auto p = point(x, y);
-                            destination[std::size_t(y - rect.top()) * rect.width() + x
-                                - rect.left()]
-                                = imaging::sampleStraightened(p.x, p.y, [&](int sx, int sy) {
-                                      return block[std::size_t(sy - y0) * stride + sx - x0];
-                                  });
-                        }
-                }
-            return !cancel();
-        }
-
-    private:
-        LinearRgb pixel(int x, int y) const
-        {
-            if (source_.rawRaster)
-                return source_.rawRaster->pixels[std::size_t(y) * source_.rawRaster->width + x];
-            const auto p = source_.raster.pixel(x, y);
-            return { qRed(p) / 255.f, qGreen(p) / 255.f, qBlue(p) / 255.f };
-        }
-        void edit(LinearRgb* row, int count)
-        {
-            if (input_ && !input_->transform.apply(row, count))
-                throw std::runtime_error("Pre-spatial source transform failed.");
-            edits_.apply(row, count, nullptr);
-        }
-        const PhotoPreviewResult& source_;
-        imaging::ScanlineEdits edits_;
-        CropEdges bounds_ {};
-        std::optional<StraighteningGeometry> geometry_;
-        std::optional<imaging::SourceColorConversion> input_;
-    };
+    using frontend::PreSpatialIdentity;
+    using frontend::verifiedPreSpatialIdentity;
+    using frontend::native_detail::PreSpatialReader;
 
     // Single-owner disposable memory. A miss drops old storage before preparing
     // a replacement. Obsolete/cancelled or unverified generations never reuse it.

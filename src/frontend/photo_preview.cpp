@@ -1,4 +1,5 @@
 #include "photo_preview.hpp"
+#include "native_region.hpp"
 #include "thumbnail_cache.hpp"
 
 #include <QElapsedTimer>
@@ -615,6 +616,10 @@ namespace afterimage::frontend {
         const auto result = std::make_shared<PhotoPreviewResult>(std::move(pending_->decoded));
         auto* worker = QThread::create([this, assets = std::move(pending_->assets), result] {
             try {
+                const bool bounded = assets.empty() && result->interpretation.managesEncodedRgb();
+                constexpr auto reserve = 256 * memory::MiB;
+                memory::EssentialWork essential(bounded ? memory::Reservations {reserve, reserve}
+                                                        : memory::Reservations {});
                 auto* source = QThread::currentThread();
                 if (!assets.empty()) {
                     loadPhoto(assets, *result,
@@ -686,7 +691,16 @@ namespace afterimage::frontend {
         std::shared_ptr<const WorkingPreview> beforeWorking;
         QImage beforeImage;
         QImage beforeNative;
-        bool beforeFailed {};
+        bool beforeFailed {}, preparingBefore {};
+        NativeMode mode {NativeMode::Adaptive};
+        std::unique_ptr<NativeDelivery> delivery;
+        NativeDelivery::Sample sample;
+        NativeDelivery::Allocate allocate;
+        quint64 epoch {};
+        QRegion coverage[2];
+        QRect requested;
+        qreal scale {};
+        bool held {}, progressive {}, nativeEdit {}, upstreamPending {};
         QThread* worker {};
         std::uint64_t generation {};
         unsigned regionRenders {};
@@ -721,7 +735,10 @@ namespace afterimage::frontend {
         std::optional<imaging::InputProfileIdentity> input)
     {
         endComparison();
-        discardInspection(true);
+        discardInspection(false);
+        ++display_->epoch;
+        display_->nativeEdit = false;
+        if (display_->delivery) display_->delivery->cancel(true);
         display_->inspectionSource.reset();
         display_->draftNavigation.reset();
         resetNavigation();
@@ -730,9 +747,25 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::showPreview(const PhotoPreviewResult& result)
     {
+        display_->upstreamPending = false;
+        // A matching settled Fit render restores authority independently of
+        // the in-progress viewport. Keep the exact current display and Before.
+        const auto& previous = display_->inspectionSource;
+        if (previous && result.complete && !result.proxy && !result.image.isNull()
+            && previous->variant == result.variant && previous->source == result.source
+            && previous->interpretation == result.interpretation && previous->recipe == result.recipe
+            && previous->rawRaster == result.rawRaster && previous->raster.cacheKey() == result.raster.cacheKey()
+            && result.cropMatches() && result.negativeMatches() && !result.cropDraft && !crop_) {
+            display_->nativeEdit = false;
+            setPreviewPixels(result.image, {}, result.canonical, result.source->inputProfile);
+            return;
+        }
         endComparison();
         const auto oldSize = compositionSize();
-        discardInspection(true);
+        discardInspection(false);
+        ++display_->epoch;
+        display_->nativeEdit = false;
+        if (display_->delivery) display_->delivery->cancel(true);
         display_->inspectionSource.reset();
         if (result.complete && !result.proxy && result.source && !result.image.isNull()
             && (result.rawRaster || result.decodedAtNativeSize) && result.cropMatches() && result.negativeMatches()) {
@@ -744,6 +777,8 @@ namespace afterimage::frontend {
             source->source = result.source;
             source->interpretation = result.interpretation;
             source->linearInput = result.linearInput;
+            source->variant = result.variant;
+            source->decodedAtNativeSize = result.decodedAtNativeSize;
             display_->inspectionSource = std::move(source);
         }
         if (display_->draftNavigation && canInspect()
@@ -769,6 +804,7 @@ namespace afterimage::frontend {
             display_->draftNavigation = DisplayState::DraftNavigation { compositionSize(),
                 display_->centre, display_->zoomed };
         discardInspection(false);
+        if (display_->delivery) display_->delivery->cancel(true);
         display_->inspectionSource.reset();
         display_->zoomed = false;
         display_->panning = false;
@@ -827,19 +863,22 @@ namespace afterimage::frontend {
     {
         if (!comparing() || display_->worker || !display_->beforeSrgb.isNull() || display_->beforeFailed)
             return;
-        auto result = std::make_shared<PhotoPreviewResult>(*display_->beforeSource);
-        const auto generation = display_->generation;
+        const auto baseline = display_->beforeSource;
+        auto result = std::make_shared<PhotoPreviewResult>(*baseline);
+        display_->preparingBefore = true;
         auto* worker = QThread::create([result] {
+            memory::EssentialWork essential;
             try { renderPreview(*result, false); }
             catch (const std::exception&) { result->image = {}; }
         });
         worker->setParent(this);
         display_->worker = worker;
-        connect(worker, &QThread::finished, this, [this, worker, result, generation] {
+        connect(worker, &QThread::finished, this, [this, worker, result, baseline] {
             worker->wait();
             worker->deleteLater();
             display_->worker = nullptr;
-            if (generation == display_->generation && comparing()) {
+            display_->preparingBefore = false;
+            if (baseline == display_->beforeSource && !worker->isInterruptionRequested()) {
                 if (result->image.isNull() || result->source != display_->beforeSource->source
                     || result->image.size() != display_->srgb.size()) {
                     display_->beforeFailed = true;
@@ -1079,10 +1118,17 @@ namespace afterimage::frontend {
         display_->panning = false;
         cropDrag_.reset();
         if (!enabled) {
-            ++display_->generation;
-            if (display_->worker)
-                display_->worker->requestInterruption();
-            display_->failedRegion = {};
+            if (display_->progressive) {
+                discardInspection(false);
+            } else {
+                // The ordinary inspector can reuse its completed monitor
+                // region on a Fit round-trip. Only retire unfinished work.
+                ++display_->generation;
+                if (display_->worker && !display_->preparingBefore)
+                    display_->worker->requestInterruption();
+                display_->failedRegion = {};
+            }
+            if (display_->delivery) display_->delivery->cancel(true);
             if (crop_)
                 setCursor(Qt::CrossCursor);
             else
@@ -1115,8 +1161,227 @@ namespace afterimage::frontend {
             .intersected(QRect(QPoint {}, compositionSize()));
     }
 
+    const PhotoPreviewResult* PhotoPreviewView::nativeInput(bool before) const
+    {
+        return (before ? display_->beforeSource : display_->inspectionSource).get();
+    }
+
+    imaging::ProfileInput PhotoPreviewView::nativeMonitor() const
+    {
+        return display_->monitor && display_->effectiveDestination != imaging::canonicalSrgbFingerprint()
+            ? *display_->monitor : imaging::ProfileInput {};
+    }
+
+    bool PhotoPreviewView::canSharpenNative() const
+    {
+        return nativeZoom() && !crop_ && !straighteningGuides_ && canInspect()
+            && verifiedPreSpatialIdentity(*display_->inspectionSource, display_->epoch).has_value();
+    }
+
+    void PhotoPreviewView::invalidateNativeEdit()
+    {
+        discardInspection(false);
+        display_->upstreamPending = true;
+        if (display_->delivery) display_->delivery->cancel(true);
+        update();
+    }
+
+    bool PhotoPreviewView::showNativeSharpening(const EditRecipe& recipe)
+    {
+        if (!canSharpenNative()) return false;
+        const auto& input = *display_->inspectionSource;
+        auto changed = input.recipe;
+        changed.sharpening = recipe.sharpening;
+        if (changed != recipe) return false;
+        display_->upstreamPending = false;
+        if (input.recipe == recipe) return true;
+        auto source = std::make_shared<PhotoPreviewResult>(input);
+        source->recipe = recipe;
+        display_->inspectionSource = std::move(source);
+        display_->nativeEdit = true;
+        if (display_->mode == NativeMode::Legacy) {
+            discardInspection(false);
+        } else {
+            // Only the After pixels changed. Before continues to use the
+            // established comparison baseline and may finish progressively.
+            if (display_->delivery) display_->delivery->cancel(false);
+            if (display_->worker && !display_->preparingBefore) display_->worker->requestInterruption();
+            ++display_->generation;
+            display_->requested = {};
+            display_->failedRegion = {};
+            display_->coverage[0] = {};
+            display_->nativePixels = {};
+            if (!display_->progressive && !display_->beforeNative.isNull())
+                display_->coverage[1] = QRegion(display_->region);
+            display_->progressive = true;
+        }
+        update();
+        return true;
+    }
+
+    void PhotoPreviewView::setNativeMode(NativeMode mode)
+    {
+        discardInspection(false);
+        display_->mode = mode;
+        if (display_->delivery) display_->delivery->cancel(true);
+        update();
+    }
+
+    void PhotoPreviewView::setNativeProbes(NativeDelivery::Sample sample, NativeDelivery::Allocate allocate)
+    {
+        discardInspection(false);
+        display_->delivery.reset();
+        display_->sample = std::move(sample);
+        display_->allocate = std::move(allocate);
+        update();
+    }
+
+    PhotoPreviewView::NativeStats PhotoPreviewView::nativeStats() const
+    {
+        return display_->delivery ? display_->delivery->stats() : NativeStats {};
+    }
+
+    PhotoPreviewView::NativeSnapshot PhotoPreviewView::nativeSnapshot(bool before) const
+    {
+        const auto& image = before ? display_->beforeNative : display_->nativePixels;
+        const auto visible = inspectionRect();
+        QRegion shown;
+        if (nativeZoom() && !image.isNull())
+            shown = (display_->progressive ? display_->coverage[before] : QRegion(display_->region)) & visible;
+        return {shown, visible, display_->region, image, display_->generation};
+    }
+
+    void PhotoPreviewView::holdNativeDelivery(bool hold)
+    {
+        display_->held = hold;
+        if (!hold) consumeNative();
+    }
+
+    namespace {
+        void copyRgb(QImage& to, QPoint position, const QImage& from, QRect rect)
+        {
+            for (int y = 0; y < rect.height(); ++y)
+                std::copy_n(from.constScanLine(rect.y() + y) + 3 * rect.x(), 3 * rect.width(),
+                    to.scanLine(position.y() + y) + 3 * position.x());
+        }
+    }
+
+    void PhotoPreviewView::consumeNative()
+    {
+        if (!display_->delivery || display_->held) return;
+        while (auto patch = display_->delivery->take()) {
+            if (patch->generation != display_->generation || !nativeZoom()
+                || !display_->progressive || (patch->before && !comparing())
+                || !display_->region.contains(patch->region)) continue;
+            if (display_->scale != devicePixelRatioF() || display_->requested != inspectionRect()) {
+                // The mapping changed before Qt issued the next paint. Force
+                // resubmission even when navigation reverses before that paint.
+                display_->requested = {};
+                continue;
+            }
+            auto& destination = patch->before ? display_->beforeNative : display_->nativePixels;
+            if (patch->pixels.isNull() || patch->pixels.size() != patch->region.size()
+                || patch->pixels.format() != QImage::Format_RGB888 || destination.isNull()) {
+                display_->failedRegion = display_->requested;
+                continue;
+            }
+            copyRgb(destination, patch->region.topLeft() - display_->region.topLeft(),
+                patch->pixels, patch->pixels.rect());
+            display_->coverage[patch->before] += patch->region;
+        }
+        update();
+    }
+
+    void PhotoPreviewView::requestProgressive(QRect visible)
+    {
+        if (display_->requested == visible && display_->scale == devicePixelRatioF()) return;
+        if (!display_->delivery)
+            display_->delivery = std::make_unique<NativeDelivery>(this, [this] { consumeNative(); },
+                display_->sample, display_->allocate);
+        display_->progressive = true;
+        display_->requested = visible;
+        display_->scale = devicePixelRatioF();
+        display_->failedRegion = {};
+        ++display_->generation;
+        // As in the monolithic inspector, allow a 96 px pan margin within
+        // the existing display cap. Preserve known pixels there for a reverse
+        // drag, but never schedule speculative offscreen work.
+        auto backing = visible;
+        if (!display_->region.isEmpty()) {
+            const auto expanded = visible.adjusted(-96, -96, 96, 96)
+                .intersected(QRect(QPoint {}, compositionSize()));
+            const auto limit = 4'194'304 / (comparing() ? 2 : 1);
+            if (display_->region.contains(visible) && expanded.contains(display_->region))
+                backing = display_->region;
+            else if (qint64(expanded.width()) * expanded.height() <= limit)
+                backing = expanded;
+        }
+        for (int pane = 0; pane < (comparing() ? 2 : 1); ++pane) {
+            auto& image = pane ? display_->beforeNative : display_->nativePixels;
+            auto& kept = display_->coverage[pane];
+            kept &= backing;
+            if (image.isNull() || display_->region != backing) {
+                QImage next(backing.size(), QImage::Format_RGB888);
+                if (next.isNull()) {
+                    discardInspection(false);
+                    display_->failedRegion = visible;
+                    return;
+                }
+                // Never read uninitialised areas, including in a paint device
+                // that internally converts the whole image to another format.
+                next.fill(0);
+                if (!image.isNull() && image.format() == QImage::Format_RGB888) {
+                    for (auto rect : kept)
+                        copyRgb(next, rect.topLeft() - backing.topLeft(), image,
+                            rect.translated(-display_->region.topLeft()));
+                } else kept = {};
+                image = std::move(next);
+            }
+        }
+        display_->region = backing;
+        ++display_->regionRenders;
+        display_->delivery->submit({display_->generation, display_->epoch,
+            display_->inspectionSource, display_->beforeSource,
+            display_->effectiveDestination == imaging::canonicalSrgbFingerprint() ? nullptr : display_->monitor,
+            visible, {display_->coverage[0], display_->coverage[1]}, display_->mode == NativeMode::Adaptive});
+    }
+
+    void PhotoPreviewView::paintProgressive(QPainter& painter, QRectF target, bool before)
+    {
+        const auto dpr = devicePixelRatioF();
+        const auto visible = inspectionRect();
+        const auto& pixels = before ? display_->beforeNative : display_->nativePixels;
+        const auto shown = display_->coverage[before] & visible;
+        // Never stretch a prior viewport. A retained overlap is valid only at
+        // its native coordinates under the current content and monitor epoch.
+        if (!pixels.isNull()) {
+            for (const auto rect : shown)
+                painter.drawImage(QRectF(target.topLeft() + QPointF(rect.topLeft()) / dpr,
+                    QSizeF(rect.size()) / dpr), pixels, QRectF(rect.translated(-display_->region.topLeft())));
+        }
+        if ((QRegion(visible) - shown).isEmpty()) return;
+        const auto missing = QRegion(visible) - shown;
+        const auto label = visible == display_->failedRegion ? tr("100% unavailable. Try Fit.") : tr("Preparing 100%…");
+        painter.save();
+        painter.setPen(Qt::white);
+        QRectF largest;
+        for (const auto rect : missing) {
+            const QRectF gap(target.topLeft() + QPointF(rect.topLeft()) / dpr, QSizeF(rect.size()) / dpr);
+            painter.fillRect(gap, QColor(40, 40, 40));
+            if (gap.width() * gap.height() > largest.width() * largest.height()) largest = gap;
+        }
+        painter.setClipRect(largest, Qt::IntersectClip);
+        painter.drawText(largest, Qt::AlignCenter | Qt::TextWordWrap, label);
+        painter.restore();
+    }
+
     bool PhotoPreviewView::inspectionReady() const
     {
+        if (display_->progressive) {
+            const QRegion visible(inspectionRect());
+            return nativeZoom() && !visible.isEmpty() && (visible - display_->coverage[0]).isEmpty()
+                && (!comparing() || (visible - display_->coverage[1]).isEmpty());
+        }
         return nativeZoom() && !display_->nativePixels.isNull()
             && (!comparing() || !display_->beforeNative.isNull())
             && display_->region.contains(inspectionRect());
@@ -1128,12 +1393,26 @@ namespace afterimage::frontend {
         if (!nativeZoom() || display_->nativePixels.isNull() || visible.isEmpty()
             || (comparing() && display_->beforeNative.isNull()))
             return 0;
+        if (display_->progressive) {
+            const auto coverage = [&](int pane) {
+                double pixels = 0;
+                const auto shown = display_->coverage[pane] & visible;
+                for (auto r : shown) pixels += double(r.width()) * r.height();
+                return pixels / (double(visible.width()) * visible.height());
+            };
+            return comparing() ? std::min(coverage(0), coverage(1)) : coverage(0);
+        }
         const auto shown = visible.intersected(display_->region);
         return double(shown.width()) * shown.height() / (double(visible.width()) * visible.height());
     }
 
     void PhotoPreviewView::discardInspection(bool wait)
     {
+        if (display_->delivery) display_->delivery->cancel(false);
+        display_->progressive = false;
+        display_->requested = {};
+        display_->coverage[0] = {};
+        display_->coverage[1] = {};
         display_->nativePixels = {};
         display_->beforeNative = {};
         display_->region = {};
@@ -1148,13 +1427,24 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::requestInspection()
     {
-        if (!nativeZoom() || !canInspect() || display_->worker || inspectionReady())
-            return;
-        if (comparing() && display_->beforeImage.isNull()) return;
+        if (display_->upstreamPending || !nativeZoom() || !canInspect()
+            || (display_->worker && !display_->preparingBefore)) return;
         const auto visible = inspectionRect();
+        const bool remap = display_->progressive
+            && (display_->requested != visible || display_->scale != devicePixelRatioF());
+        if (remap && visible.isEmpty()) {
+            discardInspection(false);
+            if (display_->delivery) display_->delivery->cancel(true);
+        }
+        if (!remap && inspectionReady()) return;
         if (visible.isEmpty() || visible == display_->failedRegion)
             return;
-        if (image_.size() == compositionSize() && (!comparing() || display_->beforeImage.size() == compositionSize())) {
+        const bool progressive = display_->mode != NativeMode::Legacy
+            && (display_->nativeEdit || display_->progressive || !display_->inspectionSource->recipe.sharpening.neutral())
+            && canSharpenNative();
+        if (!progressive && (display_->worker || (comparing() && display_->beforeImage.isNull()))) return;
+        if (!progressive && !display_->nativeEdit && image_.size() == compositionSize()
+            && (!comparing() || display_->beforeImage.size() == compositionSize())) {
             display_->nativePixels = image_;
             display_->beforeNative = display_->beforeImage;
             display_->region = QRect(QPoint {}, image_.size());
@@ -1164,7 +1454,13 @@ namespace afterimage::frontend {
         const qint64 pixelLimit = (sizeof(void*) == 4 ? 2'097'152 : 4'194'304) / (comparing() ? 2 : 1);
         const auto area = [](QRect r) { return qint64(r.width()) * r.height(); };
         if (area(visible) > pixelLimit) {
+            discardInspection(false);
+            if (display_->delivery) display_->delivery->cancel(true);
             display_->failedRegion = visible;
+            return;
+        }
+        if (progressive) {
+            requestProgressive(visible);
             return;
         }
         // First paint only needs the visible pixels. A pan keeps a small margin
@@ -1184,6 +1480,7 @@ namespace afterimage::frontend {
                                                ? std::shared_ptr<const imaging::ProfileInput>{} : display_->monitor, region, pixels,
                                            previous, priorPixels, priorBefore]() mutable {
             try {
+                memory::EssentialWork essential({64 * memory::MiB, 64 * memory::MiB});
                 const imaging::ProfileInput fallback;
                 const auto& monitor = profile ? *profile : fallback;
                 const auto prepare = [&](const PhotoPreviewResult& input, const QImage& prior) -> QImage {
@@ -1456,7 +1753,9 @@ namespace afterimage::frontend {
 
     void PhotoPreviewView::paintComparison(QPainter& painter)
     {
-        requestComparisonFit();
+        if (display_->mode == NativeMode::Legacy || !canSharpenNative()
+            || (!display_->nativeEdit && display_->inspectionSource->recipe.sharpening.neutral()))
+            requestComparisonFit();
         if (nativeZoom()) requestInspection();
         const auto afterPane = comparisonPane(false);
         for (bool before : { true, false }) {
@@ -1470,6 +1769,11 @@ namespace afterimage::frontend {
             painter.setClipRect(pane);
             const auto& fit = before ? display_->beforeImage : image_;
             const auto& native = before ? display_->beforeNative : display_->nativePixels;
+            if (nativeZoom() && display_->progressive) {
+                paintProgressive(painter, target, before);
+                painter.restore();
+                continue;
+            }
             if (!nativeZoom() && !fit.isNull()) {
                 painter.setRenderHint(QPainter::SmoothPixmapTransform);
                 painter.drawImage(target, fit);
@@ -1507,6 +1811,10 @@ namespace afterimage::frontend {
             if (nativeZoom()) {
                 painter.setClipRect(inspectionPane());
                 requestInspection();
+                if (display_->progressive) {
+                    paintProgressive(painter, target, false);
+                    return;
+                }
                 if (!display_->nativePixels.isNull()) {
                     const qreal dpr = devicePixelRatioF();
                     const auto origin = target.topLeft() + QPointF(display_->region.topLeft()) / dpr;

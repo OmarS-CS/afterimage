@@ -19,7 +19,7 @@
 #include <unistd.h>
 #endif
 
-namespace afterimage::qualification::memory {
+namespace afterimage::memory {
     namespace {
         struct Unavailable {
             const char* reason;

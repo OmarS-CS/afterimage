@@ -1,12 +1,13 @@
 #include "adaptive_admission.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <limits>
 #include <mutex>
 #include <map>
 #include <stdexcept>
 
-namespace afterimage::qualification::memory {
+namespace afterimage::memory {
     namespace {
         using namespace std::chrono_literals;
         constexpr Bytes maximum = std::numeric_limits<Bytes>::max();
@@ -108,6 +109,7 @@ namespace afterimage::qualification::memory {
         const unsigned rate;
         const Startup startup;
         std::mutex lock;
+        std::condition_variable drained;
         std::map<const Charge*, std::pair<Bytes, std::optional<Time>>> active;
         Bytes used = 0, pending = 0, limit = 0;
         Plan plan;
@@ -250,6 +252,8 @@ namespace afterimage::qualification::memory {
         s.used -= bytes_;
         if (pending_)
             --s.pending;
+        if (!s.used)
+            s.drained.notify_all();
     }
 
     void Admission::allocationFailed()
@@ -277,5 +281,11 @@ namespace afterimage::qualification::memory {
     {
         std::lock_guard<std::mutex> guard(state_->lock);
         return state_->active.size();
+    }
+
+    void Admission::waitForEmpty() const
+    {
+        std::unique_lock<std::mutex> guard(state_->lock);
+        state_->drained.wait(guard, [&] { return !state_->used; });
     }
 }
