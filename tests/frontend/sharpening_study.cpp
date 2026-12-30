@@ -2,7 +2,7 @@
 #include "../imaging/sharpening_reference.hpp"
 #include "noise_study.hpp"
 #include "spatial_study.hpp"
-#include "native_preview_study.hpp"
+#include "adaptive_region_study.hpp"
 
 #include "application/library_session.hpp"
 #include "frontend/managed_render.hpp"
@@ -46,7 +46,7 @@ namespace afterimage::qualification {
             if (!condition) throw std::runtime_error(message);
         }
 
-        void memory(const char* stage)
+        void reportProcessMemory(const char* stage)
         {
 #ifdef _WIN32
             PROCESS_MEMORY_COUNTERS_EX counters {};
@@ -274,7 +274,7 @@ namespace afterimage::qualification {
             const NamedSettings named{"synthetic-max-radius-soft",{200,30,3,SharpenHalo::SoftFivePercent}};
             std::vector<float> pattern(width);
             for(int x=0;x<width;++x)pattern[x]=float(.3+.15*std::sin(x*.22));
-            memory("Synthetic before");
+            reportProcessMemory("Synthetic before");
             QElapsedTimer clock,stage;clock.start();
             double readerMs=0,sinkMs=0;PixelMetrics metrics;
             const auto result=sharpenRows(width,height,named.settings,[&](int y,LinearRgb* row,std::size_t n){
@@ -286,7 +286,7 @@ namespace afterimage::qualification {
             },[]{return false;});
             require(result.complete,"Synthetic memory study did not complete.");
             report(named,result,metrics,clock.nsecsElapsed()/1e6,readerMs,sinkMs);
-            memory("Synthetic after");
+            reportProcessMemory("Synthetic after");
             return 0;
         }
     }
@@ -303,9 +303,9 @@ namespace afterimage::qualification {
         const auto imported=library->importPlan(library->previewImport({path}));
         const auto photo=imported.imported.at(0).result.photoId;
         const auto variant=library->variantsForPhoto(photo).front();
-        memory("Before decode"); QElapsedTimer timer;timer.start();
+        reportProcessMemory("Before decode"); QElapsedTimer timer;timer.start();
         auto source=readPhotoForExport(library->assetsForPhoto(photo),variant.recipe,variant.source);
-        std::cout<<"Source decode ms="<<timer.nsecsElapsed()/1e6<<'\n';memory("After decode");
+        std::cout<<"Source decode ms="<<timer.nsecsElapsed()/1e6<<'\n';reportProcessMemory("After decode");
         if(!source.source || !source.hasRaster() || source.proxy) {
             std::cout<<"Source not admitted; RAW status="<<(source.rawStatus?int(*source.rawStatus):-1)<<'\n';
             require(Sha256FileHasher{}.hashFile(path)==digest,"Source changed during rejected decode.");
@@ -343,7 +343,7 @@ namespace afterimage::qualification {
             require(loader && view && amount && exportButton,"Production controls unavailable.");
             wait([&]{return exportButton->isEnabled();},"Initial production preview unavailable.");
             view->repaint();
-            std::cout<<"Initial authoritative paint ms="<<timer.nsecsElapsed()/1e6<<'\n';memory("Initial preview");
+            std::cout<<"Initial authoritative paint ms="<<timer.nsecsElapsed()/1e6<<'\n';reportProcessMemory("Initial preview");
             const auto loads=loader->sourceLoadCount();
             amount->setSliderDown(true);
             std::vector<double> samples;
@@ -355,18 +355,18 @@ namespace afterimage::qualification {
             }
             std::sort(samples.begin(),samples.end());
             std::cout<<"Draft paint N="<<samples.size()<<" medianMs="<<(samples[4]+samples[5])/2
-                <<" p95Ms="<<samples.back()<<" maxMs="<<samples.back()<<'\n';memory("Draft preview");
+                <<" p95Ms="<<samples.back()<<" maxMs="<<samples.back()<<'\n';reportProcessMemory("Draft preview");
             // A superseded update must never become authoritative after release.
             amount->setValue(30);
             wait([&]{return loader->loading();},"Expected in-flight draft did not start.");
             amount->setValue(175);
             timer.restart(); amount->setSliderDown(false);
             wait([&]{return exportButton->isEnabled() && library->variant(variant.key.id).recipe.sharpening.amount()==175;},"Sharpening commit unavailable.");
-            view->repaint(); std::cout<<"Commit paint after in-flight supersession ms="<<timer.nsecsElapsed()/1e6<<'\n';memory("Committed preview");
+            view->repaint(); std::cout<<"Commit paint after in-flight supersession ms="<<timer.nsecsElapsed()/1e6<<'\n';reportProcessMemory("Committed preview");
             timer.restart(); view->setNativeZoom(true);
             wait([&]{return view->inspectionReady();},"Native inspection unavailable.");
             view->repaint(); std::cout<<"Inspection paint ms="<<timer.nsecsElapsed()/1e6<<" coverage="<<view->inspectionCoverage()
-                <<" additionalSourceLoads="<<loader->sourceLoadCount()-loads<<'\n';memory("Inspection");
+                <<" additionalSourceLoads="<<loader->sourceLoadCount()-loads<<'\n';reportProcessMemory("Inspection");
             require(window.grab().save(output.filePath("production-inspection.png")),"Production screenshot failed.");
             require(Sha256FileHasher{}.hashFile(path)==digest,"Production sharpening modified the original.");
             return 0;
@@ -376,7 +376,7 @@ namespace afterimage::qualification {
         std::cout<<"Source "<<source.fullRasterSize().width()<<'x'<<source.fullRasterSize().height()
             <<" composition "<<size.width()<<'x'<<size.height()<<" SHA256="<<digest.toHex()
             <<" preparationMs="<<timer.nsecsElapsed()/1e6<<" studyMaterializedBytes="<<composition.materializedBytes()<<'\n';
-        memory("After composition preparation");
+        reportProcessMemory("After composition preparation");
         if(arguments.size()==3)compareReference(composition,SharpenHalo::LocalFivePercent);
         compareReference(composition,SharpenHalo::SoftFivePercent);
         // Only the displayed native-pixel region is retained, while the entire
@@ -406,7 +406,7 @@ namespace afterimage::qualification {
                 },[]{return false;});
             const double totalMs=timer.nsecsElapsed()/1e6;
             require(result.complete,"Photo sharpening study was incomplete.");
-            report(named,result,metrics,totalMs,readerMs,sinkMs);memory(named.name);
+            report(named,result,metrics,totalMs,readerMs,sinkMs);reportProcessMemory(named.name);
             image.setColorSpace(QColorSpace{QColorSpace::SRgb});
             require(image.save(output.filePath(QString::fromLatin1(named.name)+".png")),"Could not save native-pixel comparison.");
         }
@@ -420,7 +420,7 @@ namespace afterimage::qualification {
             const QSize size(6000, 4000);
             const NoiseSettings settings { 100, 100, 4, .04, .06 };
             double checksum = 0;
-            memory("Before synthetic");
+            reportProcessMemory("Before synthetic");
             for (int mode : { 0, 1, 2 }) {
                 const bool combined = mode == 2, running = mode != 0;
                 const auto stats = noiseStudyRun(
@@ -437,7 +437,7 @@ namespace afterimage::qualification {
                         : running         ? "24MP running guided"
                                           : "24MP direct vertical guided",
                     stats);
-                memory(combined ? "After synthetic combined" : "After synthetic guided");
+                reportProcessMemory(combined ? "After synthetic combined" : "After synthetic guided");
             }
             std::cout << "Checksum=" << checksum << '\n';
             return 0;
@@ -457,11 +457,11 @@ namespace afterimage::qualification {
         const auto variant = library->variantsForPhoto(photo).front();
         QElapsedTimer timer;
         timer.start();
-        memory("Before decode");
+        reportProcessMemory("Before decode");
         const auto source
             = readPhotoForExport(library->assetsForPhoto(photo), variant.recipe, variant.source);
         std::cout << "Source decode ms=" << timer.nsecsElapsed() / 1e6 << '\n';
-        memory("After decode");
+        reportProcessMemory("After decode");
         if (!source.source || !source.hasRaster() || source.proxy) {
             std::cout << "Source not admitted; RAW status="
                       << (source.rawStatus ? int(*source.rawStatus) : -1) << '\n';
@@ -475,7 +475,7 @@ namespace afterimage::qualification {
                   << " materializedBytes=" << composition.materializedBytes() << '\n';
         noiseStudyPhoto(
             composition.size(),
-            [&](int y, LinearRgb* row, std::size_t n) { composition.read(y, row, n); }, memory,
+            [&](int y, LinearRgb* row, std::size_t n) { composition.read(y, row, n); }, reportProcessMemory,
             output);
         require(Sha256FileHasher {}.hashFile(path) == digest, "Noise study changed source.");
         std::cout << "Original digest unchanged.\n";
@@ -488,8 +488,15 @@ namespace afterimage::qualification {
             checkNativeInteractions();
             return 0;
         }
-        require(
-            args.size() == 3, "Usage: --native-study <source> <photo|geometry|ektar|double-x>.");
+        const bool adaptive = args.front() == "--memory-study";
+        if (adaptive && args.size() == 1) {
+            auto source = nativeFixture({ 2560, 1440 });
+            source.recipe = studyRecipe(source, QStringLiteral("photo"));
+            studyAdaptiveRegions(source, reportProcessMemory);
+            return 0;
+        }
+        require(adaptive ? args.size() == 2 : args.size() == 3,
+            "Usage: --memory-study [source] or --native-study <source> <photo|geometry|ektar|double-x>.");
         QTemporaryDir temp;
         require(temp.isValid(), "Cannot create native study catalog.");
         const auto path = nativePath(args[1]);
@@ -504,10 +511,13 @@ namespace afterimage::qualification {
                 && !source.proxy,
             "Native verified source required.");
         source.variant = variant.key;
-        source.recipe = studyRecipe(source, args[2]);
-        memory("After decode");
-        studyNativePreview(
-            source, args[2] == "photo" && source.compositionSize().width() >= 1600, memory);
+        source.recipe = studyRecipe(source, adaptive ? QStringLiteral("photo") : args[2]);
+        reportProcessMemory("After decode");
+        if (adaptive)
+            studyAdaptiveRegions(source, reportProcessMemory);
+        else
+            studyNativePreview(source, args[2] == "photo" && source.compositionSize().width() >= 1600,
+                reportProcessMemory);
         require(Sha256FileHasher {}.hashFile(path) == digest, "Source digest changed.");
         std::cout << "Verified original SHA256=" << digest.toHex() << std::endl;
         return 0;
@@ -531,10 +541,10 @@ namespace afterimage::qualification {
         const auto assets = catalog->assetsForPhoto(photo);
         QElapsedTimer timer;
         timer.start();
-        memory("Before initial decode");
+        reportProcessMemory("Before initial decode");
         auto source = readPhotoForExport(assets, variant.recipe, variant.source);
         std::cout << "Initial source decode ms=" << timer.nsecsElapsed() / 1e6 << '\n';
-        memory("After initial decode");
+        reportProcessMemory("After initial decode");
         if (!source.source || !source.hasRaster() || source.proxy) {
             std::cout << "Source not admitted; RAW status="
                       << (source.rawStatus ? int(*source.rawStatus) : -1) << '\n';
@@ -546,7 +556,7 @@ namespace afterimage::qualification {
         std::cout << "Composition=" << source.compositionSize().width() << 'x'
                   << source.compositionSize().height() << " verified SHA256=" << digest.toHex()
                   << '\n';
-        runSpatialPhoto(source, assets, variant, args[2], output, memory);
+        runSpatialPhoto(source, assets, variant, args[2], output, reportProcessMemory);
         require(Sha256FileHasher {}.hashFile(path) == digest, "Spatial study changed source.");
         std::cout << "Original digest unchanged.\n";
         return 0;

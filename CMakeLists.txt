@@ -430,6 +430,18 @@ if(AFTERIMAGE_BUILD_TESTS)
             GTest::gtest_main
     )
 
+    # Only the test executables can observe or admit experimental cache memory.
+    add_library(afterimage-memory-study STATIC
+        tests/qualification/memory_observation.cpp
+        tests/qualification/adaptive_admission.cpp)
+    if(WIN32)
+        target_link_libraries(afterimage-memory-study PRIVATE Psapi)
+    endif()
+    target_sources(afterimage-tests PRIVATE
+        tests/qualification/memory_budget_tests.cpp
+        tests/qualification/adaptive_admission_tests.cpp)
+    target_link_libraries(afterimage-tests PRIVATE afterimage-memory-study)
+
     include(GoogleTest)
     gtest_discover_tests(afterimage-tests)
 
@@ -438,7 +450,7 @@ if(AFTERIMAGE_BUILD_TESTS)
         target_link_libraries(afterimage-qt-probe PRIVATE afterimage-core Qt5::Widgets)
 
         add_executable(afterimage-qt-shell-test tests/frontend/catalog_lifecycle_test.cpp tests/frontend/sharpening_study.cpp)
-        target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell)
+        target_link_libraries(afterimage-qt-shell-test PRIVATE afterimage-qt-shell afterimage-memory-study)
         add_executable(afterimage-mvp-qualification tests/frontend/mvp_qualification.cpp)
         target_link_libraries(afterimage-mvp-qualification PRIVATE afterimage-qt-shell)
         if(WIN32)

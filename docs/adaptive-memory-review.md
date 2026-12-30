@@ -1,5 +1,7 @@
 # x64 transition and adaptive memory review
 
+The following is the original assessment. The subsequent [isolated qualification](adaptive-memory-qualification.md) tests the proposed calculations, including conservative cold admission and separate pressure recovery. Production policy is unchanged.
+
 ## Decision and boundary
 
 The supported build targets are now x64. The [platform matrix](compatibility.md) and [test policy](testing.md#validation-policy-going-forward) govern the transition. Afterimage 0.1.0-alpha.1 remains the final Windows x86 release. The next planned feature release is 0.2.0-alpha.1. This change does not issue that release or modify the Alpha assets, tag, schema, saved editing semantics, source hashes, rendering or persistent caches.

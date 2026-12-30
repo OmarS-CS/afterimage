@@ -1,5 +1,7 @@
 # Native-region interactive preview integration qualification
 
+The [adaptive memory follow-up](adaptive-memory-qualification.md) measured repeat traversal and pressure fallback in a separate test command. The widget results here still describe the original fixed budget.
+
 **Recommendation** — Keep progressive native delivery in qualification. It delivers exact centre detail earlier, but the large viewport repeatedly evicts its working set and the 100 ms p95 target remains unmet. See [test outcomes and retries](testing.md#native-region-interactive-preview-integration-qualification).
 
 ## Findings

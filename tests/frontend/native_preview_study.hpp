@@ -189,6 +189,9 @@ namespace afterimage::frontend {
             return current_ && generation == serial_ && view_.nativeZoom()
                 && current_->compare == view_.comparing() && current_->rect == viewport();
         }
+
+    public:
+        // Use the same centre-first order for the adaptive cache experiment.
         static std::vector<QRect> patches(QRect visible)
         {
             std::vector<QRect> list;
@@ -203,6 +206,7 @@ namespace afterimage::frontend {
             return list;
         }
 
+    private:
         void run(const Request& job, const std::shared_ptr<Work>& work)
         {
             auto* thread = QThread::currentThread();

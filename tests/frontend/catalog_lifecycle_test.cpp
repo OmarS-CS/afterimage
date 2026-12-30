@@ -7987,7 +7987,7 @@ int main(int argc, char** argv)
             return 0;
         }
         const auto command = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString {};
-        if (command == "--native-check" || command == "--native-study")
+        if (command == "--native-check" || command == "--native-study" || command == "--memory-study")
             return afterimage::qualification::runNativeStudy(QApplication::arguments().mid(1));
         if (command == "--spatial-check") { afterimage::qualification::runSpatialCheck(); return 0; }
         if (command == "--sharpen-study" || command == "--noise-study" || command == "--spatial-study") {

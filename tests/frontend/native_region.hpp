@@ -3,6 +3,8 @@
 #include "spatial_region.hpp"
 #include "core/file_hasher.hpp"
 #include "imaging/sharpening.hpp"
+#include "../qualification/adaptive_admission.hpp"
+#include <utility>
 
 #include <functional>
 #include <list>
@@ -25,6 +27,23 @@ namespace afterimage::qualification {
         // output row, 16-row reader and display strips, straightening block,
         // RGB888 delivery image, transform row and strip, plus bookkeeping.
         static constexpr std::size_t scratchReserve = 512 * 1024;
+
+        // Only --memory-study opts in. Keep the existing fixed-cache experiment
+        // available for comparison, including its original entry limit.
+        void beginAdaptive(QRect viewport, bool selective = true, std::size_t simulatedLimit = 0,
+            memory::Startup startup = memory::Startup::Conservative)
+        {
+            clear();
+            if (viewport.isEmpty())
+                throw std::invalid_argument("Empty memory study viewport");
+            adaptive_ = std::make_unique<Adaptive>(viewport, selective, simulatedLimit, startup);
+        }
+        std::size_t adaptiveTarget() const { return adaptive_->ledger.target(); }
+        std::size_t adaptiveCharged() const { return adaptive_->ledger.charged(); }
+        std::size_t adaptiveEntries() const { return adaptive_->ledger.entries(); }
+        std::size_t adaptiveDemand() const { return adaptive_->demand; }
+        void simulatePressure(bool pressure) { adaptive_->pressure = pressure; }
+        void failNextFill() { adaptive_->fail = true; }
 
         void clear()
         {
@@ -62,8 +81,8 @@ namespace afterimage::qualification {
                 retained_ = 0;
                 identity_ = std::move(key);
             }
-            const std::size_t budget
-                = useCache ? std::min(spatialCacheBudget, memoryBudgetBytes - scratchReserve) : 0;
+            const std::size_t budget = !useCache ? 0 : adaptive_ ? adaptive_->refresh()
+                : std::min(spatialCacheBudget, memoryBudgetBytes - scratchReserve);
             evictTo(budget, result);
             result.cacheBytes = retained_;
             if (stop())
@@ -92,24 +111,43 @@ namespace afterimage::qualification {
                 }
                 else {
                     ++result.misses;
-                    if (byteCount(prepared) <= budget) {
-                        evictTo(budget - byteCount(prepared), result);
-                        if (entries_.size() == maxEntries)
+                    const auto cost = byteCount(prepared) + (adaptive_ ? memory::entryOverhead : 0);
+                    // In a centre-first pass, keep the first useful subset instead
+                    // of immediately evicting it for the next cold edge patch.
+                    if (cost <= budget && (!adaptive_ || adaptive_->viewport.contains(region))) {
+                        if (!adaptive_ || !adaptive_->selective)
+                            evictTo(budget - cost, result);
+                        if (!adaptive_ && entries_.size() == maxEntries)
                             evictOne(result);
                         reader.emplace(source);
-                        Entry fresh { prepared,
-                            std::make_unique<LinearRgb[]>(PreSpatialCache::pixels(prepared)) };
-                        if (!reader->fill(prepared, fresh.pixels.get(), stop) || stop()) {
-                            result.prepareMs = stage.nsecsElapsed() / 1e6;
-                            result.cacheBytes = retained_;
-                            return result;
+                        try {
+                            Entry fresh { prepared, {}, {} };
+                            if (adaptive_)
+                                fresh.lease = adaptive_->ledger.acquire(cost);
+                            if (!adaptive_ || fresh.lease) {
+                                if (adaptive_ && std::exchange(adaptive_->fail, false))
+                                    throw std::bad_alloc();
+                                fresh.pixels = std::make_unique<LinearRgb[]>(
+                                    PreSpatialCache::pixels(prepared));
+                                if (!reader->fill(prepared, fresh.pixels.get(), stop) || stop()) {
+                                    result.prepareMs = stage.nsecsElapsed() / 1e6;
+                                    result.cacheBytes = retained_;
+                                    return result;
+                                }
+                                if (fresh.lease)
+                                    fresh.lease->filled();
+                                entries_.push_front(std::move(fresh));
+                                retained_ += byteCount(prepared);
+                                entry = &entries_.front();
+                            }
+                        } catch (const std::bad_alloc&) {
+                            if (!adaptive_)
+                                throw;
+                            adaptive_->ledger.allocationFailed();
+                            evictTo(0, result);
                         }
-                        entries_.push_front(std::move(fresh));
-                        retained_ += byteCount(prepared);
-                        entry = &entries_.front();
                     }
-                    else
-                        result.fallback = true;
+                    result.fallback = !entry;
                 }
             }
             if (!entry)
@@ -200,8 +238,43 @@ namespace afterimage::qualification {
         }
 
     private:
+        struct Adaptive {
+            QRect viewport;
+            bool selective, pressure = false, fail = false;
+            memory::SteadyClock clock;
+            memory::Observer observer;
+            memory::Admission ledger;
+            memory::Plan plan;
+            const memory::Bytes demand;
+            std::optional<memory::Time> last;
+
+            Adaptive(QRect view, bool keep, std::size_t limit, memory::Startup startup)
+                : viewport(view)
+                , selective(keep)
+                , ledger(clock, 10, startup)
+                , plan(memory::regionPlan(view.width(), view.height()))
+                , demand(plan.bytes)
+            {
+                if (limit)
+                    plan.bytes = std::min(plan.bytes, memory::Bytes(limit));
+            }
+
+            std::size_t refresh()
+            {
+                if (pressure || !last || clock.now() - *last >= std::chrono::seconds(1)) {
+                    const auto sample = observer.observe(clock);
+                    auto reading = sample.value;
+                    reading.pressure |= pressure;
+                    ledger.update({ sample.sampled, reading }, { scratchReserve, scratchReserve }, plan);
+                    last = sample.sampled;
+                }
+                return ledger.target();
+            }
+        };
+        std::unique_ptr<Adaptive> adaptive_;
         struct Entry {
             QRect rect;
+            memory::Admission::Lease lease;
             std::unique_ptr<LinearRgb[]> pixels;
         };
         static std::size_t byteCount(QRect rect)
@@ -216,7 +289,7 @@ namespace afterimage::qualification {
         }
         void evictTo(std::size_t limit, NativeRegionResult& result)
         {
-            while (retained_ > limit)
+            while (!entries_.empty() && (adaptive_ ? adaptiveCharged() : retained_) > limit)
                 evictOne(result);
         }
         static constexpr std::size_t maxEntries = 32;
