@@ -32,7 +32,7 @@ function Get-QtSourceArchive {
     return $archive
 }
 
-function Install-WindowsQt([string]$Architecture) {
+function Install-WindowsQt([ValidateSet('x64')][string]$Architecture) {
     if (-not (Get-VsSetup $settings.VisualStudio)) { throw 'MSVC v142 is required to build QtBase.' }
     $config = [pscustomobject]@{ Architecture = $Architecture }
     $archive = Get-QtSourceArchive
@@ -63,7 +63,7 @@ function Install-WindowsQt([string]$Architecture) {
             $make = Find-Program 'jom.exe'
             if (-not $make) { $make = Require-File (Find-Program 'nmake.exe') 'MSVC NMake' }
             $makeName = [IO.Path]::GetFileNameWithoutExtension($make)
-            $parallel = if ($makeName -eq 'jom') { @('-j',[string]$settings.Jobs) } else { @() }
+            $parallel = if ($makeName -eq 'jom') { @('-j',[string](Get-CompilerJobs)) } else { @() }
             $env:_CL_ = ($env:_CL_ + ' /Z7').Trim()
             foreach ($name in 'QMAKESPEC','XQMAKESPEC','QMAKEPATH','QMAKEFEATURES') {
                 [Environment]::SetEnvironmentVariable($name,$null,'Process')
@@ -81,7 +81,7 @@ function Install-WindowsQt([string]$Architecture) {
             } finally { Pop-Location }
         }
         Assert-WindowsQtSdk $prefix $Architecture
-        Save-PathSetting ('Qt' + $Architecture) $prefix
+        Save-PathSetting 'QtX64' $prefix
         Write-Host "QtBase is ready at $prefix"
         $complete = $true
     } finally {
@@ -93,7 +93,7 @@ function Install-WindowsQt([string]$Architecture) {
     }
 }
 
-function Assert-WindowsQtSdk([string]$Prefix, [string]$Architecture) {
+function Assert-WindowsQtSdk([string]$Prefix, [ValidateSet('x64')][string]$Architecture) {
     Require-File (Join-Path $Prefix 'lib/cmake/Qt5/Qt5Config.cmake') 'Qt5Config.cmake' | Out-Null
     $qmake = Require-File (Join-Path $Prefix 'bin/qmake.exe') 'qmake'
     if ((Read-Tool $qmake @('-query','QT_VERSION')) -ne '5.15.19') { throw 'Expected QtBase 5.15.19.' }
@@ -128,13 +128,13 @@ function Install-LinuxQt {
 }
 
 function Install-Qt([string[]]$Names) {
-    $choices = @('Windows-x64','Windows-x86')
+    $choices = @('Windows-x64')
     if (Test-VMSshConfigured 'Linux') { $choices += 'Linux-x64' }
     $targets = @(Select-Options $choices $Names)
     if (-not $targets.Count) { return }
     if (-not (Confirm-Task 'Download and compile QtBase 5.15.19 under its open-source terms for the selected targets?')) { return }
     foreach ($target in $targets) {
         if ($target -eq 'Linux-x64') { Install-LinuxQt }
-        else { Install-WindowsQt ($target -replace '^Windows-','') }
+        else { Install-WindowsQt 'x64' }
     }
 }

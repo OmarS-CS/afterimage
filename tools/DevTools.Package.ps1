@@ -82,11 +82,11 @@ function Publish-Zip($Config, [string]$File) {
     Write-Host "Package: $destination"
 }
 
-function Add-WindowsRuntime($Config, [string]$Stage) {
+function Add-WindowsRuntime([string]$Stage) {
     $redist = Join-Path $settings.VisualStudio 'VC/Redist/MSVC'
     $candidates = @(Get-ChildItem -LiteralPath $redist -Directory -Filter '14.29.*' | Sort-Object Name -Descending)
     foreach ($version in $candidates) {
-        $directory = Join-Path $version.FullName "$($Config.Architecture)/Microsoft.VC142.CRT"
+        $directory = Join-Path $version.FullName 'x64/Microsoft.VC142.CRT'
         if (-not (Test-Path -LiteralPath (Join-Path $directory 'vcruntime140.dll'))) { continue }
         foreach ($dll in Get-ChildItem -LiteralPath $directory -File -Filter '*.dll') {
             [IO.File]::Copy($dll.FullName,(Join-Path $Stage $dll.Name))
@@ -115,16 +115,21 @@ function Package-Windows($Config, [string]$Job, [string]$Sources) {
     foreach ($plugin in 'platforms/qwindows.dll','platforms/qoffscreen.dll','imageformats/qjpeg.dll') {
         [IO.File]::Copy((Require-File (Join-Path $qt "plugins/$plugin") $plugin),(Join-Path $stage "plugins/$plugin"))
     }
-    Add-WindowsRuntime $Config $stage
+    Add-WindowsRuntime $stage
+    foreach ($binary in Get-ChildItem -LiteralPath $stage -File -Recurse) {
+        if ($binary.Extension -in @('.dll','.exe') -and (Get-ExecutableArchitecture $binary.FullName) -ne 'x64') {
+            throw "Expected an x64 Windows package binary: $($binary.Name)"
+        }
+    }
     [IO.File]::Copy($Sources,(Join-Path $stage 'sources/Corresponding-source.zip'))
     Copy-Item -LiteralPath (Join-Path $build 'libraw-compat') -Destination (Join-Path $stage 'sources/modified-libraw-files') -Recurse
     foreach ($name in 'LICENSE','THIRD_PARTY_NOTICES.md','VERSION') {
         [IO.File]::Copy((Join-Path $repoRoot $name),(Join-Path $stage $name))
     }
-    [IO.File]::Copy((Join-Path $repoRoot 'docs/alpha-quick-start.md'),(Join-Path $stage 'QUICK-START.md'))
+    [IO.File]::Copy((Join-Path $repoRoot 'docs/package-quick-start.md'),(Join-Path $stage 'QUICK-START.md'))
     Set-Content -LiteralPath (Join-Path $stage 'qt.conf') -Encoding ASCII -Value @('[Paths]','Prefix=.','Plugins=plugins')
     Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding ASCII -Value @(
-        ('Afterimage ' + (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim() + ' - MVP Preview'),
+        ('Afterimage ' + (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim() + ' - Windows x64'),
         'Extract the ZIP and run afterimage.exe. See QUICK-START.md.',
         'Windows 7 SP1 requires its installed Universal CRT.',
         'Sources and third-party license notices are in the sources directory.')
@@ -150,13 +155,18 @@ function Package-Linux($Config, [string]$Job, [string]$Sources) {
 }
 
 function Package-Configurations([object[]]$Configs) {
+    foreach ($config in $Configs) {
+        if ($config.Mode -ne 'Release' -or $config.Architecture -ne 'x64' -or
+            $config.Platform -notin @('Windows','Linux') -or $config.Name -ne "$($config.Platform)-x64-Release") {
+            throw 'Packages require Windows or Linux x64 Release builds.'
+        }
+    }
     if (-not (Confirm-Task 'Confirm the selected Qt SDKs were built from the official QtBase 5.15.19 archive without source changes?')) { return }
     $source = Get-QtSourceArchive
     $sourceJob = New-JobDirectory
     try {
         $sources = New-DistributionSources $sourceJob $source
         foreach ($config in $Configs) {
-            if ($config.Mode -ne 'Release') { throw 'Public packages require a Release build.' }
             $job = New-JobDirectory
             try {
                 if ($config.Platform -eq 'Windows') { Package-Windows $config $job $sources }

@@ -4,9 +4,8 @@ function Get-SetupCandidates([string]$Field) {
         Find-VisualStudio
         return
     }
-    if ($Field -in @('QtX64','QtX86')) {
-        $suffix = if ($Field -eq 'QtX64') { '_64' } else { '' }
-        Join-Path ($env:SystemDrive + '\') "Qt/5.15.19/msvc2019$suffix"
+    if ($Field -eq 'QtX64') {
+        Join-Path ($env:SystemDrive + '\') 'Qt/5.15.19/msvc2019_64'
         return
     }
 
@@ -47,7 +46,6 @@ function Assert-SetupPath([string]$Field, [string]$Path) {
     switch ($Field) {
         'VisualStudio' { [void](Get-CompilerEnvironment 'x64' $Path) }
         'QtX64' { Assert-WindowsQtSdk $Path 'x64' }
-        'QtX86' { Assert-WindowsQtSdk $Path 'x86' }
         default {
             $file = Require-File $Path $Field
             $version = Read-Tool $file @('--version')
@@ -154,19 +152,17 @@ function Edit-LocalSettings {
 
     Write-Host ''
     if (Confirm-Task 'Configure build parallelism?') {
-        $value = Read-InputLine "Jobs [$($settings.Jobs)]"
+        $value = Read-InputLine "Compiler jobs (1 or 2) [$(Get-CompilerJobs)]"
         if ($value) {
             $count = 0
-            if (-not [int]::TryParse($value,[ref]$count) -or $count -lt 1 -or $count -gt 64) {
-                throw 'Jobs must be between 1 and 64.'
+            if (-not [int]::TryParse($value,[ref]$count) -or $count -lt 1 -or $count -gt 2) {
+                throw 'Choose one or two compiler jobs.'
             }
             $previous = $settings.Jobs
             $settings.Jobs = $count
             try { Save-Settings } catch { $settings.Jobs = $previous; throw }
         }
     }
-    foreach ($arch in 'x64','x86') {
-        Edit-SetupDependency "Qt$arch" "QtBase 5.15.19 $arch" "Download and build QtBase for Windows $arch under its open-source terms?" `
-            { Install-WindowsQt $arch } 'Select the install prefix of an existing shared QtBase 5.15.19 SDK for this architecture.'
-    }
+    Edit-SetupDependency 'QtX64' 'QtBase 5.15.19 x64' 'Download and build QtBase for Windows x64 under its open-source terms?' `
+        { Install-WindowsQt 'x64' } 'Select the install prefix of an existing shared QtBase 5.15.19 SDK for Windows x64.'
 }

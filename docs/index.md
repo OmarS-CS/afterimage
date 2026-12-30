@@ -7,6 +7,7 @@
 | Published prerelease notes and verified package manifest | [Alpha release notes](alpha-release-notes.md) |
 | M3/M4 integrated workflows, package and compatibility evidence | [MVP Alpha qualification](mvp-alpha-qualification.md) |
 | Build and platform requirements | [Compatibility](compatibility.md) |
+| x64 transition, hardware targets and proposed cache budgeting | [Adaptive memory policy review](adaptive-memory-review.md) |
 | Windows build and packaging menu | [Developer tools](dev-tools.md) |
 | Code organization and threading | [Architecture](architecture.md) |
 | Photo and variant identity, assets, and file metadata | [Domain model](domain-model.md) |

@@ -198,9 +198,8 @@ function New-Settings {
         CMake = ''
         Ninja = ''
         VisualStudio = ''
-        QtX86 = ''
         QtX64 = ''
-        Jobs = [Math]::Min(8, [Environment]::ProcessorCount)
+        Jobs = [Math]::Min(2, [Environment]::ProcessorCount)
         LinuxHost = ''
         LinuxKey = ''
         LinuxQt = ''
@@ -246,6 +245,11 @@ function Read-Settings {
     return $data
 }
 
+function Get-CompilerJobs {
+    # Respect older settings files without rewriting them during a build.
+    return [Math]::Min(2, [int]$settings.Jobs)
+}
+
 function Save-Settings {
     Assert-PlainPath $settingsPath
     $temporary = $settingsPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -272,8 +276,7 @@ function Get-VsSetup([string]$Root) {
     if (-not (Test-Path -LiteralPath $batch -PathType Leaf) -or
         -not (Test-Path -LiteralPath $tools -PathType Container)) { return '' }
     foreach ($version in Get-ChildItem -LiteralPath $tools -Directory -Filter '14.29.*') {
-        if ((Test-Path -LiteralPath (Join-Path $version.FullName 'bin/HostX64/x64/cl.exe') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $version.FullName 'bin/HostX64/x86/cl.exe') -PathType Leaf)) {
+        if (Test-Path -LiteralPath (Join-Path $version.FullName 'bin/HostX64/x64/cl.exe') -PathType Leaf) {
             return $batch
         }
     }
@@ -328,7 +331,7 @@ function Test-LocalSettings {
                     [version]$Matches[1] -lt [version]'3.17')) { $missing.Add('CMake 3.17+') }
         }
     }
-    if (-not (Get-VsSetup $settings.VisualStudio)) { $missing.Add('MSVC v142 x86/x64') }
+    if (-not (Get-VsSetup $settings.VisualStudio)) { $missing.Add('MSVC v142 x64') }
     else {
         try { [void](Get-CompilerEnvironment 'x64') }
         catch { $missing.Add($_.Exception.Message) }
@@ -336,17 +339,11 @@ function Test-LocalSettings {
     if ($settings.CMake -and -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $settings.CMake) 'ctest.exe'))) {
         $missing.Add('CTest')
     }
-    foreach ($arch in 'x86','x64') {
-        $prefix = $settings.("Qt$arch")
-        if (-not $prefix -or -not (Test-Path -LiteralPath (Join-Path $prefix 'lib/cmake/Qt5/Qt5Config.cmake') -PathType Leaf)) {
-            $missing.Add("QtBase $arch")
-        } else {
-            try {
-                $qmake = Require-File (Join-Path $prefix 'bin/qmake.exe') 'qmake'
-                if ((Read-Tool $qmake @('-query','QT_VERSION')) -ne '5.15.19') { throw 'Qt version mismatch' }
-                if ($arch -ne (Get-ExecutableArchitecture (Join-Path $prefix 'bin/Qt5Core.dll'))) { throw 'Qt architecture mismatch' }
-            } catch { $missing.Add("QtBase 5.15.19 $arch ($($_.Exception.Message))") }
-        }
+    if (-not $settings.QtX64) {
+        $missing.Add('QtBase x64')
+    } else {
+        try { Assert-WindowsQtSdk $settings.QtX64 'x64' }
+        catch { $missing.Add("QtBase 5.15.19 x64 ($($_.Exception.Message))") }
     }
     return $missing.ToArray()
 }

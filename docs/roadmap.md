@@ -26,6 +26,12 @@ MVP integration and Alpha qualification are complete. The approved M3/M4 toolset
 
 The completed workflow, compatibility and verified package evidence support the approved M3/M4 closure and prerelease publication with the documented hardware and Alpha limitations. The release tag `v0.1.0-alpha.1` identifies exact packaged revision `10bf1fa5b2ac08a1b6d1284ebe885b9211c37321`. M5 feature expansion remains a separate decision.
 
+## Post-MVP platform transition
+
+Afterimage 0.1.0-alpha.1 remains the final supported Windows x86 release. Future development and packages target x64 exclusively, with Windows 7 SP1 x64 runtime qualification retained in the [five-configuration matrix](compatibility.md). The next planned feature release remains **0.2.0-alpha.1**. The platform change preserves existing catalogs, Variants, recipes, source interpretation and the published Alpha.
+
+The [adaptive memory assessment](adaptive-memory-review.md) informs future M5 planning. A production memory policy, integration of the [native preview experiment](native-preview-qualification.md), noise reduction and GPU work each require separate approval.
+
 ## M5 expanded scope
 
 The bounded spatial preview investigation is confined to the [qualification harness](spatial-preview-qualification.md). Production noise reduction and any spatial-preview cache integration require a separate architectural decision.

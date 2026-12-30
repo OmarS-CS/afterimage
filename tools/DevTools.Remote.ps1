@@ -70,7 +70,7 @@ function Use-Linux([string]$Action, [string]$Mode, [string]$Job, [string]$Qt = $
     $destination = ConvertTo-SshTarget $settings.LinuxHost
     $options = Get-SshArguments $settings.LinuxKey
     $ssh = Require-File (Find-Program 'ssh.exe') 'Windows OpenSSH client'
-    $line = "tr -d '\r' | bash -s -- '$Action' '$($settings.WorkspaceId)' '$Mode' '$qt' '$($settings.Jobs)' '$Job'"
+    $line = "tr -d '\r' | bash -s -- '$Action' '$($settings.WorkspaceId)' '$Mode' '$qt' '$(Get-CompilerJobs)' '$Job'"
     # This command consumes the helper script on stdin. Probes use -n.
     $oldEncoding = $OutputEncoding
     try {
@@ -400,10 +400,10 @@ function Edit-VM([string]$Platform) {
 
 function New-LinuxSourceArchive([string]$JobDirectory) {
     $paths = @(Invoke-Git @('-c','core.quotepath=false','ls-files','--cached','--others','--exclude-standard','--',
-        'CMakeLists.txt','VERSION','LICENSE','THIRD_PARTY_NOTICES.md','docs/alpha-quick-start.md','src','tests','cmake')) | Sort-Object -Unique
+        'CMakeLists.txt','VERSION','LICENSE','THIRD_PARTY_NOTICES.md','docs/package-quick-start.md','src','tests','cmake')) | Sort-Object -Unique
     $files = @(
         foreach ($entry in $paths) {
-            if ($entry -notmatch '^(?:CMakeLists\.txt|VERSION|LICENSE|THIRD_PARTY_NOTICES\.md|docs/alpha-quick-start\.md|(?:src|tests|cmake)/[A-Za-z0-9._ /-]+)$' -or
+            if ($entry -notmatch '^(?:CMakeLists\.txt|VERSION|LICENSE|THIRD_PARTY_NOTICES\.md|docs/package-quick-start\.md|(?:src|tests|cmake)/[A-Za-z0-9._ /-]+)$' -or
                 $entry -match '(^|/)\.\.?(/|$)') { throw "Cannot safely archive this path: $entry" }
             $full = Join-Path $repoRoot $entry
             Assert-PlainPath $full
@@ -485,6 +485,15 @@ function Test-Windows7 {
     if (-not (Test-VMConfigured 'Win7')) { throw 'Configure the Windows 7 VM first.' }
     $config = Get-Configurations | Where-Object Name -eq 'Windows-x64-Release'
     Test-Windows $config
+    Invoke-Windows7Runtime $config
+}
+
+# Stage only the already tested x64 Release binaries. No guest-side build.
+function Invoke-Windows7Runtime($Config) {
+    if ($Config.Name -ne 'Windows-x64-Release' -or $Config.Architecture -ne 'x64') {
+        throw 'Windows 7 requires the Windows x64 Release configuration.'
+    }
+    if (-not (Test-VMConfigured 'Win7')) { throw 'Configure the Windows 7 VM first.' }
     Verify-VM 'Win7'
     $target = ConvertTo-SshTarget $settings.Win7Host
     $key = $settings.Win7Key

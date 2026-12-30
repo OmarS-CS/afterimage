@@ -2522,11 +2522,7 @@ namespace afterimage::frontend {
                     { }, tr("This RAW format is not supported for previews."));
                 return;
             case imaging::RawStatus::TooLarge:
-                photoPreview_->showPreview({ }, sizeof(void*) == 4
-                        && selectedInterpretation_.version == SourceInterpretationVersion::RawNativeV1
-                    ? tr("Full-resolution RAW exceeds the 32-bit build's safe memory budget. "
-                         "Use the 64-bit build or select an available fallback.")
-                    : tr("This RAW file is too large to preview."));
+                photoPreview_->showPreview({ }, tr("This RAW file is too large to preview."));
                 return;
             case imaging::RawStatus::Unreadable:
                 photoPreview_->showPreview({ }, tr("Could not read the RAW preview."));

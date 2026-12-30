@@ -11,7 +11,10 @@ jobs=$5
 job=$6
 [[ $workspace =~ ^[0-9a-f]{32}$ && $job =~ ^[0-9a-f]{32}$ ]]
 [[ $mode == Debug || $mode == Release ]]
-[[ $jobs =~ ^[1-9][0-9]?$ ]] && (( jobs <= 64 ))
+[[ $jobs == 1 || $jobs == 2 ]]
+# A one-vCPU compatibility guest has little headroom for two concurrent
+# compiler processes. Match the existing Qt provisioning limit.
+if [[ $(getconf _NPROCESSORS_ONLN) == 1 ]]; then jobs=1; fi
 [[ $qt == /* || $qt == "~/"* ]] || [[ -z $qt && ( $action == clear || $action == cache ) ]]
 if [[ $qt == "~/"* ]]; then qt="$HOME/${qt:2}"; fi
 
@@ -278,7 +281,7 @@ package_app() {
     cp -p -- "$build/libafterimage-libraw.so" "$bundle/lib/"
     cp -- "$attachment" "$bundle/sources/Corresponding-source.zip"
     for file in LICENSE THIRD_PARTY_NOTICES.md VERSION; do cp -- "$source/$file" "$bundle/$file"; done
-    cp -- "$source/docs/alpha-quick-start.md" "$bundle/QUICK-START.md"
+    cp -- "$source/docs/package-quick-start.md" "$bundle/QUICK-START.md"
     for file in COPYRIGHT LICENSE.CDDL; do cp -- "$build/libraw-notices/$file" "$bundle/libraw-notices/"; done
     cp -- "$build/lcms-notices/LICENSE" "$bundle/lcms-notices/"
     for file in Adobe-XMP.txt RSA-MD5.txt Expat.txt zlib.txt utf8proc.txt; do
@@ -302,6 +305,14 @@ package_app() {
             fi
         done < <(sed -n 's/.*(NEEDED).*\[\(libQt5[^]]*\)\].*/\1/p' <<< "$needed")
     done
+    local header
+    for entry in "${entry_points[@]}" "$bundle/lib/"*; do
+        header=$(LC_ALL=C readelf -h "$entry")
+        if [[ $header != *ELF64* || $header != *X86-64* ]]; then
+            printf 'Expected an x64 Linux package binary: %s\n' "$entry" >&2
+            return 1
+        fi
+    done
     for entry in "${entry_points[@]}"; do
         links=$(LD_LIBRARY_PATH="$bundle/lib" ldd "$entry")
         if [[ $links == *'not found'* ]]; then
@@ -319,7 +330,7 @@ unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 exec "$root/bin/afterimage" "$@"
 LAUNCHER
     chmod +x "$bundle/afterimage"
-    printf '%s\n' "Afterimage $(cat -- "$source/VERSION") - MVP Preview" \
+    printf '%s\n' "Afterimage $(cat -- "$source/VERSION") - Linux x64" \
         'Extract on Linux and start ./afterimage. Host X11 and system libraries are required. See QUICK-START.md.' \
         'See sources/Corresponding-source.zip for source and license notices.' > "$bundle/README.txt"
     (cd -- "$bundle" && zip -q -r "$temporary/package.zip" .)
@@ -354,6 +365,7 @@ case "$action" in
         if [[ -f $build/.darkroom-ready ]]; then
             mv -T -- "$build/.darkroom-ready" "$(recovery_name ready)"
         fi
+        printf 'Building with %s compiler job(s).\n' "$jobs"
         cmake --build "$build" --parallel "$jobs"
         for file in afterimage afterimage-tests afterimage-qt-probe afterimage-qt-shell-test; do test -x "$build/$file"; done
         test -f "$build/libafterimage-libraw.so"

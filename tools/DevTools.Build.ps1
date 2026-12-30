@@ -1,8 +1,6 @@
 function Get-Configurations([switch]$Recovery) {
-    foreach ($arch in 'x64','x86') {
-        foreach ($mode in 'Debug','Release') {
-            [pscustomobject]@{ Name = "Windows-$arch-$mode"; Platform = 'Windows'; Architecture = $arch; Mode = $mode }
-        }
+    foreach ($mode in 'Debug','Release') {
+        [pscustomobject]@{ Name = "Windows-x64-$mode"; Platform = 'Windows'; Architecture = 'x64'; Mode = $mode }
     }
     $linuxAvailable = Test-VMConfigured 'Linux'
     foreach ($mode in 'Debug','Release') {
@@ -142,8 +140,9 @@ function Invoke-BuildRecovery($Config, [string]$Mode) {
 }
 
 function Get-QtPrefix($Config) {
-    $prefix = $settings.("Qt" + $Config.Architecture)
-    if (-not $prefix) { throw "Configure the $($Config.Architecture) QtBase SDK first." }
+    if ($Config.Architecture -ne 'x64') { throw 'Windows builds require x64.' }
+    $prefix = $settings.QtX64
+    if (-not $prefix) { throw 'Configure the x64 QtBase SDK first.' }
     $debugSuffix = if ($Config.Mode -eq 'Debug') { 'd' } else { '' }
     Require-File (Join-Path $prefix 'lib/cmake/Qt5/Qt5Config.cmake') 'Qt5Config.cmake' | Out-Null
     $core = Require-File (Join-Path $prefix "bin/Qt5Core$debugSuffix.dll") 'Matching Qt Core'
@@ -157,12 +156,11 @@ function Get-QtPrefix($Config) {
     return $prefix
 }
 
-function Get-CompilerEnvironment([string]$Architecture, [string]$Root = $settings.VisualStudio) {
+function Get-CompilerEnvironment([ValidateSet('x64')][string]$Architecture, [string]$Root = $settings.VisualStudio) {
     $setup = Get-VsSetup $Root
     if (-not $setup) { throw 'Configure Build Tools with MSVC v142 first.' }
     if ($setup -match '["%&|<>^!]') { throw 'The Build Tools path cannot be passed safely to cmd.' }
-    $arch = if ($Architecture -eq 'x64') { 'x64' } else { 'x64_x86' }
-    $command = 'call "' + $setup + '" ' + $arch + ' -vcvars_ver=14.29 >nul && set'
+    $command = 'call "' + $setup + '" ' + $Architecture + ' -vcvars_ver=14.29 >nul && set'
     $variables = @{}
     foreach ($line in (Invoke-Tool $env:ComSpec @('/d','/c',$command))) {
         if ($line -match '^([^=]+)=(.*)$') { $variables[$Matches[1]] = $Matches[2] }
@@ -174,7 +172,7 @@ function Get-CompilerEnvironment([string]$Architecture, [string]$Root = $setting
     $sdkVersion = ([string]$variables['WindowsSDKVersion']).TrimEnd('\')
     if (-not $sdk -or -not $sdkVersion) { throw 'Install a Windows SDK for the v142 toolchain.' }
     foreach ($path in "Include/$sdkVersion/um/Windows.h","Include/$sdkVersion/ucrt/corecrt.h",
-        "Lib/$sdkVersion/um/x64/kernel32.lib","Lib/$sdkVersion/um/x86/kernel32.lib") {
+        "Lib/$sdkVersion/um/x64/kernel32.lib") {
         if (-not (Test-Path -LiteralPath (Join-Path $sdk $path) -PathType Leaf)) {
             throw "The Windows SDK is incomplete. Missing $path."
         }
@@ -281,7 +279,7 @@ function Build-Windows($Config) {
         Save-WindowsBinaries $Config $build
         $ready = Join-Path $build '.darkroom-ready'
         if (Test-Path -LiteralPath $ready) { [void](Move-ToRecovery $ready ($Config.Name + '-ready')) }
-        Invoke-Tool $cmake @('--build',$build,'--parallel',[string]$settings.Jobs)
+        Invoke-Tool $cmake @('--build',$build,'--parallel',[string](Get-CompilerJobs))
         foreach ($name in 'afterimage.exe','afterimage-libraw.dll','afterimage-tests.exe','afterimage-qt-probe.exe','afterimage-qt-shell-test.exe') {
             if ((Get-ExecutableArchitecture (Join-Path $build $name)) -ne $Config.Architecture) {
                 throw "Architecture mismatch in $name"

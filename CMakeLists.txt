@@ -4,6 +4,23 @@ project(Afterimage
     VERSION 0.1.0
     LANGUAGES C CXX
 )
+
+# Check the compiler target, not the build host. A 64-bit pointer alone
+# does not distinguish an x64 target from an ARM64 target.
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Afterimage requires an x64 target. Version 0.1.0-alpha.1 was the last 32-bit Windows release.")
+endif()
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles([=[
+    #if (!defined(_M_X64) && !defined(__x86_64__)) || defined(_M_ARM64EC)
+    #error Expected an x64 compiler target
+    #endif
+    int main() { return 0; }
+]=] AFTERIMAGE_TARGET_X64)
+if(NOT AFTERIMAGE_TARGET_X64)
+    message(FATAL_ERROR "Afterimage requires an x64 compiler target (AMD64 or Intel 64).")
+endif()
+
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AFTERIMAGE_DISPLAY_VERSION LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 if(NOT AFTERIMAGE_DISPLAY_VERSION MATCHES "^${PROJECT_VERSION}(-[A-Za-z0-9.-]+)?$")

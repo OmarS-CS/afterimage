@@ -1,6 +1,6 @@
 # Testing
 
-The project-name change to Afterimage updates build and test identifiers. The project owner confirmed that all six builds passed their full test suites across the supported compatibility matrix: Windows 11 x86 and x64 Debug and Release, Ubuntu x64 Debug and Release, and Windows 7 SP1 runtime validation. The qualification results below record the earlier feature-specific measurements and configurations.
+Afterimage now targets x64 only. [0.1.0-alpha.1](alpha-release-notes.md) is the final supported Windows x86 release. Historical test records retain the configurations that actually ran, including the project owner's confirmation that the rename to Afterimage passed all six builds and the Windows 7 SP1 runtime check under the previous matrix.
 
 ## Validation policy going forward
 
@@ -9,13 +9,15 @@ Select validation according to the development stage and the risk of the change.
 | Development stage | Required validation |
 | --- | --- |
 | During implementation | Build the affected code and run focused regression tests for the behavior being changed. |
-| Ordinary feature completion | Run the complete Windows 11 x64 Release and x86 Release test suites. |
+| Ordinary feature completion | Run the complete Windows 11 x64 Release suite. |
 | Persistence, dependency or platform-sensitive changes | Run the ordinary feature-completion checks and any additional Debug, Ubuntu or Windows 7 configurations relevant to the affected behavior. Document the additional checks selected. |
 | Milestone completion or release qualification | Run the full compatibility matrix defined below. |
 
 An approved phase or feature prompt may explicitly require the full matrix at any stage. Otherwise, use the stage-appropriate default above. Milestone and release qualification always require the full matrix, including Windows 7 SP1. Documentation-only changes require review of the changed material.
 
-Retain the reduced local CPU workload and configured two compiler jobs unless the developer authorizes a change. Prefer serial regression execution when multitasking or host contention is a concern. Record the actual build configurations and tests run, relevant configurations deferred, failures, retries, and timeout limitations. Keep established test deadlines and report a missed deadline even if a direct functional retry succeeds.
+The local Windows development host has 12 GB of RAM. Limit testing and compilation to two logical CPUs and at most two compiler jobs. Prefer serial regression execution. The Ubuntu and Windows 7 SP1 VMs each have 2 GB of RAM to exercise compatibility under constrained resources. These allocations do not establish minimum system requirements. Run only one VM at a time and suspend it after its required checks. Use one compiler job when memory pressure warrants it. Keep VM allocations and host settings unchanged unless the developer approves a change.
+
+Record the actual build configurations and tests run, relevant configurations deferred, resource failures, retries and timeout limitations. Keep established test deadlines and functional assertions. Report a missed deadline even if a direct functional retry succeeds. If a required check cannot finish within these resources, identify the failing step and propose a targeted workaround for review. Leave the configuration unqualified until the required checks pass.
 
 Build with `AFTERIMAGE_BUILD_TESTS=ON` and run CTest from the build tree:
 
@@ -24,7 +26,7 @@ cd out/build/your-configuration
 ctest --output-on-failure
 ```
 
-The suite includes GoogleTest cases for the backend and CPU exposure renderer, plus two Qt offscreen tests. `AfterimageQt.OffscreenSmoke` checks the loaded Qt runtime. `AfterimageQt.CatalogLifecycle` runs catalog and image workflows using temporary files. It checks a fixed legacy RAW render, preview updates during a blocked SQLite write, source revisions, export orientation and ICC, and staged publication failures. A 32-million-pixel JPEG exercises native-size export at the supported pixel limit on both Windows architectures.
+The suite includes GoogleTest cases for the backend and CPU exposure renderer, plus two Qt offscreen tests. `AfterimageQt.OffscreenSmoke` checks the loaded Qt runtime. `AfterimageQt.CatalogLifecycle` runs catalog and image workflows using temporary files. It checks a fixed legacy RAW render, preview updates during a blocked SQLite write, source revisions, export orientation and ICC, and staged publication failures. A 32-million-pixel JPEG exercises native-size export at the supported pixel limit.
 
 To test the backend without a Qt SDK, configure a separate Ninja build directory with `-DAFTERIMAGE_BUILD_DESKTOP=OFF`. The CPU exposure tests run in this configuration. Use the default desktop configuration for the Qt and LibRaw checks below.
 
@@ -46,11 +48,11 @@ Use the following complete configuration set for milestone completion, release q
 
 | Host | Configurations |
 | --- | --- |
-| Windows 11 | x86 Debug, x86 Release, x64 Debug, x64 Release |
-| Ubuntu x64 | Debug, Release |
+| Windows 11 x64, MSVC v142 | Debug, Release |
+| Ubuntu 24.04 x64, GCC 13 | Debug, Release |
 | Windows 7 SP1 x64 | Execute the tested Windows 11 x64 Release build |
 
-Run Windows 11 tests before a Windows 7 VM check. Copy the same executables, Qt and LibRaw runtimes, and plugins into an isolated staging directory. Exercise both Qt offscreen checks and the native Qt probe. The VM needs its runtime prerequisites, not a compiler.
+Run Windows 11 tests before a Windows 7 VM check. Copy the tested x64 Release executables, Qt and LibRaw runtimes, and plugins into an isolated staging directory on the configured Windows 7 SP1 x64 target. Exercise the backend suite, both Qt offscreen checks and the native Qt probe. The VM needs the runtime prerequisites only.
 
 For package changes, test the extracted build without adding the SDK to the runtime search path. On Linux, confirm the bundled Qt and LibRaw libraries resolve from the extraction directory. Record the OS, compiler, architecture, build type, Qt version, and test results.
 
@@ -754,3 +756,45 @@ The test-only argument dispatch adds no new region study to the default lifecycl
 Windows x86 Release passed **258/258** in 415.04 s, including lifecycle at 100.15 s. Its 10,000-Photo and discovery fixtures took 179.26 s and 62.95 s respectively. Both Windows Release suites passed on their first full runs with this change. Both focused runs passed 81 native comparisons, the interaction transitions and source-load checks. Four photographic studies per build compared JPEG, RAW, RAW with geometry and a converted color negative to complete canonical display frames. All 180 paired viewport requests completed with all 2,436 region checks passing. The additional eight rapid-change series also settled correctly. No original digests changed. The overall 100 ms p95 first-paint goal was missed.
 
 Targeted Ubuntu 24.04.5 x64 GCC Release qualification on one vCPU passed all six `SharpeningQualification.*` tests and the focused native interaction check including all 81 exact display comparisons. The independent 2D kernel reference reported maximum absolute working-channel error of 2.22 × 10⁻¹⁶. The Nikon D40 study passed 36 complete viewport requests and 624 display rectangle checks at both sizes, plus the final rapid-change image. All 12 superseded workers stopped, with 1,285 obsolete output rows, maximum measured cancellation time of 2.32 ms and zero additional loads. Peak working set was 155.39 MiB. The fixture digest matched Windows and remained unchanged. Each architecture compares to its own canonical result. No cross-platform byte equality is inferred from a common file digest. Windows Debug, the full Ubuntu suites and Windows 7 SP1 remain deferred under standard validation. No persistence, dependency, release or platform contract changed.
+
+## x64 platform transition
+
+The full revised matrix comprises four native builds and Windows 7 SP1 x64 runtime qualification. The build system rejects a non-x64 target before populating dependencies. DevTools selects only x64 configurations, checks the MSVC v142 host and x64 target components, and validates Debug and Release Qt files for the selected architecture. The joint Microsoft installer component ID, Program Files (x86) location, Win32 platform/API spellings, Linux x86_64 identifiers and PE classification of obsolete binaries retain their original meanings. There are no tracked CMake preset or CI matrix files to migrate.
+
+### Repeatable checks
+
+1. Use the existing two-CPU affinity and serial CTest with unchanged timeouts. Check the Windows tools with the old QtX86 property omitted in memory. Verify that build, test, Qt provisioning and package selections reject retired Windows configurations. Leave installed software and archived build trees intact.
+2. Build Windows x64 Release and Debug. Run the targeted schema, sharpening and offscreen checks plus both complete suites. Packaging exercises the Release suite. Check the manifest and x64 runtime contents of the local verification ZIP.
+3. Exercise the Windows 7 SP1 runtime using the identical tested x64 Release test binaries, Qt libraries, plugins and LibRaw. Run all backend cases, the offscreen probe, the Qt lifecycle and the native Windows probe via the configured SSH target.
+4. Build Ubuntu x64 GCC Debug and Release, run both suites and check packaging. Check bundled ELF architecture, application dependencies, licenses and quick-start. Keep the guests separate and inspect resource constraints on failure.
+5. Use copies of legacy Alpha catalogs when available. Compare Photo, Asset, Variant, crop, negative, roll and membership data before and after opening with the current x64 application. Confirm that earlier recipes acquire neutral defaults under existing migrations. Keep historical releases and original catalogs untouched.
+
+The [adaptive memory policy review](adaptive-memory-review.md) has analytical scenarios only. No dynamic memory policy is under test.
+
+### Windows and existing catalog evidence
+
+The x64 MSVC v142 Release build passed the 31 focused sharpening, catalog schema and Qt startup checks. The full Windows 11 Debug suite passed 258/258 in 960.04 s with the lifecycle at 193.18 s. The Windows 11 Release suite passed 258/258 in 539.98 s with the lifecycle at 117.33 s through the packaging path. Both ran serially on two logical CPUs with up to two build jobs. Neither needed a test retry or an increased deadline.
+
+An isolated x64 probe linked against the current Release libraries opened copies of the archived package-x86 digital and film qualification databases through `LibrarySession::open`. The existing schema 27 → 28 migration added neutral sharpening. A second open matched every Variant key, source interpretation and recipe. A row comparison of all original columns found unchanged data across 42 Photos, 42 Assets, 44 Variants (including three active negatives), two rolls and 38 memberships. All 20 original Variant columns agreed and foreign-key checks returned no violations. Original database hashes stayed unchanged. An older standalone SQLite utility could not read STRICT tables during inspection. The row audit used SQLite 3.49.1 read-only after the application performed migration with its pinned SQLite.
+
+The local setup check passed without a QtX86 setting. The four build and recovery choices were x64 only. Build, test, package and Qt commands rejected obsolete Windows x86 targets. The local Windows verification ZIP passed the required contents checks. All 17 executable and DLL files checked as x64, the application hash matched the tested build, and the extracted executable reported the expected version offscreen without the SDK on PATH. The three Qt libraries and three plugins matched the previously qualified Windows x64 runtime. The Windows 7 staging step used the packaging suite's tested binaries with hashes checked across the two stages.
+
+Windows 7 SP1 x64 (6.1.7601) ran the same verified Windows 11 x64 Release backend, Qt executables, LibRaw, Qt DLLs and plugins. The configured SSH target passed all 256 backend tests in 199.674 s, the offscreen Qt 5.15.19 probe, the catalog lifecycle and the native Windows Qt 5.15.19 probe. The host checked binary hashes before and after the guest run. The guest reported 2,096,632 KiB of usable physical memory and a spot check during the Qt test showed 298,096 KiB free. This is a point observation only.
+
+### Ubuntu and local packaging checks
+
+Ubuntu 24.04.5 LTS x64 used GCC 13.3.0 and Qt 5.15.19. Release passed 259/259 in 428.98 s with the lifecycle at 97.46 s. The additional Linux case checks subsecond timestamp overflow. The Ubuntu verification ZIP passed ELF64 x86-64 checks. All seven Qt runtime files checked against the archived Alpha matched. The extracted ZIP and program matched their hashes. The application launched offscreen with SDK paths unset, and Qt and LibRaw resolved inside the extraction directory.
+
+An initial SSH readiness probe retried because the optional root cgroup counter was unavailable. The connection worked, so monitoring continued using `/proc/vmstat`, pressure data and `free`. The local post-package audit initially expected the 258 Windows cases and reported failure after the successful Ubuntu suite and package. Checking the original log against the actual 259-case Linux inventory passed. These were harness issues. No functional assertion, deadline or CTest result changed.
+
+Ubuntu Debug built successfully. The full serial run passed 258/259 in 1,003.83 s. The 10,000-Photo filter fixture passed in 627.84 s. `AfterimageQt.CatalogLifecycle` exceeded its unchanged 220 s inner deadline at 220.09 s. A guest sample during that test showed 967 MiB available and zero OOM kills. This sample does not establish the cause of the timeout.
+
+An isolated CTest retry failed at the same deadline in 220.33 s. The unchanged Debug executable (SHA-256 `713a95a719104e7d00ce21302bd9b631f499bc94c55f32f728bd9f54e99f1fbb`) then ran directly with `-platform offscreen` in the same build directory. All assertions passed in 255.61 s. The process used 223.80 s user and 14.30 s system CPU, peaked at 316,400 KiB resident and recorded zero major page faults. The CPU time alone exceeded the inner deadline on this one-vCPU guest. These observations point to a runtime constraint, with no evidence of an out-of-memory failure. They do not identify the cost of each workflow.
+
+**Ubuntu Debug remains unqualified.** The diagnostic run cannot replace the required wrapper pass. For review, time the separate workflows in `tests/frontend/catalog_lifecycle_test.cpp` and identify redundant fixture setup. If needed, propose isolating self-contained cases such as maximum-size export from the stateful catalog sequence, preserving every assertion and evaluating aggregate cost explicitly. Keep the current gate until a change is approved. No test was split or deadline extended here.
+
+The Ubuntu guest reported 1,914 MiB usable with one virtual CPU and about 918 MiB of swap in use before compilation. Both builds therefore used a single compiler job. During the final part of Debug compilation, 41 observations at eight-second intervals recorded a minimum MemAvailable of 372,880 KiB and a maximum sampled compiler RSS of 741,168 KiB. These are sample extrema across that interval. The kernel OOM-kill counter stayed at zero. Existing compiler warnings included aggregate initialization, range-loop copies and test control-flow style. No VM allocation, host setting, dependency version, assertion or test timeout was changed.
+
+A final incremental Windows x64 Release build through the capped job helper required no compilation. All 11 application, test, library and plugin hashes still matched the Windows 7 qualification set. Both guests were suspended after use.
+
+Both local smoke packages used the unchanged working-tree VERSION and were isolated under ignored `out/x64-transition/verification-only`. They are not release artifacts. The three original Alpha ZIPs still matched the published checksum manifest and `v0.1.0-alpha.1` still resolved to `10bf1fa5b2ac08a1b6d1284ebe885b9211c37321`.
